@@ -1,0 +1,3670 @@
+import * as THREE from 'three';
+import type { MapId, MapBuildResult, Team } from '../../shared/types';
+import { TEAM_INFO } from '../../shared/constants';
+import type { PhysicsWorld } from '../physics/PhysicsWorld';
+import { MapBuilder } from './MapBuilder';
+import { buildRevivalLayout } from '../../shared/revival';
+
+export interface BuiltMap {
+  result: MapBuildResult;
+  dispose: () => void;
+}
+
+/** Solid visual cylinder that also gets a static collider. */
+const solidCyl = (
+  b: MapBuilder,
+  x: number,
+  z: number,
+  baseY: number,
+  radius: number,
+  height: number,
+  mat: THREE.Material,
+  seg = 18,
+): void => {
+  const cy = baseY + height / 2;
+  b.cyl(radius, radius * 1.04, height, x, cy, z, mat, seg);
+  b.staticCyl(x, cy, z, height / 2, radius);
+};
+
+const TEAM_COLOR = (t: Team): number => TEAM_INFO[t].color;
+
+/** In-arena goal zone for the given defending team. x/baseY offset the whole rig. */
+const goalZone = (b: MapBuilder, team: Team, z: number, x = 0, baseY = 0): void => {
+  const color = TEAM_COLOR(team);
+  const posts = 5.9;
+  const holoMat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: 0.34,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(11.4, 4.4), holoMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(x, 0.04 + baseY, z);
+  b.root.add(floor);
+  const railMat = new THREE.MeshBasicMaterial({ color, toneMapped: false });
+  // arch posts
+  b.box(0.55, 4.8, 0.9, x - posts, 2.4 + baseY, z, b.mats.panelDark, { rounded: 0.08 });
+  b.box(0.55, 4.8, 0.9, x + posts, 2.4 + baseY, z, b.mats.panelDark, { rounded: 0.08 });
+  b.box(posts * 2 + 0.6, 0.5, 0.9, x, 4.9 + baseY, z, b.mats.panelDark, { rounded: 0.08 });
+  for (const sx of [-posts, posts]) {
+    for (let i = 0; i < 4; i++) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.72, 0.96), railMat);
+      strip.position.set(x + sx + (sx < 0 ? 0.3 : -0.3), 0.8 + i * 1.05 + baseY, z);
+      b.root.add(strip);
+    }
+  }
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(posts * 2 - 0.3, 0.14, 1.0), railMat);
+  bar.position.set(x, 4.68 + baseY, z);
+  b.root.add(bar);
+  // side energy lines leading into the goal
+  for (const sx of [-1, 1]) {
+    for (let i = 0; i < 5; i++) {
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.7), railMat);
+      dash.position.set(x + sx * 5.5, 0.05 + baseY, z - Math.sign(z) * (2.4 + i * 1.15));
+      b.root.add(dash);
+    }
+  }
+  b.sign(team === 0 ? 'CYAN ZONE' : 'AMBER ZONE', team === 0 ? 'ディフェンス' : 'ディフェンス', x, 5.95 + baseY, z, 7.6, 1.5, z > 0 ? Math.PI : 0, color);
+  b.goal(team, x, 1.9 + baseY, z, 5.4, 2.6, 2.1);
+  b.root.userData['holo_' + team] = [holoMat, railMat];
+};
+
+/** Invisible tall boundary colliders + low visible rails. Returns nothing. */
+const boundary = (b: MapBuilder, hx: number, hz: number, mat?: THREE.Material): void => {
+  const m = mat ?? b.mats.panelDark;
+  const thick = 1.0;
+  const h = 1.15;
+  b.box(hx * 2 + thick, h, thick, 0, h / 2, hz + thick / 2, m, { collide: false, rounded: 0.04 });
+  b.box(hx * 2 + thick, h, thick, 0, h / 2, -hz - thick / 2, m, { collide: false, rounded: 0.04 });
+  b.box(thick, h, hz * 2 + thick, hx + thick / 2, h / 2, 0, m, { collide: false, rounded: 0.04 });
+  b.box(thick, h, hz * 2 + thick, -hx - thick / 2, h / 2, 0, m, { collide: false, rounded: 0.04 });
+  // glowing top rails
+  b.glowStrip(0, h + 0.03, hz + thick / 2, hx * 2, 0.06, 0.12);
+  b.glowStrip(0, h + 0.03, -hz - thick / 2, hx * 2, 0.06, 0.12);
+  b.glowStrip(hx + thick / 2, h + 0.03, 0, 0.12, 0.06, hz * 2);
+  b.glowStrip(-hx - thick / 2, h + 0.03, 0, 0.12, 0.06, hz * 2);
+  const wallH = 8;
+  const cy = wallH / 2 - 0.5;
+  b.staticBox(0, cy, hz + 0.9, hx + 1.5, wallH / 2, 0.5);
+  b.staticBox(0, cy, -hz - 0.9, hx + 1.5, wallH / 2, 0.5);
+  b.staticBox(hx + 0.9, cy, 0, 0.5, wallH / 2, hz + 1.5);
+  b.staticBox(-hx - 0.9, cy, 0, 0.5, wallH / 2, hz + 1.5);
+  // Inner wall faces (world units) for bouncing / clamping gameplay entities like the relay core.
+  b.setBounds(hx + 0.4, hz + 0.4);
+};
+
+/** Six spawn points per team along the back line. */
+const teamSpawns = (b: MapBuilder, z: number, spreadX: number[], y = 0.02): void => {
+  for (const x of spreadX) {
+    b.spawn(x, y, z, z < 0 ? Math.PI : 0, 0);
+    b.spawn(x, y, -z, z < 0 ? 0 : Math.PI, 1);
+  }
+};
+
+const defaultSpawns = (b: MapBuilder, z: number, y = 0.02): void => {
+  teamSpawns(b, z, [-8.2, -5, -1.7, 1.7, 5, 8.2], y);
+};
+
+/**
+ * PHASE9: elevated spawn deck + three marked exit lanes per team.
+ * `s` is the spawn-line magnitude; the deck spans [s-2, s+3.5] so it always
+ * clears the goal zones (which start ~hz-5). Team 0 sits on +z, team 1 on -z.
+ */
+const spawnDecks = (
+  b: MapBuilder,
+  d: (THREE.Material | THREE.Texture)[],
+  hx: number,
+  s: number,
+  deckY: number,
+): void => {
+  const m = b.mats;
+  const deckD = 5.5;
+  const deckW = Math.max(12, hx * 2 - 10);
+  const laneGap = Math.min(7, Math.max(4.5, hx * 0.24));
+  const lanes = [-laneGap, 0, laneGap];
+  const laneW = 3.0;
+  const n = Math.max(2, Math.round(deckY / 0.4));
+  const runLen = n * 0.85;
+  for (const [team, side] of [[0, -1], [1, 1]] as const) {
+    const zc = side * (s + 0.75);
+    const frontZ = side * (s - 2);
+    const backZ = side * (s + 3.5);
+    const col = TEAM_COLOR(team);
+    const glowMat = new THREE.MeshBasicMaterial({
+      color: col, transparent: true, opacity: 0.55,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+    });
+    d.push(glowMat);
+    // deck slab + edge trim
+    b.platform(deckW, deckD, 0, deckY, zc, 0.6, m.panelDark, { rounded: 0.08 });
+    b.glowStrip(0, deckY + 0.03, zc + side * (deckD / 2 - 0.4), deckW - 1.2, 0.05, 0.16, glowMat);
+    // three lanes: stairs down to the floor + guide strips on deck and ground
+    for (const lx of lanes) {
+      const zGround = frontZ - side * runLen;
+      b.stairs(lx, zGround, 0, deckY, laneW - 0.4, side, m.steel);
+      b.glowStrip(lx, 0.035, zGround - side * (runLen * 0.5 + 1.1), laneW - 0.6, 0.04, runLen + 2.2, glowMat).castShadow = false;
+      b.glowStrip(lx, deckY + 0.03, frontZ + side * 2.2, laneW - 0.7, 0.04, 4.4, glowMat).castShadow = false;
+    }
+    // rails along the deck edge between the lane mouths (visual fence)
+    const sorted = [...lanes].sort((a, b2) => a - b2);
+    const segs: [number, number][] = [];
+    let prev = -deckW / 2;
+    for (const lx of sorted) {
+      segs.push([prev, lx - laneW / 2 - 0.35]);
+      prev = lx + laneW / 2 + 0.35;
+    }
+    segs.push([prev, deckW / 2]);
+    for (const [ax, bx] of segs) {
+      if (bx - ax > 0.6) b.fence(ax, frontZ, bx, frontZ, deckY, 1.0, m.steel);
+    }
+    b.fence(-deckW / 2, frontZ, -deckW / 2, backZ, deckY, 1.0, m.steel);
+    b.fence(deckW / 2, frontZ, deckW / 2, backZ, deckY, 1.0, m.steel);
+    b.fence(-deckW / 2, backZ, deckW / 2, backZ, deckY, 1.0, m.steel);
+    b.sign(team === 0 ? 'ALPHA SPAWN' : 'BRAVO SPAWN', 'SECTOR DECK', 0, deckY + 2.7, backZ - side * 0.6, 6.4, 1.3, side === 1 ? Math.PI : 0, col);
+  }
+};
+
+// ===========================================================================
+// 1. SKYLINE DISTRICT
+// ===========================================================================
+
+const buildSkyline = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  // main rooftop deck
+  b.platform(66, 70, 0, 0, 0, 2.2, m.panel, { rounded: 0.12 });
+  // deck trim & guide lanes
+  b.glowStrip(0, 0.025, 0, 0.28, 0.03, 54).castShadow = false;
+  for (const x of [-14, 14]) b.glowStrip(x, 0.022, 0, 0.12, 0.03, 46).castShadow = false;
+  for (const z of [-17, 0, 17]) b.box(48, 0.045, 0.5, 0, 0.02, z, m.hazard, { collide: false, cast: false });
+  // under-deck structure / floating supports
+  for (const [x, z] of [[-24, -24], [24, -24], [-24, 24], [24, 24], [0, -30], [0, 30]]) {
+    b.cyl(1.3, 0.5, 12, x, -6.5, z, m.darkMetal, 10);
+  }
+  b.box(66, 1.4, 1.2, 0, -1.8, 33.6, m.darkMetal, { collide: false });
+  b.box(66, 1.4, 1.2, 0, -1.8, -33.6, m.darkMetal, { collide: false });
+
+  // central launch dais (octagon-ish)
+  b.disc(5.2, 0, 0.42, 0, 0.42, m.panelLight, 8);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x2fe6ff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(ringMat);
+  const daisRing = new THREE.Mesh(new THREE.TorusGeometry(5.35, 0.07, 6, 64), ringMat);
+  daisRing.rotation.x = Math.PI / 2;
+  daisRing.position.y = 0.44;
+  b.root.add(daisRing);
+  const halo = new THREE.Mesh(new THREE.TorusGeometry(7.4, 0.05, 6, 72), ringMat);
+  halo.rotation.x = Math.PI / 2;
+  halo.position.y = 7.2;
+  b.root.add(halo);
+  const halo2 = new THREE.Mesh(new THREE.TorusGeometry(6.2, 0.035, 6, 64), ringMat);
+  halo2.rotation.x = Math.PI / 2;
+  halo2.position.y = 7.2;
+  b.root.add(halo2);
+  // (halo uses an independent material so it can rotate/bob)
+  const beaconMat = new THREE.MeshBasicMaterial({ color: 0x9bf6ff, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(beaconMat);
+  const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.3, 7.0, 8), beaconMat);
+  beacon.position.set(0, 3.6, 0);
+  b.root.add(beacon);
+
+  // ---------- west rooftop tower ----------
+  const towerAt = (cx: number, cz: number, top: number, w: number, d: number, stairDir: 1 | -1, stairX: number): void => {
+    b.platform(w, d, cx, top, cz, top + 0.4, m.panel);
+    // facade panels & glow bands
+    for (let i = 1; i < Math.floor(top / 1.1); i++) {
+      b.box(w + 0.06, 0.08, 0.1, cx, i * 1.1, cz + (d / 2) * (stairDir > 0 ? -1 : 1), m.accentSoft, { collide: false });
+    }
+    // roof parapet corners
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        b.box(0.35, 0.75, 0.35, cx + sx * (w / 2 - 0.2), top + 0.38, cz + sz * (d / 2 - 0.2), m.panelLight, { rounded: 0.05 });
+      }
+    }
+    // roof vent / skylight
+    b.box(w * 0.45, 0.28, d * 0.3, cx, top + 0.14, cz, m.glass, { collide: false, cast: false });
+    // stairs on the given side, ascending back up onto the roof
+    const n = Math.max(2, Math.round(top / 0.4));
+    const runTotal = n * 0.85;
+    const stairStartZ = cz + stairDir * (d / 2 + 0.4 + runTotal);
+    b.stairs(stairX, stairStartZ, 0, top, 3.4, stairDir > 0 ? -1 : 1, m.steel);
+    // stair side glow
+    b.glowStrip(stairX, 0.03, stairStartZ - stairDir * runTotal * 0.5, 3.6, 0.03, 0.1).castShadow = false;
+  };
+
+  // two tall west/east towers near the mid-line (south-west & north-east mirrored)
+  towerAt(-17.5, -13, 4.6, 11, 9, 1, -21.5);
+  towerAt(17.5, 13, 4.6, 11, 9, -1, 21.5);
+  // lower decks on the other diagonal
+  towerAt(17.5, -14, 2.3, 10, 8, 1, 21.5);
+  towerAt(-17.5, 14, 2.3, 10, 8, -1, -21.5);
+
+  // sky bridges linking rooftops across X at z = -11.5 and +11.5
+  for (const z of [-11.5, 11.5]) {
+    const top = z < 0 ? 4.6 : 2.3;
+    b.platform(13.5, 2.8, z < 0 ? 4.2 : -4.2, top, z, 0.35, m.steel, { rounded: 0.04 });
+    b.fence(z < 0 ? -2.4 : -10.6, z - 1.35, z < 0 ? 10.8 : 2.6, z - 1.35, top, 0.95);
+    b.fence(z < 0 ? -2.4 : -10.6, z + 1.35, z < 0 ? 10.8 : 2.6, z + 1.35, top, 0.95);
+    b.glowStrip(z < 0 ? 4.2 : -4.2, top - 0.2, z, 13.4, 0.05, 0.12);
+    // glowing arch underneath bridge
+    b.box(0.45, top, 0.45, z < 0 ? 0.2 : -0.2, top / 2, z + 2.1, m.panelDark, { rounded: 0.06 });
+    b.box(0.45, top, 0.45, z < 0 ? 8.2 : -8.2, top / 2, z + 2.1, m.panelDark, { rounded: 0.06 });
+  }
+
+  // cover walls on the main deck
+  for (const sx of [-1, 1]) {
+    b.box(4.6, 1.9, 0.7, sx * 8.5, 0.95, sx * -8, m.panelLight, { rounded: 0.08 });
+    b.glowStrip(sx * 8.5, 1.9, sx * -8, 3.8, 0.07, 0.16, m.accent);
+    b.box(0.7, 1.5, 4.2, sx * 20.5, 0.75, 0, m.panelDark, { rounded: 0.08 });
+    b.box(3.2, 1.15, 3.2, sx * 7.5, 0.575, sx * 17.5, m.hazard, { rounded: 0.08 });
+    // AC units
+    b.box(2.2, 1.3, 1.5, sx * 11, 0.65, sx * 21.5, m.steel, { rounded: 0.08 });
+    b.cyl(0.55, 0.55, 0.1, sx * 11, 1.34, sx * 21.5, m.darkMetal, 16);
+  }
+  // antenna masts
+  for (const [x, z] of [[-23, -26], [23, 26]]) {
+    b.cyl(0.12, 0.2, 9, x, 4.5, z, m.steel, 8);
+    b.glowStrip(x, 9.2, z, 0.5, 0.5, 0.5, m.accent).castShadow = false;
+  }
+
+  // distant skyline silhouettes (visual only, outside the arena)
+  const bldgMats = [m.darkMetal, m.panelDark, m.panel];
+  let seed = 7;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  for (let i = 0; i < 26; i++) {
+    const ang = (i / 26) * Math.PI * 2 + rand() * 0.2;
+    const rad = 52 + rand() * 46;
+    const w = 8 + rand() * 10;
+    const d = 8 + rand() * 10;
+    const h = 16 + rand() * 48;
+    const x = Math.cos(ang) * rad;
+    const z = Math.sin(ang) * rad;
+    b.box(w, h, d, x, -30 + h / 2, z, bldgMats[i % 3], { collide: false, cast: false, receive: false });
+    // window glow bands
+    for (let k = 0; k < Math.min(6, Math.floor(h / 9)); k++) {
+      const band = new THREE.Mesh(
+        new THREE.BoxGeometry(w + 0.1, 0.35 + rand() * 0.5, d + 0.1),
+        i % 2 === 0 ? beaconMat : ringMat,
+      );
+      band.position.set(x, -30 + h * (0.3 + k * 0.11), z);
+      b.root.add(band);
+    }
+  }
+
+  boundary(b, 33, 35);
+  teamSpawns(b, -29.5, [-8.2, -5, -1.7, 1.7, 5, 8.2]);
+  goalZone(b, 0, -25.5);
+  goalZone(b, 1, 25.5);
+  b.core(0, 1.08, 0);
+
+  // anchors & magnets
+  const anchors: [number, number][] = [[-8, -6], [8, -6], [-8, 6], [8, 6], [0, -14], [0, 14]];
+  for (const [x, z] of anchors) b.anchorPoint(x, 0.085, z, 0, 2.3);
+
+  b.mag({ type: 'crate', weight: 'light', position: [-5, 0.42, -4], half: [0.42, 0.42, 0.42], color: 0x6fd8ff, label: 'SKY CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [5.2, 0.42, -4.2], rotationY: 0.4, half: [0.42, 0.42, 0.42], color: 0x6fd8ff, label: 'SKY CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.6, 0.42, 4.6], half: [0.42, 0.42, 0.42], color: 0xffc06a, label: 'SKY CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [-4.8, 0.42, 4.4], half: [0.42, 0.42, 0.42], color: 0xffc06a, label: 'SKY CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-10.5, 0.62, 2.0], half: [0.62, 0.62, 0.62], color: 0x7f9bd6, label: 'CARGO POD' });
+  b.mag({ type: 'crate', weight: 'medium', position: [10.5, 0.62, -2.0], half: [0.62, 0.62, 0.62], color: 0x7f9bd6, label: 'CARGO POD' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [-12.5, 0.22, 12.0], half: [1.5, 0.22, 1.0], color: 0x8d7bff, label: 'HEAVY PLATFORM', response: 0.9 });
+  b.mag({ type: 'platform', weight: 'heavy', position: [12.5, 0.22, -12.0], half: [1.5, 0.22, 1.0], color: 0x8d7bff, label: 'HEAVY PLATFORM', response: 0.9 });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, 9.2], half: [0.75, 0.09, 0.75], color: 0xffd27a, label: 'HOLO PLATE' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, -9.2], half: [0.75, 0.09, 0.75], color: 0xffd27a, label: 'HOLO PLATE' });
+  // breakable panels guarding bridge sides
+  b.mag({ type: 'panel', weight: 'light', position: [4.2, 5.75, -11.5], half: [1.4, 0.85, 0.09], color: 0x9be8ff, label: 'GLASS PANEL', breakable: true, hp: 55, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [-4.2, 3.45, 11.5], half: [1.4, 0.85, 0.09], color: 0x9be8ff, label: 'GLASS PANEL', breakable: true, hp: 55, fixed: true });
+
+  // rails
+  b.rail([-9, 2.6, -16.5], [9, 4.5, -16.5]);
+  b.rail([9, 2.6, 16.5], [-9, 4.5, 16.5]);
+
+  // animated bits
+  b.result.update = (_dt, elapsed) => {
+    halo.rotation.z = elapsed * 0.35;
+    halo2.rotation.z = -elapsed * 0.5;
+    halo.position.y = 7.2 + Math.sin(elapsed * 1.2) * 0.3;
+    halo2.position.y = 7.2 + Math.sin(elapsed * 1.2 + 1) * 0.3;
+    (daisRing.material as THREE.MeshBasicMaterial).opacity = 0.6 + Math.sin(elapsed * 3) * 0.25;
+    beacon.scale.y = 1 + Math.sin(elapsed * 4) * 0.04;
+  };
+};
+
+// ===========================================================================
+// 2. MECHA FACTORY
+// ===========================================================================
+
+const buildFactory = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  // floor slabs
+  b.platform(62, 68, 0, 0, 0, 2.0, m.panel, { rounded: 0.1 });
+  // central lane plating
+  b.box(9, 0.06, 54, 0, 0.03, 0, m.panelLight, { collide: false, cast: false });
+  for (const x of [-4.5, 4.5]) b.glowStrip(x, 0.07, 0, 0.14, 0.03, 50);
+  for (const z of [-20, -12, 12, 20]) b.box(58, 0.05, 0.55, 0, 0.025, z, m.hazard, { collide: false, cast: false });
+
+  // walls around the plant
+  boundary(b, 31, 34, m.darkMetal);
+
+  // big side catwalks at height 3.2 (west & east) with stairs
+  for (const sx of [-1, 1]) {
+    const top = 3.2;
+    b.platform(7.5, 38, sx * 22, top, 0, 0.5, m.steel, { rounded: 0.05 });
+    b.fence(sx * 18.35, -19, sx * 18.35, 19, top, 1.0);
+    b.glowStrip(sx * 18.5, top - 0.25, 0, 0.12, 0.06, 37);
+    // supports
+    for (const z of [-16, -5, 6, 17]) {
+      b.box(0.55, top, 0.55, sx * 25.2, top / 2, z, m.darkMetal, { rounded: 0.05 });
+      b.box(0.55, top, 0.55, sx * 18.9, top / 2, z, m.darkMetal, { rounded: 0.05 });
+    }
+    // stairs from ground toward both catwalk ends
+    b.stairs(sx * 22, -26.1, 0, top, 3.6, 1, m.steel);
+    b.stairs(sx * 22, 26.1, 0, top, 3.6, -1, m.steel);
+    // hazard blocks on the outer lane
+    b.box(3.4, 1.25, 2.4, sx * 27.5, 0.625, sx * -9, m.hazard, { rounded: 0.08 });
+    b.box(3.0, 1.8, 2.6, sx * 27.5, 0.9, sx * 9, m.panelDark, { rounded: 0.08 });
+  }
+
+  // overhead gantry bridge across X at z=0 above the core (visual + optional walk at 6.4)
+  b.box(44, 0.55, 2.4, 0, 6.4, 0, m.steel);
+  b.glowStrip(0, 6.1, 0, 40, 0.08, 0.2);
+  for (const x of [-16, -8, 8, 16]) b.box(0.5, 6.4, 0.5, x, 3.2, 0, m.darkMetal, { collide: false });
+
+  // hydraulic presses (animated gimmicks) at x=±11.5, z=∓6
+  const pressMat = new THREE.MeshStandardMaterial({ color: 0xc9893a, metalness: 0.85, roughness: 0.35, emissive: 0xff6b2e, emissiveIntensity: 0.25 });
+  disposables.push(pressMat);
+  const presses: { head: THREE.Mesh; piston: THREE.Mesh; baseY: number; phase: number }[] = [];
+  const mkPress = (x: number, z: number, baseY: number, phase: number) => {
+    // anvil / base (collider)
+    b.box(4.6, 0.9, 4.6, x, 0.45, z, m.darkMetal, { rounded: 0.1 });
+    // columns
+    for (const [ox, oz] of [[-2, -2], [2, -2], [-2, 2], [2, 2]]) {
+      b.box(0.5, 5.1, 0.5, x + ox, 2.55, z + oz, m.hazard, { rounded: 0.05, collide: false });
+    }
+    b.box(5.0, 0.55, 5.0, x, 5.1, z, m.darkMetal, { rounded: 0.08, collide: false });
+    // hazard strips on the anvil edge
+    b.glowStrip(x, 0.92, z - 2.32, 4.2, 0.06, 0.1, m.accent);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.0, 3.4), pressMat);
+    head.castShadow = true;
+    head.position.set(x, baseY, z);
+    b.root.add(head);
+    const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 1.6, 12), m.steel);
+    piston.position.set(x, baseY + 1.2, z);
+    b.root.add(piston);
+    presses.push({ head, piston, baseY, phase });
+  };
+  mkPress(-11.5, -7.5, 3.0, 0);
+  mkPress(11.5, 7.5, 3.0, Math.PI);
+  mkPress(-11.5, 9.0, 3.0, 1.7);
+
+  // reactor tanks (solid cylinders) at outer edges
+  for (const [x, z, r, h] of [
+    [-24, -11, 2.3, 4.2],
+    [24, 11, 2.3, 4.2],
+    [-24, 15, 1.8, 3.2],
+    [24, -15, 1.8, 3.2],
+  ] as const) {
+    solidCyl(b, x, z, 0, r, h, m.panelDark, 20);
+    b.cyl(r * 1.05, r * 1.05, 0.3, x, h - 0.15, z, m.gold, 20);
+    b.glowStrip(x, h * 0.55, z + r, r * 1.2, 0.16, 0.08).castShadow = false;
+  }
+
+  // machine blocks / cover in the mid lanes
+  for (const sx of [-1, 1]) {
+    b.box(3.2, 2.4, 3.2, sx * 11, 1.2, sx * -16, m.panelDark, { rounded: 0.1 });
+    b.box(3.2, 1.0, 3.2, sx * 11, 2.9, sx * -16, m.steel, { rounded: 0.08, collide: false });
+    b.glowStrip(sx * 11, 2.42, sx * -16 + 1.62, 2.4, 0.1, 0.06, m.accent);
+    b.box(2.6, 1.5, 2.2, sx * 1.2 + sx * 9, 0.75, sx * 13.5, m.hazard, { rounded: 0.08 });
+    // low machine walls near the goal
+    b.box(5.2, 1.7, 0.6, sx * 9.5, 0.85, sx * 20.5, m.panelLight, { rounded: 0.07 });
+  }
+  // central conveyor rollers (decor under the dais ring)
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0xffa42e, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(ringMat);
+  const coreRing = new THREE.Mesh(new THREE.TorusGeometry(4.6, 0.075, 8, 56), ringMat);
+  coreRing.rotation.x = Math.PI / 2;
+  coreRing.position.y = 0.08;
+  b.root.add(coreRing);
+  const coreRing2 = new THREE.Mesh(new THREE.TorusGeometry(4.0, 0.04, 8, 48), ringMat);
+  coreRing2.rotation.x = Math.PI / 2;
+  coreRing2.position.y = 0.08;
+  b.root.add(coreRing2);
+  // robot arms silhouettes on the gantry
+  for (const x of [-5, 5]) {
+    const armMat = m.hazard;
+    b.box(0.5, 2.0, 0.5, x, 5.2, 0, armMat, { rounded: 0.05, collide: false });
+    b.box(0.4, 0.4, 3.0, x, 4.2, 1.3, armMat, { rounded: 0.05, collide: false });
+  }
+
+  // spawns, goals, core
+  defaultSpawns(b, -29.5);
+  goalZone(b, 0, -25.5);
+  goalZone(b, 1, 25.5);
+  b.core(0, 1.09, 0);
+
+  const anchors: [number, number][] = [[-7, -6.5], [7, -6.5], [-7, 6.5], [7, 6.5], [-16, 0.05], [16, 0.05]];
+  for (const [x, z] of anchors) b.anchorPoint(x, 0.085, z, 0, 2.3);
+
+  b.mag({ type: 'crate', weight: 'light', position: [-12.8, 0.4, -2.2], half: [0.36, 0.36, 0.36], color: 0xffb45c, label: 'SCRAP BLOCK' });
+  b.mag({ type: 'crate', weight: 'light', position: [-12.2, 0.4, 0.4], rotationY: 0.5, half: [0.36, 0.36, 0.36], color: 0xffb45c, label: 'SCRAP BLOCK' });
+  b.mag({ type: 'crate', weight: 'light', position: [12.4, 0.4, 2.4], half: [0.36, 0.36, 0.36], color: 0xffb45c, label: 'SCRAP BLOCK' });
+  b.mag({ type: 'crate', weight: 'light', position: [13.0, 0.4, 0.2], rotationY: 0.9, half: [0.36, 0.36, 0.36], color: 0xffb45c, label: 'SCRAP BLOCK' });
+  b.mag({ type: 'debris', weight: 'light', position: [4.2, 0.28, -7.5], half: [0.28, 0.28, 0.28], color: 0xc2d4e2, label: 'METAL SCRAP' });
+  b.mag({ type: 'debris', weight: 'light', position: [-4.5, 0.28, 7.8], half: [0.28, 0.28, 0.28], color: 0xc2d4e2, label: 'METAL SCRAP' });
+  b.mag({ type: 'debris', weight: 'light', position: [2.5, 0.28, 8.6], half: [0.28, 0.28, 0.28], color: 0xc2d4e2, label: 'METAL SCRAP' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-6.2, 0.7, -13.5], half: [0.7, 0.7, 0.7], color: 0x8fa9d9, label: 'MACHINE CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [6.2, 0.7, 13.5], half: [0.7, 0.7, 0.7], color: 0x8fa9d9, label: 'MACHINE CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [7.5, 0.7, 4.2], rotationY: 0.3, half: [0.7, 0.7, 0.7], color: 0x8fa9d9, label: 'MACHINE CRATE' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [-16, 0.24, 12], half: [1.8, 0.24, 1.1], color: 0x8d7bff, label: 'STEEL PLATE' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [16, 0.24, -12], half: [1.8, 0.24, 1.1], color: 0x8d7bff, label: 'STEEL PLATE' });
+  b.mag({ type: 'panel', weight: 'light', position: [-22, 4.35, -6], half: [1.6, 0.85, 0.09], color: 0x9be8ff, label: 'GLASS PANEL', breakable: true, hp: 55, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [22, 4.35, 6], half: [1.6, 0.85, 0.09], color: 0x9be8ff, label: 'GLASS PANEL', breakable: true, hp: 55, fixed: true });
+
+  // rails along the north/south lanes
+  b.rail([-17, 2.7, -20], [17, 2.7, -20]);
+  b.rail([17, 2.7, 20], [-17, 2.7, 20]);
+
+  b.result.update = (_dt, elapsed) => {
+    for (const pr of presses) {
+      const t = 0.5 + 0.5 * Math.sin(elapsed * 1.35 + pr.phase);
+      const drop = t * 1.55;
+      pr.head.position.y = pr.baseY - drop;
+      pr.piston.position.y = pr.head.position.y + 1.25;
+      pressMat.emissiveIntensity = 0.2 + t * 0.5;
+    }
+    coreRing.rotation.z = elapsed * 0.4;
+    coreRing2.rotation.z = -elapsed * 0.65;
+    ringMat.opacity = 0.55 + Math.sin(elapsed * 2.5) * 0.2;
+  };
+};
+
+// ===========================================================================
+// 3. OCEAN RING
+// ===========================================================================
+
+const buildOcean = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  // big ring disc
+  b.disc(30.5, 0, 0, 0, 2.6, m.panel, 64);
+  b.setBounds(28.5, 28.5);
+  // outer rim glow + hazard rim
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0x0f3d4a, metalness: 0.8, roughness: 0.35, emissive: 0x22c1c3, emissiveIntensity: 0.5 });
+  disposables.push(rimMat);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(30.6, 0.34, 10, 96), rimMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = -0.05;
+  b.root.add(rim);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x7fffd4, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(ringMat);
+  for (const [r, y] of [[29.6, 0.03], [24.2, 0.03], [13.0, 0.03], [8.2, 0.03]]) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(r - 0.14, r, 96), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = y;
+    b.root.add(ring);
+  }
+  // radial spokes (visual)
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const len = 29.4 - 8.4;
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.03, len), ringMat);
+    spoke.position.set(Math.cos(a) * (8.4 + len / 2), 0.03, Math.sin(a) * (8.4 + len / 2));
+    spoke.rotation.y = -a + Math.PI / 2;
+    b.root.add(spoke);
+  }
+
+  // animated water (shader) far below
+  const waterUniforms = { uTime: { value: 0 } };
+  const waterMat = new THREE.ShaderMaterial({
+    uniforms: waterUniforms,
+    transparent: true,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      varying vec3 vWorld;
+      void main() {
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vWorld = w.xyz;
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      varying vec3 vWorld;
+      void main() {
+        vec2 p = vWorld.xz;
+        float w1 = sin(p.x * 0.18 + uTime * 0.9) * 0.5 + 0.5;
+        float w2 = sin(p.y * 0.23 - uTime * 0.7 + sin(p.x * 0.09) * 1.6) * 0.5 + 0.5;
+        float w3 = sin((p.x + p.y) * 0.31 + uTime * 1.4) * 0.5 + 0.5;
+        float wave = (w1 * w2 + w3 * 0.4) / 1.4;
+        float d = length(p);
+        vec3 deep = vec3(0.01, 0.17, 0.26);
+        vec3 shallow = vec3(0.08, 0.62, 0.68);
+        vec3 col = mix(deep, shallow, smoothstep(20.0, 150.0, d) * 0.5 + wave * 0.5);
+        float crest = smoothstep(0.72, 0.92, wave);
+        col += vec3(0.7, 1.0, 0.95) * crest * 0.55;
+        float foam = smoothstep(34.0, 30.0, d) * smoothstep(24.0, 30.0, d);
+        col = mix(col, vec3(0.85, 1.0, 0.98), foam * 0.65);
+        gl_FragColor = vec4(col, 0.94);
+      }
+    `,
+  });
+  disposables.push(waterMat);
+  const water = new THREE.Mesh(new THREE.CircleGeometry(420, 64), waterMat);
+  water.rotation.x = -Math.PI / 2;
+  water.position.y = -2.6;
+  b.root.add(water);
+
+  // grey outer deck ring just under the floor for thickness silhouette
+  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(30.5, 27.5, 3.2, 64, 1, true), m.darkMetal);
+  skirt.position.y = -1.75;
+  b.root.add(skirt);
+
+  // central circular dais
+  b.disc(5.4, 0, 0.36, 0, 0.36, m.panelLight, 48);
+  const daisGlow = new THREE.Mesh(new THREE.TorusGeometry(5.55, 0.07, 8, 72), new THREE.MeshBasicMaterial({ color: 0x7fffd4, toneMapped: false }));
+  disposables.push(daisGlow.material as THREE.Material);
+  daisGlow.rotation.x = Math.PI / 2;
+  daisGlow.position.y = 0.38;
+  b.root.add(daisGlow);
+
+  // four floating buoy platforms around (at diagonals), height 0.6, with steps
+  for (const [sx, sz] of [[-1, -1], [1, 1], [-1, 1], [1, -1]] as const) {
+    const cx = sx * 12.5;
+    const cz = sz * 12.5;
+    const top = 0.62;
+    b.platform(7.4, 7.4, cx, top, cz, 0.62, sx * sz > 0 ? m.panelLight : m.steel, { rounded: 0.25 });
+    // buoy floats
+    for (const [ox, oz] of [[-2.4, -2.4], [2.4, -2.4], [-2.4, 2.4], [2.4, 2.4]]) {
+      b.cyl(0.55, 0.7, 0.9, cx + ox, -0.3, cz + oz, m.hazard, 12);
+    }
+    // ramp up (step) facing the arena centre
+    const rampDir = sx > 0 ? -1 : 1;
+    b.box(2.6, 0.3, 1.5, cx + rampDir * 4.7, 0.15, cz, m.steel, { rounded: 0.06 });
+    b.box(2.6, 0.3, 1.5, cx + rampDir * 4.0, 0.45, cz, m.steel, { rounded: 0.06 });
+    b.glowStrip(cx, 0.04, cz, 7.4, 0.03, 0.6).castShadow = false;
+    if (sx * sz < 0) {
+      // cover crate on two of the platforms
+      b.box(1.8, 1.4, 1.8, cx, top + 0.7, cz, m.hazard, { rounded: 0.1 });
+    }
+  }
+
+  // six small pylons (solid, with beacon) in a ring at radius 20.5
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+    const x = Math.cos(a) * 20.5;
+    const z = Math.sin(a) * 20.5;
+    solidCyl(b, x, z, 0, 0.85, 2.6, m.panelDark, 12);
+    b.cyl(0.95, 0.95, 0.18, x, 2.7, z, m.accent, 12);
+    b.glowStrip(x, 1.5, z, 0.08, 1.2, 1.9, m.accent).castShadow = false;
+  }
+
+  // corner safety barriers (low walls) flanking the goal mouths
+  for (const sz of [-1, 1]) {
+    for (const sx of [-1, 1]) {
+      b.box(0.5, 2.0, 3.2, sx * 8.8, 1.0, sz * 22.2, m.panelLight, { rounded: 0.08, rotY: sx * sz * 0.5 });
+    }
+  }
+
+  // towers in the sea (visual only)
+  const towerMat = new THREE.MeshStandardMaterial({ color: 0x1a3c4c, metalness: 0.7, roughness: 0.4, emissive: 0x22c1c3, emissiveIntensity: 0.15 });
+  disposables.push(towerMat);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + 0.3;
+    const r = 58 + (i % 3) * 14;
+    const h = 18 + (i % 4) * 9;
+    b.cyl(0.8, 1.4, h, Math.cos(a) * r, h / 2 - 4, Math.sin(a) * r, towerMat, 8);
+    const lampMat = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0x7fffd4 : 0xffa42e, toneMapped: false });
+    disposables.push(lampMat);
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.8, 10, 8), lampMat);
+    lamp.position.set(Math.cos(a) * r, h - 3, Math.sin(a) * r);
+    b.root.add(lamp);
+  }
+
+  // spawns, goals & core
+  teamSpawns(b, -26.6, [-7.5, -4.5, -1.5, 1.5, 4.5, 7.5]);
+  goalZone(b, 0, -22.5);
+  goalZone(b, 1, 22.5);
+  b.core(0, 1.01, 0);
+
+  const anchors: [number, number][] = [[-6.5, -6.5], [6.5, -6.5], [-6.5, 6.5], [6.5, 6.5], [-12.5, 0], [12.5, 0]];
+  for (const [x, z] of anchors) b.anchorPoint(x, 0.09, z, 0, 2.3);
+
+  b.mag({ type: 'crate', weight: 'light', position: [-3.8, 0.4, -7.5], half: [0.36, 0.36, 0.36], color: 0x6fffe0, label: 'BUOY CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [3.9, 0.4, -7.4], half: [0.36, 0.36, 0.36], color: 0x6fffe0, label: 'BUOY CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [-3.9, 0.4, 7.4], half: [0.36, 0.36, 0.36], color: 0xffd27a, label: 'BUOY CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [3.8, 0.4, 7.5], half: [0.36, 0.36, 0.36], color: 0xffd27a, label: 'BUOY CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-12.5, 1.26, -12.5], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'CARGO POD' });
+  b.mag({ type: 'crate', weight: 'medium', position: [12.5, 1.26, 12.5], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'CARGO POD' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-8.5, 0.7, 5.5], rotationY: 0.4, half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'CARGO POD' });
+  b.mag({ type: 'crate', weight: 'medium', position: [8.6, 0.7, -5.4], rotationY: 0.2, half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'CARGO POD' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [-15.5, 0.24, 3.5], rotationY: 0.5, half: [1.5, 0.24, 1.0], color: 0x8d7bff, label: 'FLOAT PLATFORM' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [15.5, 0.24, -3.5], rotationY: 0.5, half: [1.5, 0.24, 1.0], color: 0x8d7bff, label: 'FLOAT PLATFORM' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.11, 12.6], half: [0.8, 0.09, 0.8], color: 0x9bf6ff, label: 'TIDE PLATE' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.11, -12.6], half: [0.8, 0.09, 0.8], color: 0x9bf6ff, label: 'TIDE PLATE' });
+
+  // rails across the water on both sides
+  b.rail([-20, 3.1, -9.5], [-22.5, 3.6, 9.5]);
+  b.rail([20, 3.1, 9.5], [22.5, 3.6, -9.5]);
+
+  b.result.update = (_dt, elapsed) => {
+    waterUniforms.uTime.value = elapsed;
+    rimMat.emissiveIntensity = 0.4 + Math.sin(elapsed * 1.6) * 0.2;
+    ringMat.opacity = 0.55 + Math.sin(elapsed * 2.1) * 0.2;
+    daisGlow.rotation.z = elapsed * 0.3;
+  };
+};
+
+// ===========================================================================
+// 4. NEON PLAZA
+// ===========================================================================
+
+const buildPlaza = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  // main floor
+  b.platform(60, 68, 0, 0, 0, 2.2, m.panel, { rounded: 0.1 });
+  // checker glow tiles down the centre
+  for (let i = -8; i <= 8; i++) {
+    const mat = i % 2 === 0 ? m.panelLight : m.darkMetal;
+    b.box(3.0, 0.05, 3.0, 0, 0.03, i * 3.2, mat, { collide: false, cast: false });
+  }
+  for (const x of [-5.2, 5.2]) b.glowStrip(x, 0.06, 0, 0.1, 0.03, 52, m.accent);
+
+  boundary(b, 30, 34, m.darkMetal);
+
+  // mezzanine galleries west & east at height 3.1
+  const mezzTop = 3.1;
+  for (const sx of [-1, 1]) {
+    b.platform(8.0, 40, sx * 22.5, mezzTop, 0, 0.55, m.panelLight, { rounded: 0.06 });
+    b.fence(sx * 18.6, -20, sx * 18.6, 20, mezzTop, 1.0);
+    b.glowStrip(sx * 18.7, mezzTop - 0.28, 0, 0.14, 0.06, 40);
+    for (const z of [-18, -6, 6, 18]) {
+      b.box(0.6, mezzTop, 0.6, sx * 18.9, mezzTop / 2, z, m.darkMetal, { rounded: 0.06 });
+      b.box(0.6, mezzTop, 0.6, sx * 26.2, mezzTop / 2, z, m.darkMetal, { rounded: 0.06 });
+    }
+    // stairs up at both ends
+    b.stairs(sx * 22.5, -27.1, 0, mezzTop, 3.8, 1, m.steel);
+    b.stairs(sx * 22.5, 27.1, 0, mezzTop, 3.8, -1, m.steel);
+    // shop fronts under the mezzanine (cover)
+    for (const z of [-13, 0, 13]) {
+      b.box(5.0, 2.4, 5.2, sx * 27.2, 1.2, z, m.panelDark, { rounded: 0.1 });
+      b.glowStrip(sx * 24.62, 2.75, z, 0.1, 0.22, 4.4, sx > 0 ? m.accent : m.accentSoft);
+      b.box(4.2, 0.16, 4.4, sx * 26.6, 2.48, z, m.glass, { collide: false, cast: false });
+    }
+  }
+
+  // two cross bridges at z=±10.5 connecting the mezzanines
+  for (const sz of [-1, 1]) {
+    const z = sz * 10.5;
+    b.platform(36.5, 3.2, 0, mezzTop, z, 0.42, m.steel, { rounded: 0.05 });
+    b.fence(-18.2, z - 1.55, 18.2, z - 1.55, mezzTop, 0.95);
+    b.fence(-18.2, z + 1.55, 18.2, z + 1.55, mezzTop, 0.95);
+    b.glowStrip(0, mezzTop - 0.22, z, 36.4, 0.06, 0.14);
+    // support arches
+    for (const x of [-11, 0, 11]) {
+      b.box(0.55, mezzTop, 0.55, x, mezzTop / 2, z + sz * 2.1, m.darkMetal, { rounded: 0.06 });
+    }
+    // breakable glass guard right in the bridge centre-sides
+    b.box(1.2, 0.55, 2.8, sz * 11.5, mezzTop - 0.27, z, m.hazard, { collide: false, cast: false });
+  }
+
+  // central circular stage
+  b.disc(5.6, 0, 0.4, 0, 0.4, m.panelLight, 48);
+  const pinkMat = new THREE.MeshBasicMaterial({ color: 0xff4d8d, toneMapped: false });
+  const violetMat = new THREE.MeshBasicMaterial({ color: 0xb46bff, toneMapped: false });
+  disposables.push(pinkMat, violetMat);
+  const stageRing = new THREE.Mesh(new THREE.TorusGeometry(5.75, 0.075, 8, 72), pinkMat);
+  stageRing.rotation.x = Math.PI / 2;
+  stageRing.position.y = 0.42;
+  b.root.add(stageRing);
+  // rotating holographic rings above stage
+  const holo1 = new THREE.Mesh(new THREE.TorusGeometry(4.2, 0.06, 6, 64), violetMat);
+  holo1.rotation.x = Math.PI / 2;
+  holo1.position.y = 6.6;
+  b.root.add(holo1);
+  const holo2 = new THREE.Mesh(new THREE.TorusGeometry(3.3, 0.045, 6, 56), pinkMat);
+  holo2.rotation.x = Math.PI / 2 + 0.35;
+  holo2.position.y = 6.9;
+  b.root.add(holo2);
+  const holo3 = new THREE.Mesh(new THREE.TorusGeometry(4.9, 0.03, 6, 64), pinkMat);
+  holo3.rotation.x = Math.PI / 2 - 0.22;
+  holo3.position.y = 7.2;
+  b.root.add(holo3);
+
+  // kiosks & neon columns on the floor
+  for (const [x, z] of [[-10.5, -15], [10.5, 15], [-10.5, 15], [10.5, -15]] as const) {
+    b.box(3.6, 2.7, 3.6, x, 1.35, z, m.panelDark, { rounded: 0.12 });
+    b.box(4.0, 0.28, 4.0, x, 2.84, z, m.panelLight, { rounded: 0.08, collide: false });
+    const neon = new THREE.Mesh(new THREE.BoxGeometry(3.7, 0.2, 3.7), Math.abs(x) > 10 && z > 0 ? pinkMat : violetMat);
+    neon.position.set(x, 2.0, z);
+    b.root.add(neon);
+    b.sign(Math.abs(z) > 14 && z < 0 ? 'ARCADE' : z > 0 ? 'NEON' : 'FLUX', '24H', x, 3.8, z, 3.2, 1.0, z > 0 ? Math.PI : 0, z > 0 ? 0xff4d8d : 0x9b5cff);
+  }
+  // cover benches & planters
+  for (const sx of [-1, 1]) {
+    b.box(6.0, 1.05, 1.4, sx * 8.5, 0.525, sx * 9.0, m.panelLight, { rounded: 0.2 });
+    b.glowStrip(sx * 8.5, 1.08, sx * 9.0, 5.2, 0.03, 0.14, m.accent);
+    b.cyl(1.25, 1.4, 1.2, sx * 13.5, 0.6, sx * -3.5, m.panelDark, 10);
+    solidCyl(b, sx * 13.6, sx * -3.6, 0, 1.15, 1.15, m.panelLight, 10);
+    // neon plant tree
+    b.cyl(0.16, 0.24, 2.8, sx * 13.6, 2.5, sx * -3.6, m.darkMetal, 8);
+    const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(1.05, 1), sx > 0 ? pinkMat : violetMat);
+    leaves.position.set(sx * 13.6, 4.1, sx * -3.6);
+    b.root.add(leaves);
+  }
+
+  // giant billboards on boundary walls
+  b.sign('MAGNET BREAK', 'CONTROL THE FIELD', 0, 8.6, -33.4, 22, 5.2, 0, 0x9b5cff);
+  b.sign('FLUX OVERDRIVE', 'NEON PLAZA — 24H', 0, 8.6, 33.4, 22, 5.2, Math.PI, 0xff4d8d);
+  b.sign('VECTOR MARKET', 'LEVEL 2 →', 29.4, 8.2, 0, 15, 4.2, -Math.PI / 2, 0x2fe6ff);
+  b.sign('MAG LEAGUE', 'SEASON 01', -29.4, 8.2, 0, 15, 4.2, Math.PI / 2, 0xffa42e);
+
+  // floating decorative sky ads / lanterns
+  const lanternMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false });
+  disposables.push(lanternMat);
+  for (let i = 0; i < 6; i++) {
+    const x = -22 + i * 8.8;
+    const l = new THREE.Mesh(new THREE.OctahedronGeometry(0.35, 0), i % 2 === 0 ? lanternMat : pinkMat);
+    l.position.set(x, 11 + (i % 2) * 0.8, -19);
+    b.root.add(l);
+  }
+
+  // spawns, goals, core
+  defaultSpawns(b, -29.5);
+  goalZone(b, 0, -25.5);
+  goalZone(b, 1, 25.5);
+  b.core(0, 1.06, 0);
+
+  const anchors: [number, number][] = [[-7.5, -6], [7.5, -6], [-7.5, 6], [7.5, 6], [0, -11.5], [0, 11.5]];
+  for (const [x, z] of anchors) b.anchorPoint(x, 0.09, z, 0, 2.3);
+
+  b.mag({ type: 'crate', weight: 'light', position: [-4.2, 0.4, -4.2], half: [0.36, 0.36, 0.36], color: 0xff7ab3, label: 'NEON CUBE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.2, 0.4, -4.2], half: [0.36, 0.36, 0.36], color: 0x9b8cff, label: 'NEON CUBE' });
+  b.mag({ type: 'crate', weight: 'light', position: [-4.2, 0.4, 4.2], half: [0.36, 0.36, 0.36], color: 0x9b8cff, label: 'NEON CUBE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.2, 0.4, 4.2], half: [0.36, 0.36, 0.36], color: 0xff7ab3, label: 'NEON CUBE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-8.0, 0.66, 0.5], half: [0.66, 0.66, 0.66], color: 0x8fa9d9, label: 'HOLO CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [8.0, 0.66, -0.5], half: [0.66, 0.66, 0.66], color: 0x8fa9d9, label: 'HOLO CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [8.2, 0.66, 0.9], rotationY: 0.3, half: [0.66, 0.66, 0.66], color: 0x8fa9d9, label: 'HOLO CRATE' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [-14, 0.24, 12], half: [1.6, 0.24, 1.0], color: 0x8d7bff, label: 'STAGE DECK' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [14, 0.24, -12], half: [1.6, 0.24, 1.0], color: 0x8d7bff, label: 'STAGE DECK' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, 8.2], half: [0.78, 0.09, 0.78], color: 0xff9ec7, label: 'LASER PLATE' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, -8.2], half: [0.78, 0.09, 0.78], color: 0xff9ec7, label: 'LASER PLATE' });
+  b.mag({ type: 'panel', weight: 'light', position: [-11, 3.96, 10.5], half: [1.5, 0.85, 0.09], color: 0xffb3d9, label: 'NEON PANEL', breakable: true, hp: 55, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [11, 3.96, -10.5], half: [1.5, 0.85, 0.09], color: 0xffb3d9, label: 'NEON PANEL', breakable: true, hp: 55, fixed: true });
+
+  // rails between the bridges along Y? straight lines along X at z=±14.2
+  b.rail([-16, 3.5, -14.2], [16, 3.5, -14.2]);
+  b.rail([16, 3.5, 14.2], [-16, 3.5, 14.2]);
+
+  b.result.update = (_dt, elapsed) => {
+    holo1.rotation.z = elapsed * 0.4;
+    holo2.rotation.z = -elapsed * 0.55;
+    holo3.rotation.z = elapsed * 0.3;
+    holo1.position.y = 6.6 + Math.sin(elapsed * 1.3) * 0.25;
+    holo2.position.y = 6.9 + Math.sin(elapsed * 1.3 + 1.4) * 0.3;
+    pinkMat.color.setHSL(0.92, 1, 0.62 + Math.sin(elapsed * 3) * 0.06);
+    void violetMat;
+  };
+};
+
+// ===========================================================================
+// 5. AETHER SUMMIT — extreme verticality
+// ===========================================================================
+
+const buildSummit = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  // base sky deck
+  b.platform(60, 68, 0, 0, 0, 2.4, m.panel, { rounded: 0.12 });
+  b.glowStrip(0, 0.025, 0, 0.26, 0.03, 56).castShadow = false;
+  for (const x of [-8, 8]) b.glowStrip(x, 0.025, 0, 0.1, 0.03, 50).castShadow = false;
+  for (const z of [-6, 6]) b.box(44, 0.04, 0.4, 0, 0.02, z, m.hazard, { collide: false, cast: false });
+  // under-deck floating rock / supports
+  for (const [x, z] of [[-24, -24], [24, -24], [-24, 24], [24, 24], [0, -29], [0, 29]]) {
+    b.cyl(1.5, 0.4, 16, x, -8.5, z, m.darkMetal, 8);
+  }
+
+  const APEX_RING = new THREE.MeshBasicMaterial({ color: 0xbfc8ff, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  const GOLD_RING = new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false });
+  disposables.push(APEX_RING, GOLD_RING);
+
+  // generic terrace with support columns, glow edge and a staircase down to baseY
+  const terrace = (
+    cx: number,
+    cz: number,
+    w: number,
+    d: number,
+    top: number,
+    baseY: number,
+    stairX: number,
+    stairSide: 1 | -1,
+    stairW = 3.4,
+  ): void => {
+    b.platform(w, d, cx, top, cz, 0.5, m.panelLight, { rounded: 0.06 });
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const px = cx + sx * (w / 2 - 1.1);
+        const pz = cz + sz * (d / 2 - 1.1);
+        const h = top - baseY;
+        if (h > 0.25) b.box(0.55, h, 0.55, px, baseY + h / 2, pz, m.darkMetal, { rounded: 0.05 });
+      }
+    }
+    b.glowStrip(cx, top + 0.02, cz + (stairSide > 0 ? -1 : 1) * (d / 2 - 0.28), w - 1.4, 0.04, 0.12, m.accent).castShadow = false;
+    const n = Math.max(2, Math.round((top - baseY) / 0.4));
+    const runTotal = n * 0.85;
+    const zStart = cz + stairSide * (d / 2 + 0.4 + runTotal);
+    b.stairs(stairX, zStart, baseY, top, stairW, stairSide > 0 ? -1 : 1, m.steel);
+    b.glowStrip(stairX, baseY + 0.03, zStart - stairSide * runTotal * 0.5, stairW + 0.2, 0.03, 0.1).castShadow = false;
+  };
+
+  // four corner terraces (level 1, top 3.6)
+  terrace(-17, -16, 16, 16, 3.6, 0, -11.6, 1);
+  terrace(17, -16, 16, 16, 3.6, 0, 11.6, 1);
+  terrace(-17, 16, 16, 16, 3.6, 0, -11.6, -1);
+  terrace(17, 16, 16, 16, 3.6, 0, 11.6, -1);
+
+  // upper terraces (level 2, top 7.2) — their stairs begin on the level-1 terrace surface
+  terrace(-17, -20.5, 9, 8, 7.2, 3.6, -19.5, 1, 3.0);
+  terrace(17, -20.5, 9, 8, 7.2, 3.6, 19.5, 1, 3.0);
+  terrace(-17, 20.5, 9, 8, 7.2, 3.6, -19.5, -1, 3.0);
+  terrace(17, 20.5, 9, 8, 7.2, 3.6, 19.5, -1, 3.0);
+
+  // level-1 sky bridges across the north & south sides
+  for (const sz of [-1, 1]) {
+    const z = sz * 16;
+    b.platform(20, 3.0, 0, 3.6, z, 0.36, m.steel, { rounded: 0.04 });
+    b.fence(-9.7, z - 1.42, 9.7, z - 1.42, 3.6, 0.9);
+    b.fence(-9.7, z + 1.42, 9.7, z + 1.42, 3.6, 0.9);
+    b.glowStrip(0, 3.4, z, 19.6, 0.06, 0.14);
+    // support struts under the bridge
+    for (const x of [-6.5, 0, 6.5]) b.box(0.45, 3.6, 0.45, x, 1.8, z, m.darkMetal, { rounded: 0.05 });
+
+    // level-2 sky bridge spanning between the upper terraces
+    const z2 = sz * 20.5;
+    b.platform(26, 2.6, 0, 7.2, z2, 0.34, m.steel, { rounded: 0.04 });
+    b.fence(-12.7, z2 - 1.24, 12.7, z2 - 1.24, 7.2, 0.9);
+    b.fence(-12.7, z2 + 1.24, 12.7, z2 + 1.24, 7.2, 0.9);
+    b.glowStrip(0, 7.02, z2, 25.6, 0.06, 0.14, m.accent);
+    for (const x of [-10, -5, 0, 5, 10]) b.box(0.4, 3.6, 0.4, x, 5.4, z2, m.darkMetal, { rounded: 0.05 });
+    b.rail([-11, 8.7, z2 + sz * 0.4], [11, 8.7, z2 + sz * 0.4]);
+  }
+
+  // crown decks (level 3, top 10.8) on top of each upper terrace — reachable with mobility abilities
+  const crowns: [number, number, number][] = [
+    [-17, -22.2, 10.8],
+    [17, -22.2, 10.8],
+    [-17, 22.2, 10.8],
+    [17, 22.2, 10.8],
+  ];
+  for (const [cx, cz, top] of crowns) {
+    b.platform(4.4, 3.6, cx, top, cz, 0.36, m.panelLight, { rounded: 0.08 });
+    b.cyl(0.28, 0.4, top - 7.2, cx, 7.2 + (top - 7.2) / 2, cz, m.darkMetal, 8);
+    b.glowStrip(cx, top + 0.02, cz, 3.6, 0.04, 0.1, m.accent).castShadow = false;
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.05, 6, 40), APEX_RING);
+    halo.rotation.x = Math.PI / 2;
+    halo.position.set(cx, top + 0.45, cz);
+    b.root.add(halo);
+  }
+
+  // floating apex platform + stepping stones in the centre column (extreme height)
+  const apex = b.platform(5.2, 5.2, 0, 12.6, 0, 0.42, m.gold, { rounded: 0.12 });
+  apex.userData.mbDynamic = true; // bobs up and down in result.update — keep it out of the static batch
+  const apexGlow = new THREE.Mesh(new THREE.TorusGeometry(3.7, 0.08, 8, 48), GOLD_RING);
+  apexGlow.rotation.x = Math.PI / 2;
+  apexGlow.position.y = 12.62;
+  b.root.add(apexGlow);
+  const apexHalo = new THREE.Mesh(new THREE.TorusGeometry(4.4, 0.045, 6, 56), APEX_RING);
+  apexHalo.rotation.x = Math.PI / 2;
+  apexHalo.position.y = 13.4;
+  b.root.add(apexHalo);
+  const stones: [number, number, number, number, number][] = [
+    [0, 6.2, 8.6, 3.2, 3.2],
+    [0, 9.4, 4.8, 2.6, 2.6],
+    [0, 11.2, -4.6, 2.4, 2.4],
+    [0, 9.6, -8.4, 2.6, 2.6],
+  ];
+  for (const [x, y, z, w, d] of stones) {
+    b.platform(w, d, x, y, z, 0.32, m.panelLight, { rounded: 0.1 });
+    b.glowStrip(x, y + 0.02, z, w * 0.7, 0.04, 0.1, m.accent).castShadow = false;
+  }
+  // tall spires rising from the deck (visual)
+  for (const [x, z, h] of [[-27.5, -30, 22], [27.5, -30, 18], [-27.5, 30, 17], [27.5, 30, 23]] as const) {
+    b.cyl(0.35, 1.2, h, x, h / 2, z, m.darkMetal, 8);
+    b.glowStrip(x, h, z, 0.7, 0.7, 0.7, m.accent).castShadow = false;
+    b.cyl(2.2, 2.2, 0.3, x, h * 0.72, z, m.panelDark, 8);
+  }
+  // distant floating islands (visual only)
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2 + 0.35;
+    const r = 62 + (i % 3) * 16;
+    const y = 6 + ((i * 7) % 26);
+    const isle = new THREE.Mesh(new THREE.ConeGeometry(7 + (i % 4) * 2.5, 5, 6), m.darkMetal);
+    isle.rotation.x = Math.PI;
+    isle.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
+    b.root.add(isle);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(7 + (i % 4) * 2.5, 6 + (i % 3) * 2, 0.8, 6), i % 2 === 0 ? m.panel : m.panelLight);
+    cap.position.set(isle.position.x, y + 2.8, isle.position.z);
+    b.root.add(cap);
+  }
+
+  // spawns, goals, core
+  defaultSpawns(b, -29.5);
+  goalZone(b, 0, -25.5);
+  goalZone(b, 1, 25.5);
+  b.core(0, 1.08, 0);
+  boundary(b, 30, 34, m.panelDark);
+
+  const anchors: [number, number, number][] = [
+    [-7, 0, -7], [7, 0, -7], [-7, 0, 7], [7, 0, 7], [0, 0, -12], [0, 0, 12],
+    [-17, 3.6, -16], [17, 3.6, -16], [-17, 3.6, 16], [17, 3.6, 16],
+    [0, 3.6, -16], [0, 3.6, 16],
+  ];
+  for (const [x, y, z] of anchors) b.anchorPoint(x, y + 0.09, z, 0, 2.3);
+
+  // magnetic objects scattered across ground + terraces
+  b.mag({ type: 'crate', weight: 'light', position: [-4.6, 0.42, -4.6], half: [0.42, 0.42, 0.42], color: 0xbfc8ff, label: 'AETHER CUBE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.6, 0.42, -4.6], rotationY: 0.3, half: [0.42, 0.42, 0.42], color: 0xbfc8ff, label: 'AETHER CUBE' });
+  b.mag({ type: 'crate', weight: 'light', position: [-4.6, 0.42, 4.6], half: [0.42, 0.42, 0.42], color: 0xffd27a, label: 'AETHER CUBE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.6, 0.42, 4.6], rotationY: -0.4, half: [0.42, 0.42, 0.42], color: 0xffd27a, label: 'AETHER CUBE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-11, 4.32, -13], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'SKY CARGO' });
+  b.mag({ type: 'crate', weight: 'medium', position: [11, 4.32, 13], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'SKY CARGO' });
+  b.mag({ type: 'crate', weight: 'medium', position: [13, 4.32, -13], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'SKY CARGO' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-13, 4.32, 13], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'SKY CARGO' });
+  b.mag({ type: 'crate', weight: 'light', position: [-21, 4.02, -21], half: [0.38, 0.38, 0.38], color: 0xbfc8ff, label: 'AETHER CUBE' });
+  b.mag({ type: 'crate', weight: 'light', position: [21, 4.02, 21], half: [0.38, 0.38, 0.38], color: 0xffd27a, label: 'AETHER CUBE' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [-6, 0.24, 11.5], half: [1.7, 0.24, 1.1], color: 0x8d7bff, label: 'SKY PLATFORM' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [6, 0.24, -11.5], half: [1.7, 0.24, 1.1], color: 0x8d7bff, label: 'SKY PLATFORM' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, -9.2], half: [0.78, 0.09, 0.78], color: 0xffd27a, label: 'SUMMIT PLATE' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, 9.2], half: [0.78, 0.09, 0.78], color: 0xffd27a, label: 'SUMMIT PLATE' });
+  b.mag({ type: 'panel', weight: 'light', position: [-5.2, 4.5, -16], half: [1.4, 0.85, 0.09], color: 0xbfd6ff, label: 'AETHER PANEL', breakable: true, hp: 55, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [5.2, 4.5, 16], half: [1.4, 0.85, 0.09], color: 0xbfd6ff, label: 'AETHER PANEL', breakable: true, hp: 55, fixed: true });
+
+  // rails along bridges and terraces
+  b.rail([-10, 5.6, -16], [10, 5.6, -16]);
+  b.rail([10, 5.6, 16], [-10, 5.6, 16]);
+  b.rail([-16, 9.0, -12.5], [-16, 9.0, 12.5]);
+  b.rail([16, 9.0, 12.5], [16, 9.0, -12.5]);
+
+  b.result.update = (_dt, elapsed) => {
+    apex.position.y = 12.6 + Math.sin(elapsed * 1.1) * 0.22;
+    apexGlow.position.y = apex.position.y + 0.02;
+    apexGlow.rotation.z = elapsed * 0.5;
+    apexHalo.position.y = apex.position.y + 0.8;
+    apexHalo.rotation.z = -elapsed * 0.7;
+    APEX_RING.opacity = 0.55 + Math.sin(elapsed * 2.2) * 0.2;
+  };
+};
+
+// ===========================================================================
+// 6. IRONHARBOR — dockyard with harbor currents & gantry cranes
+// ===========================================================================
+
+const buildIronharbor = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  // dock floor
+  b.platform(64, 70, 0, 0, 0, 2.4, m.panel, { rounded: 0.1 });
+  // plank seams & hazard lane markings
+  for (let i = -7; i <= 7; i++) b.box(62, 0.03, 0.28, 0, 0.015, i * 4.4, m.darkMetal, { collide: false, cast: false });
+  for (const x of [-14, 14]) b.glowStrip(x, 0.05, 0, 0.16, 0.03, 56, m.hazard);
+  // water gaps visual at the edges (dark inset channels)
+  for (const sx of [-1, 1]) {
+    b.box(6, 0.1, 64, sx * 29, -0.4, 0, m.darkMetal, { collide: false, cast: false });
+    const waterMat = new THREE.MeshBasicMaterial({ color: 0x0a2e40, toneMapped: false });
+    disposables.push(waterMat);
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 64), waterMat);
+    water.rotation.x = -Math.PI / 2;
+    water.position.set(sx * 29, -0.34, 0);
+    b.root.add(water);
+  }
+
+  // central pier (raised deck) with the core
+  b.platform(18, 10, 0, 0.55, 0, 0.55, m.panelLight, { rounded: 0.08 });
+  b.glowStrip(0, 0.58, -5.1, 17, 0.05, 0.18, m.accent);
+  b.glowStrip(0, 0.58, 5.1, 17, 0.05, 0.18, m.accent);
+  for (const sx of [-1, 1]) {
+    // pier access ramps
+    b.box(4, 0.3, 3.2, sx * 11.4, 0.15, 0, m.steel, { rounded: 0.05 });
+    b.box(4, 0.3, 3.2, sx * 10.2, 0.4, 0, m.steel, { rounded: 0.05 });
+  }
+
+  // harbor current channels: undertow pulling toward the pier on both flanks
+  const currentMat = new THREE.MeshBasicMaterial({ color: 0x35b6ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(currentMat);
+  for (const sx of [-1, 1]) {
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 56), currentMat);
+    strip.rotation.x = -Math.PI / 2;
+    strip.position.set(sx * 10.5, 0.035, 0);
+    strip.rotation.z = sx * 0; // flow visual chevrons added below
+    b.root.add(strip);
+    // chevron flow markers
+    for (let i = 0; i < 8; i++) {
+      const ch = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.9, 4), currentMat);
+      ch.rotation.x = Math.PI / 2;
+      ch.rotation.z = sx > 0 ? -Math.PI / 2 : Math.PI / 2;
+      ch.position.set(sx * 10.5 + (sx > 0 ? -0.8 : 0.8), 0.06, -24 + i * 7);
+      b.root.add(ch);
+    }
+    b.hazard(sx * 10.5, 1.2, 0, 2.3, 1.2, 28, 'push', 14, { dir: [-sx, 0, 0], label: 'HARBOR CURRENT' });
+  }
+  // tidal push near each goal mouth (periodic surge toward midfield)
+  b.hazard(0, 1.2, -22, 12, 1.2, 3.2, 'push', 12, { dir: [0, 0, 1], label: 'TIDAL SURGE', period: 9, duty: 0.4, offset: 0 });
+  b.hazard(0, 1.2, 22, 12, 1.2, 3.2, 'push', 12, { dir: [0, 0, -1], label: 'TIDAL SURGE', period: 9, duty: 0.4, offset: 4.5 });
+  const tideMat = new THREE.MeshBasicMaterial({ color: 0x35b6ff, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(tideMat);
+  for (const sz of [-1, 1]) {
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(24, 6.4), tideMat);
+    strip.rotation.x = -Math.PI / 2;
+    strip.position.set(0, 0.032, sz * 22);
+    b.root.add(strip);
+  }
+
+  // container stacks (solid cover) + breakable container walls
+  const contColors = [m.hazard, m.panelDark, m.accentSoft];
+  const contSpots: [number, number, number, number][] = [
+    [-20, -18, 0.3, 1], [-20, -10, -0.2, 2], [20, 18, 0.5, 0], [20, 10, -0.4, 1],
+    [-22, 8, 0.1, 2], [22, -8, -0.3, 0], [-14, 20, 0.2, 1], [14, -20, -0.1, 2],
+  ];
+  contSpots.forEach(([x, z, ry, ci], i) => {
+    const w = 4.2 + (i % 3) * 0.8;
+    const h = 2.6 + (i % 2) * 1.4;
+    b.box(w, h, 3.0, x, h / 2, z, contColors[ci], { rotY: ry, rounded: 0.06 });
+    b.glowStrip(x, h + 0.02, z, w * 0.8, 0.07, 0.14, m.accent);
+  });
+  // breakable container panels guarding mid lanes
+  b.mag({ type: 'panel', weight: 'medium', position: [-6.5, 1.5, -14], half: [0.09, 1.5, 2.2], color: 0xffb066, label: 'CONTAINER WALL', breakable: true, hp: 90, fixed: true });
+  b.mag({ type: 'panel', weight: 'medium', position: [6.5, 1.5, 14], half: [0.09, 1.5, 2.2], color: 0xffb066, label: 'CONTAINER WALL', breakable: true, hp: 90, fixed: true });
+  b.mag({ type: 'panel', weight: 'medium', position: [-6.5, 1.5, 14], half: [0.09, 1.5, 2.2], color: 0xffb066, label: 'CONTAINER WALL', breakable: true, hp: 90, fixed: true });
+  b.mag({ type: 'panel', weight: 'medium', position: [6.5, 1.5, -14], half: [0.09, 1.5, 2.2], color: 0xffb066, label: 'CONTAINER WALL', breakable: true, hp: 90, fixed: true });
+
+  // gantry cranes (visual + support columns)
+  const craneMat = new THREE.MeshStandardMaterial({ color: 0x5a3a1e, metalness: 0.8, roughness: 0.5, emissive: 0xff8a3c, emissiveIntensity: 0.12 });
+  disposables.push(craneMat);
+  const craneHooks: { g: THREE.Group; phase: number; z: number; hook: THREE.Mesh }[] = [];
+  for (const [x, z] of [[-24, -16], [24, -16], [-24, 16], [24, 16]] as const) {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    // beam reaches 7 units toward the arena centre; hook sits at mid-span
+    const inX = x > 0 ? -1 : 1;
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(14, 0.7, 1.1), craneMat);
+    beam.position.set(inX * 7, 9.2, 0);
+    beam.castShadow = true;
+    g.add(beam);
+    for (const lx of [inX * 1, inX * 13]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.7, 9.4, 0.7), m.darkMetal);
+      col.position.set(lx, 4.7, 0);
+      col.castShadow = true;
+      g.add(col);
+    }
+    const hookX = inX * 7;
+    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 6), m.steel);
+    cable.position.set(hookX, 7.6, 0);
+    g.add(cable);
+    const hookBox = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.8, 1.8), contColors[1]);
+    hookBox.position.set(hookX, 5.6, 0);
+    hookBox.castShadow = true;
+    g.add(hookBox);
+    b.root.add(g);
+    craneHooks.push({ g, phase: x + z, z, hook: hookBox });
+  }
+
+  boundary(b, 32, 35, m.darkMetal);
+  teamSpawns(b, -29.5, [-8.2, -5, -1.7, 1.7, 5, 8.2]);
+  goalZone(b, 0, -25.5);
+  goalZone(b, 1, 25.5);
+  b.core(0, 0.62, 0);
+
+  const anchors: [number, number][] = [[-7, -6], [7, -6], [-7, 6], [7, 6], [0, -13], [0, 13]];
+  for (const [x, z] of anchors) b.anchorPoint(x, 0.62, z, 0, 2.3);
+
+  // magnetic cargo
+  b.mag({ type: 'crate', weight: 'light', position: [-4.5, 0.42, -5], half: [0.42, 0.42, 0.42], color: 0xffb066, label: 'CARGO CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.5, 0.42, 5], half: [0.42, 0.42, 0.42], color: 0x8fd8ff, label: 'CARGO CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [-15, 0.42, 4], half: [0.42, 0.42, 0.42], color: 0xffb066, label: 'CARGO CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [15, 0.42, -4], half: [0.42, 0.42, 0.42], color: 0x8fd8ff, label: 'CARGO CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-12, 0.7, -19], half: [0.7, 0.7, 0.7], color: 0x8fa9d9, label: 'SHIP CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [12, 0.7, 19], half: [0.7, 0.7, 0.7], color: 0x8fa9d9, label: 'SHIP CRATE' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [-18, 0.24, 0], half: [1.7, 0.24, 1.1], color: 0x8d7bff, label: 'STEEL PLATE' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [18, 0.24, 0], half: [1.7, 0.24, 1.1], color: 0x8d7bff, label: 'STEEL PLATE' });
+  b.mag({ type: 'debris', weight: 'light', position: [0, 0.28, -18], half: [0.28, 0.28, 0.28], color: 0xc2a184, label: 'RUST SCRAP' });
+  b.mag({ type: 'debris', weight: 'light', position: [8, 0.28, 18], half: [0.28, 0.28, 0.28], color: 0xc2a184, label: 'RUST SCRAP' });
+  b.mag({ type: 'plate', weight: 'light', position: [-9, 0.1, -8], half: [0.78, 0.09, 0.78], color: 0xffd27a, label: 'DOCK PLATE' });
+  b.mag({ type: 'plate', weight: 'light', position: [9, 0.1, 8], half: [0.78, 0.09, 0.78], color: 0xffd27a, label: 'DOCK PLATE' });
+
+  // rails along the gantry tops (visual ride lines)
+  b.rail([-26, 9.8, -20], [26, 9.8, -20]);
+  b.rail([26, 9.8, 20], [-26, 9.8, 20]);
+
+  b.result.update = (_dt, elapsed) => {
+    currentMat.opacity = 0.35 + Math.sin(elapsed * 2.4) * 0.15;
+    tideMat.opacity = 0.22 + (0.5 + 0.5 * Math.sin(elapsed * 0.7)) * 0.3;
+    for (const c of craneHooks) {
+      c.hook.position.y = 5.6 + Math.sin(elapsed * 0.9 + c.phase) * 0.5;
+    }
+  };
+};
+
+// ===========================================================================
+// 7. VANTA ARCHIVE — dark archive with sweeping security lasers
+// ===========================================================================
+
+const buildVanta = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  // dark archive floor
+  b.platform(62, 68, 0, 0, 0, 2.4, m.panelDark, { rounded: 0.1 });
+  // floor inlay grid (subtle)
+  for (let i = -6; i <= 6; i++) {
+    b.box(60, 0.025, 0.18, 0, 0.012, i * 5.2, m.panel, { collide: false, cast: false });
+    b.box(0.18, 0.025, 64, i * 5.2, 0.012, 0, m.panel, { collide: false, cast: false });
+  }
+  b.glowStrip(0, 0.04, 0, 0.22, 0.03, 60, m.accentSoft).castShadow = false;
+
+  // central data spire with ring balconies
+  const spireMat = new THREE.MeshStandardMaterial({ color: 0x141a33, metalness: 0.85, roughness: 0.3, emissive: 0x6f5bff, emissiveIntensity: 0.25 });
+  disposables.push(spireMat);
+  b.cyl(3.2, 4.0, 7.2, 0, 3.6, 0, spireMat, 24);
+  b.staticCyl(0, 3.6, 0, 3.6, 4.0);
+  const coreOrbMat = new THREE.MeshBasicMaterial({ color: 0xbfd6ff, toneMapped: false });
+  disposables.push(coreOrbMat);
+  const coreOrb = new THREE.Mesh(new THREE.IcosahedronGeometry(1.15, 1), coreOrbMat);
+  coreOrb.position.set(0, 8.2, 0);
+  b.root.add(coreOrb);
+  const spireRing = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.07, 8, 48), new THREE.MeshBasicMaterial({ color: 0x8f7bff, toneMapped: false }));
+  disposables.push(spireRing.material as THREE.Material);
+  spireRing.rotation.x = Math.PI / 2;
+  spireRing.position.y = 5.4;
+  b.root.add(spireRing);
+
+  // balconies at y=3.4 around the spire (4 sides) — stairs climb from the floor
+  const balcY = 3.4;
+  const balcN = Math.max(2, Math.round(balcY / 0.4));
+  const balcRun = balcN * 0.85;
+  for (const [sx, sz] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+    if (sx !== 0) {
+      b.platform(6.5, 4.5, sx * 5.2, balcY, 0, 0.4, m.panelLight, { rounded: 0.05 });
+      b.fence(sx * 8.3, -2.1, sx * 8.3, 2.1, balcY, 0.95);
+      b.stairs(sx * 5.2, 2.25 + 0.4 + balcRun, 0, balcY, 2.6, -1, m.steel);
+      b.glowStrip(sx * 8.35, balcY + 0.02, 0, 0.14, 0.04, 4.4, m.accent);
+    } else {
+      b.platform(4.5, 6.5, 0, balcY, sz * 5.2, 0.4, m.panelLight, { rounded: 0.05 });
+      b.fence(-2.1, sz * 8.3, 2.1, sz * 8.3, balcY, 0.95);
+      // stairs climb the OUTER edge (z=±8.45) so they never clip the central spire
+      b.stairs(0, sz * (8.45 + 0.4 + balcRun), 0, balcY, 2.6, sz > 0 ? -1 : 1, m.steel);
+      b.glowStrip(0, balcY + 0.02, sz * 8.35, 4.4, 0.04, 0.14, m.accent);
+    }
+  }
+
+  // archive shelf rows (tall blocks forming aisles)
+  for (const sx of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const z = -18 + i * 14 + sx * 2;
+      b.box(7.5, 4.6, 2.6, sx * 13.5, 2.3, z, m.panelDark, { rounded: 0.08 });
+      // glowing shelf slots
+      for (let k = 0; k < 4; k++) {
+        b.glowStrip(sx * 13.5 + (sx > 0 ? -3.8 : 3.8), 1.2 + k * 1.0, z, 0.08, 0.5, 2.0, k % 2 === 0 ? m.accentSoft : m.accent);
+      }
+    }
+  }
+  // low cover crates between shelves
+  for (const [x, z] of [[-8, -11], [8, 11], [-8, 11], [8, -11], [-19, 0], [19, 0]] as const) {
+    b.box(2.6, 1.7, 2.6, x, 0.85, z, m.panelLight, { rounded: 0.08 });
+    b.glowStrip(x, 1.72, z, 1.8, 0.06, 1.8, m.accentSoft);
+  }
+
+  // SECURITY SWEEP: corner pads that zap on a staggered cycle
+  const sweepMat = new THREE.MeshBasicMaterial({ color: 0xff4d6a, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(sweepMat);
+  const sweepPads: THREE.Mesh[] = [];
+  const padSpots: [number, number, number][] = [[-24, -24, 0], [24, -24, 2.2], [-24, 24, 4.4], [24, 24, 6.6]];
+  padSpots.forEach(([x, z, off], i) => {
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.1, 0.08, 24), sweepMat);
+    pad.position.set(x, 0.05, z);
+    b.root.add(pad);
+    sweepPads.push(pad);
+    const period = 7;
+    const duty = 0.32;
+    b.hazard(x, 0.8, z, 2.1, 0.8, 2.1, 'damage', 26, { label: 'SECURITY SWEEP', period, duty, offset: off });
+    void i;
+  });
+  // DATA SURGE: slow "archive static" fields in the aisles
+  const staticMat = new THREE.MeshBasicMaterial({ color: 0x6f5bff, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(staticMat);
+  for (const sx of [-1, 1]) {
+    for (const z of [-11, 3, 17]) {
+      const zone = new THREE.Mesh(new THREE.PlaneGeometry(9, 8), staticMat);
+      zone.rotation.x = -Math.PI / 2;
+      zone.position.set(sx * 20.5, 0.03, z);
+      b.root.add(zone);
+      b.hazard(sx * 20.5, 1.0, z, 4.5, 1.0, 4.0, 'slow', 2.6, { label: 'ARCHIVE STATIC' });
+    }
+  }
+
+  // breakable data panels on shelf fronts
+  b.mag({ type: 'panel', weight: 'light', position: [-13.5, 2.6, -11], half: [3.4, 1.4, 0.09], color: 0xbfd6ff, label: 'DATA PANEL', breakable: true, hp: 60, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [13.5, 2.6, 11], half: [3.4, 1.4, 0.09], color: 0xbfd6ff, label: 'DATA PANEL', breakable: true, hp: 60, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [-13.5, 2.6, 11], half: [3.4, 1.4, 0.09], color: 0xbfd6ff, label: 'DATA PANEL', breakable: true, hp: 60, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [13.5, 2.6, -11], half: [3.4, 1.4, 0.09], color: 0xbfd6ff, label: 'DATA PANEL', breakable: true, hp: 60, fixed: true });
+
+  // floating data shards (visual)
+  const shardMat = new THREE.MeshBasicMaterial({ color: 0x9fb8ff, transparent: true, opacity: 0.8, toneMapped: false });
+  disposables.push(shardMat);
+  const shards: THREE.Mesh[] = [];
+  for (let i = 0; i < 10; i++) {
+    const s = new THREE.Mesh(new THREE.OctahedronGeometry(0.28 + (i % 3) * 0.12, 0), shardMat);
+    s.position.set(-24 + (i * 5.3) % 48, 5.5 + (i % 4) * 1.6, -26 + (i * 7.1) % 52);
+    b.root.add(s);
+    shards.push(s);
+  }
+
+  boundary(b, 31, 34, m.panelDark);
+  teamSpawns(b, -29.5, [-8.2, -5, -1.7, 1.7, 5, 8.2]);
+  goalZone(b, 0, -25.5);
+  goalZone(b, 1, 25.5);
+  b.core(0, 1.06, 0);
+
+  const anchors: [number, number, number][] = [
+    [-7, 0, -7], [7, 0, -7], [-7, 0, 7], [7, 0, 7], [0, 0, -12], [0, 0, 12],
+    [-13.5, 3.4, 0], [13.5, 3.4, 0], [0, 3.4, -5.2], [0, 3.4, 5.2],
+  ];
+  for (const [x, y, z] of anchors) b.anchorPoint(x, y + 0.09, z, 0, 2.3);
+
+  // magnetic objects: data cores & shards
+  b.mag({ type: 'crate', weight: 'light', position: [-4.6, 0.42, -4.6], half: [0.42, 0.42, 0.42], color: 0x8f7bff, label: 'DATA CORE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.6, 0.42, -4.6], half: [0.42, 0.42, 0.42], color: 0x8f7bff, label: 'DATA CORE' });
+  b.mag({ type: 'crate', weight: 'light', position: [-4.6, 0.42, 4.6], half: [0.42, 0.42, 0.42], color: 0xbfd6ff, label: 'DATA CORE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.6, 0.42, 4.6], half: [0.42, 0.42, 0.42], color: 0xbfd6ff, label: 'DATA CORE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-20.5, 0.7, -17], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'ARCHIVE VAULT' });
+  b.mag({ type: 'crate', weight: 'medium', position: [20.5, 0.7, 17], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'ARCHIVE VAULT' });
+  b.mag({ type: 'crate', weight: 'medium', position: [20.5, 0.7, -17], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'ARCHIVE VAULT' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-20.5, 0.7, 17], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'ARCHIVE VAULT' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [-15, 0.24, 8], half: [1.6, 0.24, 1.0], color: 0x8d7bff, label: 'DATA SLAB' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [15, 0.24, -8], half: [1.6, 0.24, 1.0], color: 0x8d7bff, label: 'DATA SLAB' });
+  b.mag({ type: 'debris', weight: 'light', position: [0, 0.28, -19], half: [0.28, 0.28, 0.28], color: 0x9fb8ff, label: 'DATA SHARD' });
+  b.mag({ type: 'debris', weight: 'light', position: [11, 0.28, 19], half: [0.28, 0.28, 0.28], color: 0x9fb8ff, label: 'DATA SHARD' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, 10], half: [0.78, 0.09, 0.78], color: 0xbfd6ff, label: 'VAULT PLATE' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, -10], half: [0.78, 0.09, 0.78], color: 0xbfd6ff, label: 'VAULT PLATE' });
+
+  // rails linking balconies across the spire sides
+  b.rail([-8.5, 4.6, 0], [8.5, 4.6, 0]);
+  b.rail([0, 4.6, -8.5], [0, 4.6, 8.5]);
+
+  b.result.update = (_dt, elapsed) => {
+    coreOrb.rotation.y = elapsed * 0.8;
+    coreOrb.rotation.x = elapsed * 0.4;
+    coreOrb.position.y = 8.2 + Math.sin(elapsed * 1.4) * 0.3;
+    spireRing.rotation.z = elapsed * 0.6;
+    shardMat.opacity = 0.5 + Math.sin(elapsed * 2.2) * 0.3;
+    shards.forEach((s, i) => {
+      s.rotation.y = elapsed * (0.4 + i * 0.07);
+      s.position.y += Math.sin(elapsed * 1.1 + i * 1.7) * 0.004;
+    });
+    // sweep pads pulse with their cycle (period 7, duty 0.32)
+    sweepPads.forEach((pad, i) => {
+      const period = 7;
+      const duty = 0.32;
+      const ph = (elapsed + [0, 2.2, 4.4, 6.6][i]) % period;
+      const active = ph < period * duty;
+      sweepMat.opacity = active ? 0.75 : 0.12;
+      pad.scale.setScalar(active ? 1 + Math.sin(elapsed * 20) * 0.05 : 1);
+    });
+    staticMat.opacity = 0.18 + Math.sin(elapsed * 3.1) * 0.1;
+  };
+};
+
+// ===========================================================================
+// 8. FROSTLINE CORE — cryo facility with vents, drafts and ice shelves
+// ===========================================================================
+
+const buildFrostline = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  // frozen deck
+  b.platform(62, 66, 0, 0, 0, 2.4, m.panelLight, { rounded: 0.12 });
+  // ice crack inlays
+  for (let i = -6; i <= 6; i++) {
+    b.box(58, 0.03, 0.22, 0, 0.015, i * 5.0, m.accentSoft, { collide: false, cast: false });
+  }
+  b.glowStrip(0, 0.05, 0, 0.24, 0.03, 58, m.accent);
+  // frost patches (slow zones) — visual ice sheets
+  const frostMat = new THREE.MeshBasicMaterial({ color: 0xbfe8ff, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(frostMat);
+  const frostSpots: [number, number, number][] = [[-14, -12, 5], [14, 12, 5], [-18, 14, 4], [18, -14, 4], [0, -20, 6], [0, 20, 6]];
+  for (const [x, z, r] of frostSpots) {
+    const sheet = new THREE.Mesh(new THREE.CircleGeometry(r, 24), frostMat);
+    sheet.rotation.x = -Math.PI / 2;
+    sheet.position.set(x, 0.035, z);
+    b.root.add(sheet);
+    b.hazard(x, 0.9, z, r, 0.9, r, 'slow', 2.2, { label: 'FROST FIELD' });
+  }
+
+  // central cryo core: big frozen cylinder + spikes
+  const iceMat = new THREE.MeshStandardMaterial({ color: 0x9fd8ff, metalness: 0.4, roughness: 0.15, emissive: 0x4aa8d8, emissiveIntensity: 0.5 });
+  disposables.push(iceMat);
+  solidCyl(b, 0, 0, 0, 4.6, 3.4, iceMat, 28);
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2;
+    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.7, 2.6 + (i % 3), 6), iceMat);
+    spike.position.set(Math.cos(a) * 3.4, 4.4 + (i % 3) * 0.4, Math.sin(a) * 3.4);
+    spike.castShadow = true;
+    b.root.add(spike);
+  }
+  const coreGlow = new THREE.Mesh(new THREE.TorusGeometry(4.9, 0.09, 8, 64), new THREE.MeshBasicMaterial({ color: 0xbfe8ff, toneMapped: false }));
+  disposables.push(coreGlow.material as THREE.Material);
+  coreGlow.rotation.x = Math.PI / 2;
+  coreGlow.position.y = 3.45;
+  b.root.add(coreGlow);
+
+  // upper ice shelf ring (y=4.2) reachable via CRYO VENT launch pads
+  b.platform(40, 3.4, 0, 4.2, -14, 0.4, m.panelLight, { rounded: 0.08 });
+  b.platform(40, 3.4, 0, 4.2, 14, 0.4, m.panelLight, { rounded: 0.08 });
+  b.platform(3.4, 18, -16, 4.2, 0, 0.4, m.panelLight, { rounded: 0.08 });
+  b.platform(3.4, 18, 16, 4.2, 0, 0.4, m.panelLight, { rounded: 0.08 });
+  // connect shelves to the core with narrow bridges
+  b.platform(3.2, 8.5, 0, 4.2, 0, 0.35, m.steel, { rounded: 0.04 });
+  b.glowStrip(0, 4.24, 0, 3.0, 0.04, 8.4, m.accent).castShadow = false;
+  // rails on the high ring
+  b.rail([-19.5, 5.4, -14], [19.5, 5.4, -14]);
+  b.rail([19.5, 5.4, 14], [-19.5, 5.4, 14]);
+
+  // CRYO VENT launch pads (always-on, internal cooldown)
+  const ventMat = new THREE.MeshBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(ventMat);
+  const ventSpots: [number, number][] = [[-8, -8], [8, -8], [-8, 8], [8, 8], [0, -24], [0, 24]];
+  for (const [x, z] of ventSpots) {
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.7, 0.1, 20), ventMat);
+    pad.position.set(x, 0.06, z);
+    b.root.add(pad);
+    // rising steam cone (visual)
+    const steam = new THREE.Mesh(new THREE.ConeGeometry(0.9, 3.4, 10, 1, true), ventMat);
+    steam.position.set(x, 1.8, z);
+    b.root.add(steam);
+    b.hazard(x, 0.8, z, 1.5, 0.8, 1.5, 'launch', 11.5, { label: 'CRYO VENT' });
+  }
+
+  // COLD DRAFT: outward blow zones near the vents' flanks
+  const draftMat = new THREE.MeshBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(draftMat);
+  for (const [x, z, dx, dz] of [[-12, -12, -1, -1], [12, -12, 1, -1], [-12, 12, -1, 1], [12, 12, 1, 1]] as const) {
+    const zone = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), draftMat);
+    zone.rotation.x = -Math.PI / 2;
+    zone.position.set(x, 0.03, z);
+    b.root.add(zone);
+    b.hazard(x, 1.0, z, 3.5, 1.0, 3.5, 'push', 16, { dir: [dx, 0.15, dz], label: 'COLD DRAFT' });
+  }
+
+  // frozen cover pillars & low ice walls
+  for (const [x, z] of [[-18, -4], [18, 4], [-4, -20], [4, 20], [-22, -22], [22, 22]] as const) {
+    solidCyl(b, x, z, 0, 1.1, 2.2, iceMat, 12);
+    b.glowStrip(x, 2.24, z, 0.16, 0.1, 1.9, m.accent);
+  }
+  for (const sx of [-1, 1]) {
+    b.box(5.5, 1.3, 0.8, sx * 9.5, 0.65, sx * -17, m.panelLight, { rounded: 0.2 });
+    b.box(5.5, 1.3, 0.8, sx * 9.5, 0.65, sx * 17, m.panelLight, { rounded: 0.2 });
+  }
+
+  // breakable ice panels
+  b.mag({ type: 'panel', weight: 'light', position: [-7, 1.4, -18], half: [1.8, 1.4, 0.09], color: 0xbfe8ff, label: 'ICE PANEL', breakable: true, hp: 55, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [7, 1.4, 18], half: [1.8, 1.4, 0.09], color: 0xbfe8ff, label: 'ICE PANEL', breakable: true, hp: 55, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [-7, 1.4, 18], half: [1.8, 1.4, 0.09], color: 0xbfe8ff, label: 'ICE PANEL', breakable: true, hp: 55, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [7, 1.4, -18], half: [1.8, 1.4, 0.09], color: 0xbfe8ff, label: 'ICE PANEL', breakable: true, hp: 55, fixed: true });
+
+  boundary(b, 31, 33, m.panelLight);
+  teamSpawns(b, -28.5, [-8.2, -5, -1.7, 1.7, 5, 8.2]);
+  goalZone(b, 0, -24.5);
+  goalZone(b, 1, 24.5);
+  b.core(0, 1.05, 0);
+
+  const anchors: [number, number, number][] = [
+    [-7, 0, -7], [7, 0, -7], [-7, 0, 7], [7, 0, 7], [0, 0, -12], [0, 0, 12],
+    [-16, 4.2, -14], [16, 4.2, -14], [-16, 4.2, 14], [16, 4.2, 14], [0, 4.2, 0],
+  ];
+  for (const [x, y, z] of anchors) b.anchorPoint(x, y + 0.09, z, 0, 2.3);
+
+  // magnetic objects
+  b.mag({ type: 'crate', weight: 'light', position: [-4.5, 0.42, -4.5], half: [0.42, 0.42, 0.42], color: 0x9fd8ff, label: 'ICE CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.5, 0.42, -4.5], half: [0.42, 0.42, 0.42], color: 0x9fd8ff, label: 'ICE CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [-4.5, 0.42, 4.5], half: [0.42, 0.42, 0.42], color: 0xd8f4ff, label: 'ICE CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.5, 0.42, 4.5], half: [0.42, 0.42, 0.42], color: 0xd8f4ff, label: 'ICE CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-13, 0.7, 10], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'CRYO POD' });
+  b.mag({ type: 'crate', weight: 'medium', position: [13, 0.7, -10], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'CRYO POD' });
+  b.mag({ type: 'crate', weight: 'medium', position: [13, 0.7, 10], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'CRYO POD' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-13, 0.7, -10], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'CRYO POD' });
+  b.mag({ type: 'crate', weight: 'light', position: [-16, 4.62, -14], half: [0.4, 0.4, 0.4], color: 0x9fd8ff, label: 'ICE CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [16, 4.62, 14], half: [0.4, 0.4, 0.4], color: 0xd8f4ff, label: 'ICE CRATE' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [-20, 0.24, 0], half: [1.7, 0.24, 1.1], color: 0x8d7bff, label: 'ICE SLAB' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [20, 0.24, 0], half: [1.7, 0.24, 1.1], color: 0x8d7bff, label: 'ICE SLAB' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, 16], half: [0.78, 0.09, 0.78], color: 0xbfe8ff, label: 'FROST PLATE' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, -16], half: [0.78, 0.09, 0.78], color: 0xbfe8ff, label: 'FROST PLATE' });
+  b.mag({ type: 'debris', weight: 'light', position: [10, 0.28, 4], half: [0.28, 0.28, 0.28], color: 0xcfeaff, label: 'ICE SHARD' });
+  b.mag({ type: 'debris', weight: 'light', position: [-10, 0.28, -4], half: [0.28, 0.28, 0.28], color: 0xcfeaff, label: 'ICE SHARD' });
+
+  b.result.update = (_dt, elapsed) => {
+    coreGlow.rotation.z = elapsed * 0.4;
+    ventMat.opacity = 0.45 + Math.sin(elapsed * 5) * 0.2;
+    frostMat.opacity = 0.28 + Math.sin(elapsed * 1.8) * 0.12;
+    draftMat.opacity = 0.14 + (0.5 + 0.5 * Math.sin(elapsed * 1.2)) * 0.16;
+    iceMat.emissiveIntensity = 0.4 + Math.sin(elapsed * 2.0) * 0.15;
+  };
+};
+
+// ===========================================================================
+// 9. CROWN FOUNDRY — molten crucible with lava channels & slag vents
+// ===========================================================================
+
+const buildFoundry = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  // foundry floor: dark deck with a cross of lava channels
+  b.platform(62, 66, 0, 0, 0, 2.4, m.panelDark, { rounded: 0.1 });
+  // decorative floor plates
+  for (let i = -6; i <= 6; i++) {
+    b.box(58, 0.03, 0.3, 0, 0.015, i * 5.2, m.panel, { collide: false, cast: false });
+  }
+  for (const x of [-16, -5, 5, 16]) b.glowStrip(x, 0.05, 0, 0.18, 0.03, 56, m.accent);
+
+  // ---- LAVA CHANNELS (damage hazards) ----
+  const lavaMat = new THREE.MeshBasicMaterial({ color: 0xff5a1e, toneMapped: false });
+  const lavaMat2 = new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false });
+  disposables.push(lavaMat, lavaMat2);
+  const lavaChannels: THREE.Mesh[] = [];
+  const addLavaStrip = (x: number, z: number, w: number, d: number): void => {
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(w, 0.12, d), lavaMat);
+    strip.position.set(x, 0.06, z);
+    b.root.add(strip);
+    lavaChannels.push(strip);
+    const core = new THREE.Mesh(new THREE.BoxGeometry(w * 0.6, 0.14, d * 0.6), lavaMat2);
+    core.position.set(x, 0.07, z);
+    b.root.add(core);
+  };
+  // two longitudinal channels + one transverse + crucible moat ring segments
+  addLavaStrip(-11, 0, 2.2, 58);
+  addLavaStrip(11, 0, 2.2, 58);
+  addLavaStrip(0, 0, 24, 2.2);
+  b.hazard(-11, 0.8, 0, 1.1, 0.8, 29, 'damage', 22, { label: 'LAVA CHANNEL' });
+  b.hazard(11, 0.8, 0, 1.1, 0.8, 29, 'damage', 22, { label: 'LAVA CHANNEL' });
+  b.hazard(0, 0.8, 0, 12, 0.8, 1.1, 'damage', 22, { label: 'LAVA CHANNEL' });
+  // small lava pools in the quadrants
+  for (const [x, z] of [[-19, -20], [19, 20], [-19, 20], [19, -20]] as const) {
+    const pool = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.6, 0.1, 24), lavaMat);
+    pool.position.set(x, 0.05, z);
+    b.root.add(pool);
+    const poolCore = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.7, 0.12, 20), lavaMat2);
+    poolCore.position.set(x, 0.06, z);
+    b.root.add(poolCore);
+    b.hazard(x, 0.8, z, 2.6, 0.8, 2.6, 'damage', 24, { label: 'LAVA POOL' });
+  }
+
+  // central crucible tower
+  const crucibleMat = new THREE.MeshStandardMaterial({ color: 0x2a1410, metalness: 0.9, roughness: 0.35, emissive: 0xff4a2e, emissiveIntensity: 0.35 });
+  disposables.push(crucibleMat);
+  b.cyl(4.4, 5.2, 5.6, 0, 2.8, 0, crucibleMat, 28);
+  b.staticCyl(0, 2.8, 0, 2.8, 5.2);
+  const meltMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false });
+  disposables.push(meltMat);
+  const melt = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.4, 0.3, 28), meltMat);
+  melt.position.y = 5.75;
+  b.root.add(melt);
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    const vent = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.8, 8), crucibleMat);
+    vent.position.set(Math.cos(a) * 4.6, 6.4, Math.sin(a) * 4.6);
+    b.root.add(vent);
+  }
+  const crownRing = new THREE.Mesh(new THREE.TorusGeometry(5.6, 0.1, 8, 64), new THREE.MeshBasicMaterial({ color: 0xff6b3c, toneMapped: false }));
+  disposables.push(crownRing.material as THREE.Material);
+  crownRing.rotation.x = Math.PI / 2;
+  crownRing.position.y = 5.7;
+  b.root.add(crownRing);
+
+  // SLAG VENT launch pads (periodic geysers at quadrant edges)
+  const slagMat = new THREE.MeshBasicMaterial({ color: 0xff8a3c, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(slagMat);
+  const slagSpots: [number, number, number][] = [[-18, -10, 0], [18, 10, 2], [-18, 10, 4], [18, -10, 6], [0, -26, 1], [0, 26, 3]];
+  slagSpots.forEach(([x, z, off]) => {
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.6, 0.1, 18), slagMat);
+    pad.position.set(x, 0.06, z);
+    b.root.add(pad);
+    b.hazard(x, 0.8, z, 1.4, 0.8, 1.4, 'launch', 10.5, { label: 'SLAG VENT', period: 6, duty: 0.5, offset: off });
+  });
+
+  // HEAT SHIMMER push zones flanking the crucible
+  const hazeMat = new THREE.MeshBasicMaterial({ color: 0xff6b3c, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(hazeMat);
+  for (const [x, z] of [[-7, -7], [7, -7], [-7, 7], [7, 7]] as const) {
+    const zone = new THREE.Mesh(new THREE.PlaneGeometry(6, 6), hazeMat);
+    zone.rotation.x = -Math.PI / 2;
+    zone.position.set(x, 0.03, z);
+    b.root.add(zone);
+    const dx = Math.sign(x);
+    const dz = Math.sign(z);
+    b.hazard(x, 1.0, z, 3.0, 1.0, 3.0, 'push', 15, { dir: [dx, 0.3, dz], label: 'HEAT SHIMMER' });
+  }
+
+  // slag cover blocks & breakable crucible panels
+  for (const [x, z] of [[-7, -16], [7, 16], [-7, 16], [7, -16], [-25, 0], [25, 0]] as const) {
+    b.box(3.0, 2.0, 3.0, x, 1.0, z, m.panelDark, { rounded: 0.1 });
+    b.glowStrip(x, 2.02, z, 2.2, 0.07, 0.14, m.accent);
+  }
+  b.mag({ type: 'panel', weight: 'medium', position: [-14.5, 1.5, -24], half: [0.09, 1.5, 2.2], color: 0xffb066, label: 'SLAG WALL', breakable: true, hp: 90, fixed: true });
+  b.mag({ type: 'panel', weight: 'medium', position: [14.5, 1.5, 24], half: [0.09, 1.5, 2.2], color: 0xffb066, label: 'SLAG WALL', breakable: true, hp: 90, fixed: true });
+  b.mag({ type: 'panel', weight: 'medium', position: [-14.5, 1.5, 24], half: [0.09, 1.5, 2.2], color: 0xffb066, label: 'SLAG WALL', breakable: true, hp: 90, fixed: true });
+  b.mag({ type: 'panel', weight: 'medium', position: [14.5, 1.5, -24], half: [0.09, 1.5, 2.2], color: 0xffb066, label: 'SLAG WALL', breakable: true, hp: 90, fixed: true });
+
+  // chains & gantries (visual)
+  for (const sx of [-1, 1]) {
+    for (const z of [-18, 18]) {
+      b.box(0.5, 8.5, 0.5, sx * 27, 4.25, z, m.darkMetal, { rounded: 0.05 });
+      b.box(10, 0.6, 0.8, sx * 22, 8.4, z, m.hazard, { collide: false, rounded: 0.05 });
+      const hook = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.2, 1.2), m.panelDark);
+      hook.position.set(sx * 22, 7.4, z);
+      hook.castShadow = true;
+      b.root.add(hook);
+    }
+  }
+
+  boundary(b, 31, 33, m.darkMetal);
+  teamSpawns(b, -28.5, [-8.2, -5, -1.7, 1.7, 5, 8.2]);
+  goalZone(b, 0, -24.5);
+  goalZone(b, 1, 24.5);
+  b.core(0, 1.06, 0);
+
+  const anchors: [number, number][] = [[-7, -7], [7, -7], [-7, 7], [7, 7], [0, -15], [0, 15]];
+  for (const [x, z] of anchors) b.anchorPoint(x, 0.06, z, 0, 2.3);
+
+  // magnetic objects (slag crates & ingots)
+  b.mag({ type: 'crate', weight: 'light', position: [-4.6, 0.42, -4.6], half: [0.42, 0.42, 0.42], color: 0xff8a5c, label: 'SLAG CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.6, 0.42, -4.6], half: [0.42, 0.42, 0.42], color: 0xff8a5c, label: 'SLAG CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [-4.6, 0.42, 4.6], half: [0.42, 0.42, 0.42], color: 0xffd27a, label: 'SLAG CRATE' });
+  b.mag({ type: 'crate', weight: 'light', position: [4.6, 0.42, 4.6], half: [0.42, 0.42, 0.42], color: 0xffd27a, label: 'SLAG CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-16, 0.7, 20], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'INGOT CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [16, 0.7, -20], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'INGOT CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [16, 0.7, 20], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'INGOT CRATE' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-16, 0.7, -20], half: [0.62, 0.62, 0.62], color: 0x8fa9d9, label: 'INGOT CRATE' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [-21, 0.24, 5], half: [1.7, 0.24, 1.1], color: 0x8d7bff, label: 'SLAB' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [21, 0.24, -5], half: [1.7, 0.24, 1.1], color: 0x8d7bff, label: 'SLAB' });
+  b.mag({ type: 'debris', weight: 'light', position: [0, 0.28, -18], half: [0.28, 0.28, 0.28], color: 0xffb066, label: 'SLAG BIT' });
+  b.mag({ type: 'debris', weight: 'light', position: [8, 0.28, 18], half: [0.28, 0.28, 0.28], color: 0xffb066, label: 'SLAG BIT' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, 18], half: [0.78, 0.09, 0.78], color: 0xff8a5c, label: 'FOUNDRY PLATE' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.1, -18], half: [0.78, 0.09, 0.78], color: 0xff8a5c, label: 'FOUNDRY PLATE' });
+
+  // rails across the crucible rim
+  b.rail([-8, 6.3, 0], [8, 6.3, 0]);
+  b.rail([0, 6.3, -8], [0, 6.3, 8]);
+
+  b.result.update = (_dt, elapsed) => {
+    lavaMat.color.setHSL(0.045 + Math.sin(elapsed * 2.2) * 0.015, 1, 0.5 + Math.sin(elapsed * 3.1) * 0.08);
+    lavaMat2.color.setHSL(0.09, 1, 0.62 + Math.sin(elapsed * 2.6) * 0.1);
+    crownRing.rotation.z = elapsed * 0.5;
+    slagMat.opacity = 0.5 + Math.sin(elapsed * 4) * 0.2;
+    hazeMat.opacity = 0.14 + (0.5 + 0.5 * Math.sin(elapsed * 1.5)) * 0.12;
+    crucibleMat.emissiveIntensity = 0.3 + Math.sin(elapsed * 2.4) * 0.12;
+    melt.scale.y = 1 + Math.sin(elapsed * 1.8) * 0.15;
+  };
+};
+
+// ===========================================================================
+// EXPANSION KIT — 11 authored arenas (terraces … abyss)
+// Each map is composed from shared primitives (floor / levels / blocks /
+// bridges / hazards / stairs / fences) plus a bespoke `dress` pass that adds
+// theme set-dressing and animation hooks. Layouts, magnet placements, rails,
+// anchors, spawns and goals are all spec-driven so no two maps share a skeleton.
+// ===========================================================================
+
+type KitDisp = (THREE.Material | THREE.Texture)[];
+type KitAnim = (dt: number, elapsed: number) => void;
+type DressFn = (b: MapBuilder, spec: KitSpec, d: KitDisp, anims: KitAnim[]) => void;
+
+interface KitLevel { x: number; z: number; w: number; d: number; top: number; mat?: 'panel' | 'panelLight' | 'darkMetal' | 'steel'; }
+interface KitBlock { x: number; z: number; w: number; h: number; d: number; rotY?: number; mat?: 'panel' | 'panelDark' | 'darkMetal' | 'steel' | 'glass'; baseY?: number; }
+interface KitBridge { x: number; z: number; w: number; d: number; top: number; rotY?: number; }
+interface KitPit { x: number; z: number; w: number; d: number; kind: 'damage' | 'slow' | 'launch' | 'hole'; amount: number; y?: number; dir?: [number, number, number]; period?: number; duty?: number; offset?: number; label?: string; }
+interface KitStair { x: number; z: number; fromY: number; toY: number; w: number; dir: 1 | -1; steps?: number; }
+interface KitCrate { x: number; z: number; weight: 'light' | 'medium' | 'heavy'; y?: number; rotY?: number; }
+interface KitAnchor { x: number; y: number; z: number; r?: number; }
+interface KitRail { a: [number, number, number]; b: [number, number, number]; }
+interface KitGoal { team: Team; x: number; z: number; }
+interface KitSpec {
+  hx: number; hz: number;
+  levels: KitLevel[];
+  blocks: KitBlock[];
+  bridges: KitBridge[];
+  pits?: KitPit[];
+  stairs?: KitStair[];
+  fences?: [number, number, number, number, number?][];
+  signA: string; signB: string; signSub: string;
+  accent?: number;
+  spawnZ?: number; spawnSpread?: number[]; spawnY?: number; spawnDeckY?: number;
+  goals?: KitGoal[]; goalBaseY?: number;
+  core?: [number, number, number];
+  rails?: KitRail[];
+  anchors?: KitAnchor[];
+  crates?: KitCrate[];
+  defaultMags?: boolean;
+  dress: DressFn;
+}
+
+// ---- shared dress helpers ----
+const mkStd = (d: KitDisp, hex: number, rough = 0.7, metal = 0.3): THREE.MeshStandardMaterial => {
+  const m = new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: metal });
+  d.push(m);
+  return m;
+};
+const mkGlow = (d: KitDisp, hex: number, opacity = 0.8): THREE.MeshBasicMaterial => {
+  const m = new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  d.push(m);
+  return m;
+};
+const mkFlat = (d: KitDisp, hex: number, opacity: number): THREE.MeshBasicMaterial => {
+  const m = new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity, depthWrite: false, toneMapped: false });
+  d.push(m);
+  return m;
+};
+/** Freestanding decorative mesh (not baked into static batches — safe to animate). */
+const deco = (b: MapBuilder, geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, rotY = 0, parent?: THREE.Object3D): THREE.Mesh => {
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, y, z);
+  mesh.rotation.y = rotY;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  (parent ?? b.root).add(mesh);
+  return mesh;
+};
+/** Farm planter: soil box + leaf block. y = supporting surface. */
+const planter = (b: MapBuilder, x: number, y: number, z: number, leaf: THREE.Material, soil: THREE.Material): void => {
+  b.box(1.15, 0.32, 2.3, x, y + 0.16, z, soil, { collide: false, cast: false });
+  b.box(0.95, 0.42, 2.0, x, y + 0.5, z, leaf, { collide: false, cast: false });
+};
+/** Small glowing sphere on a thin post. Returns the lantern group for sway animation. */
+const lanternPost = (b: MapBuilder, x: number, y: number, z: number, glow: THREE.Material, h = 1.6): THREE.Group => {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, h, 6), b.mats.darkMetal);
+  post.position.y = h / 2;
+  post.castShadow = true;
+  g.add(post);
+  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), glow);
+  bulb.position.y = h + 0.15;
+  g.add(bulb);
+  b.root.add(g);
+  return g;
+};
+
+// ===========================================================================
+// DRESS — TERRACES
+// ===========================================================================
+const dressTerraces: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const leaf = mkStd(d, 0x3fae5a, 0.9, 0.05);
+  const soil = mkStd(d, 0x4a3626, 0.95, 0);
+  const wood = mkStd(d, 0x8a6a3e, 0.85, 0);
+  const glass = mkFlat(d, 0x9fe8c8, 0.22);
+  const water = mkFlat(d, 0x2a9ac8, 0.5);
+  const warm = mkGlow(d, 0xffb050, 0.9);
+  const greenGlow = mkGlow(d, 0x4dff7a, 0.85);
+
+  // crop rows on the L1 terrace ring (L1 top 1.6; L2 footprint x±9.5 z-11.5..7.5 avoided)
+  for (const px of [-12.4, 12.4]) {
+    for (let z = -10.5; z <= 10.5; z += 4.2) planter(b, px, 1.6, z, leaf, soil);
+  }
+  for (let x = -9; x <= 9; x += 4.2) {
+    planter(b, x, 1.6, -13.2, leaf, soil);
+    planter(b, x, 1.6, 12.8, leaf, soil);
+  }
+  // planters on L2 top (3.2) framing the L3 keep
+  for (const [px, pz] of [[-6, -9], [6, -9], [-6, 5], [6, 5]] as const) planter(b, px, 3.2, pz, leaf, soil);
+
+  // greenhouse frames on L1 corners
+  for (const [gx, gz] of [[-13, -13], [13, -13], [-13, 13], [13, 13]] as const) {
+    for (const [ox, oz] of [[-1.2, -1.2], [1.2, -1.2], [-1.2, 1.2], [1.2, 1.2]] as const) {
+      b.box(0.14, 2.3, 0.14, gx + ox, 1.6 + 1.15, gz + oz, m.steel, { collide: false });
+    }
+    const roof = deco(b, new THREE.BoxGeometry(2.9, 0.08, 2.9), glass, gx, 4.05, gz);
+    roof.castShadow = false;
+  }
+
+  // irrigation channels along the L1 rim
+  const chanN = deco(b, new THREE.BoxGeometry(27, 0.07, 0.55), water, 0, 1.66, -14.2);
+  const chanS = deco(b, new THREE.BoxGeometry(27, 0.07, 0.55), water, 0, 1.66, 14.2);
+  chanN.receiveShadow = false; chanS.receiveShadow = false;
+  anims.push((_dt, el) => { water.opacity = 0.4 + Math.sin(el * 1.6) * 0.12; });
+
+  // scarecrow on the east rim
+  solidCyl(b, 14.5, -13.5, 1.6, 0.09, 2.7, wood, 8);
+  b.box(1.5, 0.12, 0.12, 14.5, 3.6, -13.5, wood, { collide: false });
+  const head = deco(b, new THREE.SphereGeometry(0.32, 10, 8), mkStd(d, 0xc8a86a, 0.9, 0), 14.5, 4.0, -13.5);
+  head.castShadow = false;
+
+  // lanterns ringing L2 — gentle sway
+  const lanterns: THREE.Group[] = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + 0.4;
+    lanterns.push(lanternPost(b, Math.cos(a) * 7.2, 3.2, -2 + Math.sin(a) * 4.6, i % 2 ? warm : greenGlow, 1.5));
+  }
+  anims.push((_dt, el) => { lanterns.forEach((g, i) => { g.rotation.z = Math.sin(el * 1.5 + i * 1.1) * 0.14; }); });
+
+  // rotating halo ring above the L3 keep (spoked so rotation reads)
+  const halo = new THREE.Group();
+  halo.position.set(0, 6.1, 1);
+  const ringMesh = new THREE.Mesh(new THREE.TorusGeometry(5.4, 0.07, 6, 48), greenGlow);
+  ringMesh.rotation.x = Math.PI / 2;
+  halo.add(ringMesh);
+  for (let i = 0; i < 4; i++) {
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.05, 10.6), greenGlow);
+    spoke.rotation.y = (i / 4) * Math.PI;
+    halo.add(spoke);
+  }
+  b.root.add(halo);
+  anims.push((dt) => { halo.rotation.y += dt * 0.35; });
+}
+
+// ===========================================================================
+// DRESS — CLOCKWORK
+// ===========================================================================
+const dressClockwork: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const brass = mkStd(d, 0xb8863a, 0.45, 0.75);
+  const copper = mkStd(d, 0x8a5a34, 0.55, 0.6);
+  const clockFace = mkStd(d, 0xf4ecd8, 0.5, 0.2);
+  const handMat = mkStd(d, 0x22201c, 0.6, 0.4);
+  const warm = mkGlow(d, 0xffc94d, 0.85);
+
+  // ---- flat gears on the floor (decor, spin slowly) ----
+  const gears: { g: THREE.Group; dir: number; speed: number }[] = [];
+  const makeGear = (x: number, z: number, r: number, dir: number): void => {
+    const g = new THREE.Group();
+    g.position.set(x, 0.16, z);
+    const discM = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.05, 0.24, 24), brass);
+    discM.position.y = 0.12;
+    g.add(discM);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.3, 0.8), brass);
+      tooth.position.set(Math.cos(a) * (r + 0.28), 0.15, Math.sin(a) * (r + 0.28));
+      tooth.rotation.y = -a;
+      g.add(tooth);
+    }
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.28, r * 0.28, 0.34, 12), copper);
+    hub.position.y = 0.17;
+    g.add(hub);
+    b.root.add(g);
+    gears.push({ g, dir, speed: 0.25 + Math.random() * 0.2 });
+  };
+  makeGear(-26, -8, 3.0, 1);
+  makeGear(24, 10, 2.5, -1);
+  makeGear(-10, 25, 2.3, 1);
+
+  // ---- great vertical gear on the north skyline ----
+  const wallGear = new THREE.Group();
+  wallGear.position.set(0, 6.4, -30.6);
+  const wgRing = new THREE.Mesh(new THREE.TorusGeometry(4.2, 0.4, 8, 40), brass);
+  wallGear.add(wgRing);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.5, 8.0, 0.3), brass);
+    spoke.rotation.z = a;
+    wallGear.add(spoke);
+    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.9, 0.5), copper);
+    tooth.position.set(Math.cos(a) * 4.6, Math.sin(a) * 4.6, 0);
+    tooth.rotation.z = a;
+    wallGear.add(tooth);
+  }
+  const wgHub = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 0.8, 14), copper);
+  wgHub.rotation.x = Math.PI / 2;
+  wallGear.add(wgHub);
+  b.root.add(wallGear);
+  // A-frame supports
+  b.box(0.5, 6.4, 0.5, -3.4, 3.2, -30.2, m.darkMetal, { collide: false });
+  b.box(0.5, 6.4, 0.5, 3.4, 3.2, -30.2, m.darkMetal, { collide: false });
+  b.box(7.4, 0.5, 0.5, 0, 6.3, -30.2, m.darkMetal, { collide: false });
+
+  // ---- clock towers flanking both goals ----
+  const hands: THREE.Object3D[] = [];
+  for (const tx of [-27, 27]) {
+    for (const tz of [-27, 27]) {
+      b.box(2.7, 0.7, 2.7, tx, 0.35, tz, m.darkMetal, { rounded: 0.06 });
+      b.box(1.7, 7.2, 1.7, tx, 4.3, tz, m.panelDark, { rounded: 0.05 });
+      b.box(2.5, 0.4, 2.5, tx, 8.1, tz, brass, { collide: false });
+      // clock head facing arena centre
+      const head = new THREE.Group();
+      head.position.set(tx, 9.0, tz);
+      head.lookAt(0, 9.0, 0);
+      const face = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 0.18, 20), clockFace);
+      face.rotation.x = Math.PI / 2;
+      head.add(face);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.09, 6, 24), brass);
+      head.add(rim);
+      for (const [len, w, spd] of [[0.85, 0.12, 0.5], [0.55, 0.16, 0.9]] as const) {
+        const hand = new THREE.Mesh(new THREE.BoxGeometry(w, len, 0.06), handMat);
+        hand.position.y = len / 2 - 0.1;
+        const pivot = new THREE.Group();
+        pivot.add(hand);
+        head.add(pivot);
+        hands.push(pivot);
+        pivot.userData.spd = spd;
+      }
+      b.root.add(head);
+    }
+  }
+
+  // ---- floor pipes along the edges ----
+  for (const px of [-30.5, 30.5]) b.box(0.45, 0.45, 58, px, 0.24, 0, copper, { collide: false });
+  for (const pz of [-30.5, 30.5]) b.box(58, 0.45, 0.45, 0, 0.24, pz, copper, { collide: false });
+
+  // ---- steam vents near the goals ----
+  const steams: THREE.Mesh[] = [];
+  for (const [sx, sz] of [[-7, -26], [7, -26], [-7, 26], [7, 26]] as const) {
+    b.cyl(0.42, 0.5, 0.5, sx, 0.25, sz, m.darkMetal, 10);
+    const cap = deco(b, new THREE.CylinderGeometry(0.55, 0.55, 0.1, 12), warm, sx, 0.55, sz);
+    cap.castShadow = false;
+    steams.push(cap);
+  }
+
+  anims.push((dt, el) => {
+    for (const g of gears) g.g.rotation.y += dt * g.speed * g.dir;
+    wallGear.rotation.z += dt * 0.45;
+    hands.forEach((h) => { h.rotation.z += dt * (h.userData.spd as number); });
+    steams.forEach((s, i) => { const k = 0.7 + Math.sin(el * 2.4 + i * 1.7) * 0.3; s.scale.setScalar(k); });
+  });
+}
+
+// ===========================================================================
+// DRESS — GLASSHOUSE
+// ===========================================================================
+const dressGlasshouse: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const leaf = mkStd(d, 0x2fae6a, 0.85, 0.05);
+  const soil = mkStd(d, 0x3a2c22, 0.95, 0);
+  const trunk = mkStd(d, 0x6a4a30, 0.9, 0);
+  const water = mkFlat(d, 0x3ac8e8, 0.55);
+  const glassDome = mkFlat(d, 0xa8e8e0, 0.16);
+  glassDome.side = THREE.DoubleSide;
+  const pollenMat = new THREE.PointsMaterial({ color: 0xffe9a0, size: 0.14, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false });
+  d.push(pollenMat);
+
+  // ---- conservatory dome over the centre ----
+  const dome = deco(b, new THREE.SphereGeometry(16.5, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2), glassDome, 0, 1.0, 0);
+  dome.castShadow = false; dome.receiveShadow = false;
+  const rim1 = deco(b, new THREE.TorusGeometry(14.5, 0.09, 6, 48), mkGlow(d, 0x7fffd4, 0.6), 0, 6.2, 0);
+  rim1.rotation.x = Math.PI / 2; rim1.castShadow = false;
+  const rim2 = deco(b, new THREE.TorusGeometry(9.5, 0.08, 6, 40), mkGlow(d, 0x7fffd4, 0.5), 0, 10.4, 0);
+  rim2.rotation.x = Math.PI / 2; rim2.castShadow = false;
+  // central glass spire
+  deco(b, new THREE.CylinderGeometry(0.5, 1.05, 11, 12, 1, true), glassDome, 0, 7.4, 0).castShadow = false;
+  const spireOrb = deco(b, new THREE.SphereGeometry(0.55, 12, 10), mkGlow(d, 0x7fffd4, 0.9), 0, 13.1, 0);
+  spireOrb.castShadow = false;
+
+  // ---- planters on every platform ----
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    planter(b, Math.cos(a) * 4.6, 2.0, Math.sin(a) * 4.6, leaf, soil);
+  }
+  for (const [cx, cz] of [[-15, -15], [15, -15], [-15, 15], [15, 15]] as const) {
+    planter(b, cx - 2.4, 1.4, cz - 2.4, leaf, soil);
+    planter(b, cx + 2.4, 1.4, cz + 2.4, leaf, soil);
+  }
+  for (const [mx, mz] of [[0, -20], [0, 20], [-20, 0], [20, 0]] as const) planter(b, mx, 1.2, mz, leaf, soil);
+
+  // ---- potted palms (all on open floor) ----
+  for (const [px, pz, s] of [[-8, 8, 1], [8, -8, 0.9], [-18, 6, 1.1], [18, -6, 1], [-6, -18, 0.9], [6, 18, 1.1]] as const) {
+    solidCyl(b, px, pz, 0, 0.22 * s, 1.7 * s, trunk, 7);
+    const crown = deco(b, new THREE.IcosahedronGeometry(0.85 * s, 0), leaf, px, 1.9 * s, pz);
+    crown.scale.y = 1.25;
+    crown.castShadow = true;
+  }
+
+  // ---- hanging vines from the dome rings ----
+  const vines: THREE.Group[] = [];
+  for (let i = 0; i < 8; i++) {
+    const lower = i < 4;
+    const r = lower ? 13.6 : 9.2;
+    const topY = lower ? 6.0 : 10.2;
+    const a = ((i % 4) / 4) * Math.PI * 2 + (lower ? 0 : 0.4);
+    const len = topY - 2.1;
+    const g = new THREE.Group();
+    g.position.set(Math.cos(a) * r, topY, Math.sin(a) * r);
+    const strand = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.05, len, 5), leaf);
+    strand.position.y = -len / 2;
+    g.add(strand);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), leaf);
+    tip.position.y = -len - 0.15;
+    tip.scale.y = 1.4;
+    g.add(tip);
+    b.root.add(g);
+    vines.push(g);
+  }
+
+  // ---- water rill ringing the centre platform ----
+  for (const [wx, wz, ww, wd] of [[0, -7.6, 15, 0.5], [0, 7.6, 15, 0.5], [-7.6, 0, 0.5, 15], [7.6, 0, 0.5, 15]] as const) {
+    const rill = deco(b, new THREE.BoxGeometry(ww, 0.08, wd), water, wx, 2.02, wz);
+    rill.castShadow = false; rill.receiveShadow = false;
+  }
+
+  // ---- drifting pollen / fireflies ----
+  const pollenGeo = new THREE.BufferGeometry();
+  const pos = new Float32Array(140 * 3);
+  for (let i = 0; i < 140; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.sqrt(Math.random()) * 15;
+    pos[i * 3] = Math.cos(a) * r;
+    pos[i * 3 + 1] = 1.5 + Math.random() * 11;
+    pos[i * 3 + 2] = Math.sin(a) * r;
+  }
+  pollenGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const pollen = new THREE.Points(pollenGeo, pollenMat);
+  b.root.add(pollen);
+
+  anims.push((dt, el) => {
+    pollen.rotation.y += dt * 0.03;
+    glassDome.opacity = 0.13 + Math.sin(el * 0.7) * 0.04;
+    spireOrb.scale.setScalar(1 + Math.sin(el * 2.2) * 0.12);
+    vines.forEach((v, i) => { v.rotation.z = Math.sin(el * 1.1 + i * 0.9) * 0.1; });
+    water.opacity = 0.45 + Math.sin(el * 1.8) * 0.1;
+  });
+}
+
+// ===========================================================================
+// DRESS — BAZAAR
+// ===========================================================================
+const dressBazaar: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const wood = mkStd(d, 0x8a5a34, 0.85, 0);
+  const clothA = mkStd(d, 0xd84a6a, 0.8, 0);
+  const clothB = mkStd(d, 0xe8a83c, 0.8, 0);
+  const lanternRed = mkGlow(d, 0xff4a5a, 0.95);
+  const lanternGold = mkGlow(d, 0xffc94d, 0.9);
+  const water = mkFlat(d, 0x3ac8e8, 0.5);
+
+  // ---- central plaza + fountain ----
+  b.disc(9, 0, 0.35, 0, 0.35, m.panelLight, 32);
+  const plazaRing = deco(b, new THREE.TorusGeometry(9.1, 0.07, 6, 48), mkGlow(d, 0xff6b8a, 0.7), 0, 0.38, 0);
+  plazaRing.rotation.x = Math.PI / 2;
+  solidCyl(b, 0, 0, 0.35, 1.3, 0.85, mkStd(d, 0x6a6f7a, 0.5, 0.6), 14);
+  const fWater = deco(b, new THREE.CylinderGeometry(1.05, 1.05, 0.1, 18), water, 0, 1.28, 0);
+  fWater.castShadow = false;
+  const fSpire = deco(b, new THREE.ConeGeometry(0.4, 1.6, 8), m.panelLight, 0, 2.0, 0);
+  fSpire.castShadow = false;
+
+  // ---- stall awnings (all stall-sized blocks) ----
+  spec.blocks.filter((bl) => bl.h <= 1.5 && bl.w <= 6).forEach((bl, i) => {
+    const cloth = i % 2 ? clothA : clothB;
+    b.box(bl.w + 0.9, 0.16, bl.d + 0.9, bl.x, bl.h + 1.55, bl.z, m.panelLight, { collide: false, cast: false });
+    b.box(bl.w + 1.0, 0.34, 0.4, bl.x, bl.h + 1.35, bl.z + bl.d / 2 + 0.1, cloth, { collide: false, cast: false });
+    b.box(bl.w + 1.0, 0.34, 0.4, bl.x, bl.h + 1.35, bl.z - bl.d / 2 - 0.1, cloth, { collide: false, cast: false });
+    // menu glow strip on the stall front
+    b.glowStrip(bl.x, bl.h + 0.55, bl.z + bl.d / 2 + 0.06, bl.w * 0.7, 0.3, 0.05, i % 2 ? m.accent : m.accentSoft).castShadow = false;
+  });
+
+  // ---- lantern strings across the lanes ----
+  const lanterns: THREE.Mesh[] = [];
+  for (const lz of [-13, 0, 13]) {
+    for (const px of [-30, 30]) b.cyl(0.09, 0.12, 6.6, px, 3.3, lz, m.darkMetal, 8);
+    b.box(60.5, 0.05, 0.05, 0, 6.55, lz, m.darkMetal, { collide: false, cast: false });
+    for (let i = 0; i < 11; i++) {
+      const t = i / 10;
+      const lx = -30 + t * 60;
+      const ly = 6.5 - Math.sin(t * Math.PI) * 0.7;
+      const bulb = deco(b, new THREE.SphereGeometry(0.24, 10, 8), i % 2 ? lanternRed : lanternGold, lx, ly, lz);
+      bulb.castShadow = false;
+      lanterns.push(bulb);
+    }
+  }
+
+  // ---- barrels & crates dressing ----
+  for (const [bx, bz] of [[-10, -18], [10, -18], [-10, 18], [10, 18], [-24, 4], [24, -4], [-24, -8], [24, 8]] as const) {
+    b.cyl(0.45, 0.5, 1.05, bx, 0.55, bz, wood, 10);
+    b.glowStrip(bx, 0.75, bz, 0.5, 0.08, 0.5, m.accentSoft).castShadow = false;
+  }
+
+  // ---- steam vents over the slow channels ----
+  const vents: THREE.Mesh[] = [];
+  for (const [vx, vz] of [[-13, -20], [13, 20], [-13, 20], [13, -20]] as const) {
+    b.cyl(0.4, 0.5, 0.4, vx, 0.2, vz, m.darkMetal, 10);
+    const cap = deco(b, new THREE.CylinderGeometry(0.5, 0.5, 0.1, 10), mkGlow(d, 0xff8a4a, 0.8), vx, 0.45, vz);
+    cap.castShadow = false;
+    vents.push(cap);
+  }
+
+  anims.push((dt, el) => {
+    lanterns.forEach((l, i) => { l.position.y += Math.sin(el * 1.9 + i * 0.8) * 0.0025; });
+    water.opacity = 0.42 + Math.sin(el * 2.0) * 0.12;
+    fSpire.rotation.y += dt * 0.4;
+    vents.forEach((v, i) => { v.scale.setScalar(0.7 + Math.sin(el * 3.1 + i * 2.0) * 0.3); });
+  });
+}
+
+// ===========================================================================
+// DRESS — REACTOR
+// ===========================================================================
+const dressReactor: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const copper = mkStd(d, 0xa86a3a, 0.5, 0.65);
+  const coreGlow = mkGlow(d, 0x6fd8ff, 0.9);
+  const hot = mkGlow(d, 0xff8a4a, 0.8);
+
+  // ---- orbiting containment rings around the core column ----
+  const rings: THREE.Group[] = [];
+  for (const [ry, rr, tilt] of [[2.6, 4.2, 0.35], [3.7, 5.4, -0.3]] as const) {
+    const g = new THREE.Group();
+    g.position.set(0, ry, 0);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(rr, 0.14, 8, 48), coreGlow);
+    ring.rotation.x = Math.PI / 2 + tilt;
+    g.add(ring);
+    for (let i = 0; i < 4; i++) {
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(rr * 1.7, 0.1, 0.1), copper);
+      spoke.rotation.y = (i / 4) * Math.PI;
+      g.add(spoke);
+    }
+    b.root.add(g);
+    rings.push(g);
+  }
+
+  // ---- coolant conduits glowing along the bridges ----
+  for (const [cx, cz, cw, cd] of [[10, 0, 5.4, 0.35], [-10, 0, 5.4, 0.35], [0, 10, 0.35, 5.4], [0, -10, 0.35, 5.4]] as const) {
+    b.glowStrip(cx, 1.83, cz, cw, 0.05, cd, coreGlow).castShadow = false;
+  }
+
+  // ---- pillar ring ----
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    b.pillar(Math.cos(a) * 24, Math.sin(a) * 24, 0, 5.2, 0.7, m.panelDark, true);
+  }
+
+  // ---- steam vents at the quadrant gaps ----
+  const vents: THREE.Mesh[] = [];
+  for (const [vx, vz] of [[15, 15], [-15, 15], [15, -15], [-15, -15]] as const) {
+    b.cyl(0.5, 0.6, 0.7, vx, 0.35, vz, m.darkMetal, 10);
+    const cap = deco(b, new THREE.CylinderGeometry(0.62, 0.62, 0.12, 12), hot, vx, 0.8, vz);
+    cap.castShadow = false;
+    vents.push(cap);
+  }
+
+  anims.push((dt, el) => {
+    rings[0].rotation.y += dt * 0.9;
+    rings[1].rotation.y -= dt * 0.6;
+    vents.forEach((v, i) => { v.scale.set(1 + Math.sin(el * 3.4 + i) * 0.15, 1, 1 + Math.sin(el * 3.4 + i) * 0.15); });
+  });
+}
+
+// ===========================================================================
+// DRESS — CANYON
+// ===========================================================================
+const dressCanyon: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const rock = mkStd(d, 0x8a4a2a, 0.95, 0.02);
+  const rockDark = mkStd(d, 0x5a2c18, 0.97, 0.02);
+  const strata = mkGlow(d, 0xff9a4d, 0.5);
+  const green = mkStd(d, 0x4a8a4a, 0.9, 0.05);
+  const pennant = mkGlow(d, 0xffd24d, 0.85);
+
+  // ---- layered canyon walls (3 strata per side) ----
+  for (const sx of [-1, 1]) {
+    const layers: [number, number, number, boolean][] = [
+      [sx * 24, 8, 2.4, true],
+      [sx * 26.4, 10, 3.0, false],
+      [sx * 28.4, 12, 3.6, false],
+    ];
+    for (const [wx, wh, ww, collide] of layers) {
+      b.box(ww, wh, 74, wx, wh / 2 - 0.5, 0, rock, { collide, rounded: 0.1 });
+      if (!collide) continue;
+      // strata glow bands on the inner face only
+      for (let i = 0; i < 3; i++) {
+        b.glowStrip(wx - Math.sign(wx) * (ww / 2 + 0.02), 1.5 + i * 2.4, 0, 0.08, 0.28, 66, strata).castShadow = false;
+      }
+    }
+    // darker cap rock
+    b.box(3.4, 2.0, 74, sx * 28.4, 12.6, 0, rockDark, { collide: false, rounded: 0.2 });
+  }
+
+  // ---- rock spires ----
+  for (const [sx, sz, h, r] of [[-25, -33, 7, 1.7], [25, -33, 9, 2.0], [-25, 33, 8, 1.8], [25, 33, 6, 1.6], [-9, 35, 5, 1.3], [9, -35, 6, 1.5]] as const) {
+    solidCyl(b, sx, sz, 0, r, h, rockDark, 7);
+    b.glowStrip(sx, h + 0.03, sz, r * 1.2, 0.06, r * 1.2, strata).castShadow = false;
+  }
+
+  // ---- dry riverbed strip + pebbles ----
+  const bed = deco(b, new THREE.BoxGeometry(7, 0.05, 72, ), rockDark, 0, 0.02, 0);
+  bed.scale.z = 1; bed.receiveShadow = true;
+  for (let i = 0; i < 24; i++) {
+    const px = (Math.random() - 0.5) * 5;
+    const pz = (Math.random() - 0.5) * 66;
+    const s = 0.2 + Math.random() * 0.4;
+    b.box(s, s * 0.6, s * 1.4, px, s * 0.3, pz, i % 2 ? rock : rockDark, { collide: false, cast: false, rotY: Math.random() * 3 });
+  }
+
+  // ---- succulents at the wall bases ----
+  const trunk = mkStd(d, 0x6a4a30, 0.9, 0.05);
+  for (const [sx, sz] of [[-1, -22], [1, -22], [-1, 22], [1, 22], [-1, 0], [1, 0]] as const) {
+    const bx = sx * 22.4;
+    b.cyl(0.16, 0.22, 0.8, bx, 0.4, sz, trunk, 7);
+    const crown = deco(b, new THREE.IcosahedronGeometry(0.55, 0), green, bx, 1.05, sz);
+    crown.scale.y = 1.3;
+  }
+
+  // ---- pennant strings across the slot ----
+  const flags: THREE.Object3D[] = [];
+  for (const pz of [-18, -6, 6, 18]) {
+    b.box(45, 0.04, 0.04, 0, 8.2, pz, m.darkMetal, { collide: false, cast: false });
+    for (let i = 0; i < 9; i++) {
+      const fx = -20 + i * 5;
+      const flag = deco(b, new THREE.BoxGeometry(0.7, 0.9, 0.05), pennant, fx, 7.6, pz, 0);
+      flag.castShadow = false;
+      flags.push(flag);
+    }
+  }
+
+  // ---- heat-shimmer dust ----
+  const dustGeo = new THREE.BufferGeometry();
+  const dpos = new Float32Array(90 * 3);
+  for (let i = 0; i < 90; i++) {
+    dpos[i * 3] = (Math.random() - 0.5) * 44;
+    dpos[i * 3 + 1] = 0.5 + Math.random() * 7;
+    dpos[i * 3 + 2] = (Math.random() - 0.5) * 70;
+  }
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(dpos, 3));
+  const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ color: 0xffc890, size: 0.1, transparent: true, opacity: 0.5, depthWrite: false }));
+  d.push(dust.material);
+  b.root.add(dust);
+
+  anims.push((dt, el) => {
+    flags.forEach((f, i) => { f.rotation.y = Math.sin(el * 2.2 + i * 0.6 + f.position.x) * 0.35; f.rotation.x = Math.sin(el * 1.7 + i) * 0.08; });
+    dust.rotation.y += dt * 0.01;
+    strata.opacity = 0.35 + Math.sin(el * 1.3) * 0.15;
+  });
+}
+
+// ===========================================================================
+// DRESS — TIDAL
+// ===========================================================================
+const dressTidal: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const sand = mkStd(d, 0xc8b088, 0.95, 0.02);
+  const weed = mkStd(d, 0x3a9a5a, 0.85, 0.05);
+  const buoyMat = mkGlow(d, 0xff6a4a, 0.9);
+  const rippleMat = mkGlow(d, 0x54d8ff, 0.5);
+
+  // ---- ripple rings on the slow channels ----
+  const ripples: THREE.Mesh[] = [];
+  for (const p of spec.pits ?? []) {
+    if (p.kind !== 'slow') continue;
+    for (let i = 0; i < 3; i++) {
+      const r = deco(b, new THREE.RingGeometry(1.2, 1.7, 24), rippleMat, p.x - p.w / 4 + i * (p.w / 4), 0.06, p.z - p.d / 3 + i * (p.d / 6));
+      r.rotation.x = -Math.PI / 2;
+      r.castShadow = false; r.receiveShadow = false;
+      ripples.push(r);
+    }
+  }
+
+  // ---- mooring buoys along the channels ----
+  const buoys: THREE.Group[] = [];
+  for (const [bx, bz] of [[-27, -12], [-27, 0], [-27, 12], [27, -12], [27, 0], [27, 12]] as const) {
+    const g = new THREE.Group();
+    g.position.set(bx, 0, bz);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 2.0, 8), m.steel);
+    post.position.y = 1.0;
+    g.add(post);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 8), buoyMat);
+    tip.position.y = 2.1;
+    g.add(tip);
+    const ringM = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.07, 6, 16), buoyMat);
+    ringM.position.y = 1.7;
+    ringM.rotation.x = Math.PI / 2;
+    g.add(ringM);
+    b.root.add(g);
+    buoys.push(g);
+  }
+
+  // ---- seaweed clusters at platform edges ----
+  for (const [wx, wz] of [[-8, -8], [8, -8], [-8, 8], [8, 8], [-22, -14], [22, 14], [-22, 14], [22, -14]] as const) {
+    for (let i = 0; i < 3; i++) {
+      const sx = wx + (i - 1) * 0.5;
+      const weed = deco(b, new THREE.ConeGeometry(0.14, 1.1 + i * 0.3, 5), mkStd(d, 0x2a8a5a, 0.9, 0), sx, 0.55, wz + (i % 2) * 0.5);
+      weed.rotation.z = (i - 1) * 0.2;
+    }
+  }
+
+  // ---- sandbars ----
+  for (const [bx, bz, br] of [[-6, 24, 3.2], [6, -24, 2.6], [-28, 8, 2.2], [28, -8, 2.4]] as const) {
+    const bar = deco(b, new THREE.CylinderGeometry(br, br * 1.2, 0.5, 14), sand, bx, -0.05, bz);
+    bar.scale.z = 0.55;
+    bar.receiveShadow = true;
+  }
+
+  // ---- drifting mist sheets ----
+  const mists: THREE.Mesh[] = [];
+  for (const [mx, mz, mw] of [[-14, 0, 10], [14, 0, 10]] as const) {
+    const mist = deco(b, new THREE.PlaneGeometry(mw, 30), mkFlat(d, 0x9adfe8, 0.07), mx, 1.1, mz);
+    mist.rotation.y = Math.PI / 2;
+    mist.castShadow = false; mist.receiveShadow = false;
+    mists.push(mist);
+  }
+
+  anims.push((_dt, el) => {
+    ripples.forEach((r, i) => {
+      const k = 0.6 + ((el * 0.35 + i * 0.33) % 1);
+      r.scale.setScalar(k);
+      (r.material as THREE.MeshBasicMaterial).opacity = 0.55 * (1 - k * 0.6);
+    });
+    buoys.forEach((g, i) => { g.position.y = Math.sin(el * 1.4 + i * 1.2) * 0.12; g.rotation.z = Math.sin(el * 1.1 + i) * 0.06; });
+    mists.forEach((m2, i) => { m2.position.x += Math.sin(el * 0.4 + i * 2) * 0.01; (m2.material as THREE.MeshBasicMaterial).opacity = 0.05 + Math.sin(el * 0.8 + i) * 0.025; });
+  });
+}
+
+// ===========================================================================
+// DRESS — METRO
+// ===========================================================================
+const dressMetro: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const cable = mkStd(d, 0x1c2430, 0.7, 0.5);
+  const trainBody = mkStd(d, 0x3a4a5a, 0.5, 0.6);
+  const windowGlow = mkGlow(d, 0xffd88a, 0.85);
+  const sigRed = mkGlow(d, 0xff3b30, 0.9);
+  const sigGreen = mkGlow(d, 0x4dff7a, 0.9);
+
+  // ---- third-rail power strips along the trench edges ----
+  for (const sx of [-1, 1]) {
+    b.glowStrip(sx * 6.4, 0.07, 0, 0.18, 0.05, 20, m.accent).castShadow = false;
+  }
+
+  // ---- signal lights at the trench mouths ----
+  const signals: THREE.Mesh[] = [];
+  for (const [sx, sz] of [[-7, -11.5], [7, -11.5], [-7, 11.5], [7, 11.5]] as const) {
+    b.cyl(0.12, 0.16, 2.6, sx, 1.3, sz, m.darkMetal, 8);
+    const lamp = deco(b, new THREE.SphereGeometry(0.28, 10, 8), sigRed, sx, 2.8, sz);
+    lamp.castShadow = false;
+    signals.push(lamp);
+  }
+
+  // ---- hanging line cables across the tunnel ----
+  for (const cz of [-6, 0, 6]) {
+    b.box(76, 0.09, 0.09, 0, 5.7, cz, cable, { collide: false, cast: false });
+    for (const cx of [-30, -15, 0, 15, 30]) {
+      b.box(0.08, 1.0, 0.08, cx, 6.2, cz, cable, { collide: false, cast: false });
+    }
+  }
+
+  // ---- train cars parked on the platforms ----
+  for (const [tx, tz] of [[-22, -10], [-22, 10], [22, -10], [22, 10]] as const) {
+    b.box(8.5, 2.7, 3.2, tx, 3.75, tz, trainBody, { rounded: 0.08 });
+    b.glowStrip(tx, 4.6, tz, 7.6, 0.35, 3.25, windowGlow).castShadow = false;
+    b.glowStrip(tx, 2.55, tz, 8.6, 0.18, 3.3, m.accentSoft).castShadow = false;
+  }
+
+  // ---- platform edge warning strips ----
+  for (const sx of [-1, 1]) {
+    for (let i = 0; i < 8; i++) {
+      b.box(0.5, 0.05, 0.35, sx * 15.8, 2.44, -17.5 + i * 5, i % 2 ? m.accent : m.hazard, { collide: false, cast: false });
+    }
+  }
+
+  // ---- trench mist ----
+  const trenchMist = deco(b, new THREE.PlaneGeometry(11, 20), mkFlat(d, 0x6a9ac8, 0.1), 0, -6, 0);
+  trenchMist.rotation.y = Math.PI / 2;
+  trenchMist.castShadow = false; trenchMist.receiveShadow = false;
+
+  anims.push((_dt, el) => {
+    signals.forEach((s, i) => {
+      const phase = Math.floor(el * 1.2 + i * 0.5) % 2;
+      s.material = phase ? sigGreen : sigRed;
+    });
+    trenchMist.position.y = -6 + Math.sin(el * 0.5) * 0.8;
+    (trenchMist.material as THREE.MeshBasicMaterial).opacity = 0.07 + Math.sin(el * 0.7) * 0.03;
+  });
+}
+
+// ===========================================================================
+// DRESS — MONOLITH
+// ===========================================================================
+const dressMonolith: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const obsidian = mkStd(d, 0x1c1a2e, 0.35, 0.6);
+  const shardMat = mkStd(d, 0x2a2440, 0.5, 0.5);
+  const glyph = mkGlow(d, 0x8f9bff, 0.7);
+
+  // ---- ground glyph on the centre dais ----
+  const gRing = deco(b, new THREE.TorusGeometry(6.5, 0.08, 6, 48), glyph, 0, 1.26, 0);
+  gRing.rotation.x = Math.PI / 2; gRing.castShadow = false;
+  const gRing2 = deco(b, new THREE.TorusGeometry(3.4, 0.06, 6, 32), glyph, 0, 1.25, 0);
+  gRing2.rotation.x = Math.PI / 2; gRing2.castShadow = false;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    b.glowStrip(Math.cos(a) * 5, 1.24, Math.sin(a) * 5, 0.14, 0.04, 3.4, glyph).castShadow = false;
+    b.glowStrip(Math.cos(a) * 5, 1.24, Math.sin(a) * 5, 3.4, 0.04, 0.14, glyph).castShadow = false;
+  }
+
+  // ---- extra standing shards (some animated floaters) ----
+  const floaters: THREE.Object3D[] = [];
+  const shardSpots: [number, number, number, number][] = [
+    [-27, -8, 5.5, 1.1], [27, -8, 6.5, 1.3], [-27, 8, 6.0, 1.2], [27, 8, 5.0, 1.0],
+    [-8, -27, 6.2, 1.2], [8, -27, 5.2, 1.0], [-8, 27, 5.6, 1.1], [8, 27, 6.4, 1.3],
+  ];
+  shardSpots.forEach(([sx, sz, h, w], i) => {
+    const floating = i % 3 === 0;
+    const y0 = floating ? 5.5 + (i % 4) : 0;
+    const shard = deco(b, new THREE.BoxGeometry(w, h, w * 0.55), i % 2 ? obsidian : shardMat, sx, y0 + h / 2, sz, (sx + sz) * 0.04);
+    shard.castShadow = true;
+    if (floating) floaters.push(shard);
+  });
+
+  // ---- starfield ----
+  const starGeo = new THREE.BufferGeometry();
+  const spos = new Float32Array(160 * 3);
+  for (let i = 0; i < 160; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = 20 + Math.random() * 30;
+    spos[i * 3] = Math.cos(a) * r;
+    spos[i * 3 + 1] = 12 + Math.random() * 26;
+    spos[i * 3 + 2] = Math.sin(a) * r;
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(spos, 3));
+  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xcfd4ff, size: 0.16, transparent: true, opacity: 0.75, depthWrite: false }));
+  d.push(stars.material);
+  b.root.add(stars);
+
+  anims.push((_dt, el) => {
+    floaters.forEach((f, i) => {
+      f.position.y += Math.sin(el * 0.7 + i * 1.3) * 0.008;
+      f.rotation.y += 0.002;
+    });
+    stars.rotation.y += 0.004;
+    glyph.opacity = 0.55 + Math.sin(el * 1.8) * 0.2;
+  });
+}
+
+// ===========================================================================
+// DRESS — HELIOS
+// ===========================================================================
+const dressHelios: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const panelFace = mkStd(d, 0x2a5a9a, 0.25, 0.75);
+  const frameMat = mkStd(d, 0x3a3f4a, 0.5, 0.7);
+  const mirrorMat = mkStd(d, 0xd8e8ff, 0.15, 0.9);
+
+  // ---- tilted solar panel rows on the open lanes ----
+  const panels: THREE.Object3D[] = [];
+  const addPanel = (x: number, z: number, y: number, rotY: number): void => {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.rotation.y = rotY;
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.12, 2.4), frameMat);
+    frame.position.y = 0.55;
+    g.add(frame);
+    const face = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.07, 2.1), panelFace);
+    face.position.y = 0.64;
+    face.rotation.x = -0.42;
+    g.add(face);
+    const legA = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.55, 0.1), frameMat);
+    legA.position.set(-1.4, 0.27, 0);
+    g.add(legA);
+    const legB = legA.clone();
+    legB.position.x = 1.4;
+    g.add(legB);
+    b.root.add(g);
+    panels.push(g);
+  };
+  for (let x = -26; x <= 26; x += 7.5) {
+    if (Math.abs(x) < 12) continue;
+    addPanel(x, -9.5, 1.8, 0.15);
+    addPanel(x, 9.5, 1.8, -0.15);
+  }
+  for (let z = -18; z <= 18; z += 7) {
+    if (Math.abs(z) < 8) continue;
+    addPanel(-15, z, 0, Math.PI / 2 - 0.15);
+    addPanel(15, z, 0, Math.PI / 2 + 0.15);
+  }
+  // panels mounted on the side platforms
+  addPanel(-22, -7, 1.8, 0.3);
+  addPanel(-22, 7, 1.8, -0.3);
+  addPanel(22, -7, 1.8, -0.3);
+  addPanel(22, 7, 1.8, 0.3);
+
+  // ---- tracking heliostats on the pylons ----
+  const heliostats: THREE.Object3D[] = [];
+  for (const hx of [-8, 8]) {
+    const g = new THREE.Group();
+    g.position.set(hx, 3.0, 0);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 0.8, 8), frameMat);
+    post.position.y = -0.4;
+    g.add(post);
+    const mirror = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 0.07, 18), mirrorMat);
+    mirror.rotation.x = -0.5;
+    g.add(mirror);
+    b.root.add(g);
+    heliostats.push(g);
+  }
+
+  // ---- sun-glare halo over the centre ----
+  const glare = deco(b, new THREE.TorusGeometry(3.2, 0.1, 6, 40), mkGlow(d, 0xfff2a0, 0.5), 0, 4.6, 0);
+  glare.rotation.x = Math.PI / 2;
+  glare.castShadow = false;
+
+  anims.push((_dt, el) => {
+    heliostats.forEach((h, i) => { h.rotation.y = Math.sin(el * 0.4 + i * 2.4) * 0.7; });
+    panelFace.color.setHex(0x2a5a9a).multiplyScalar(0.85 + Math.sin(el * 1.5) * 0.15);
+    glare.scale.setScalar(1 + Math.sin(el * 2.0) * 0.06);
+  });
+}
+
+// ===========================================================================
+// DRESS — ABYSS
+// ===========================================================================
+const dressAbyss: DressFn = (b, spec, d, anims) => {
+  const m = b.mats;
+  const rock = mkStd(d, 0x14263e, 0.9, 0.1);
+  const rockDeep = mkStd(d, 0x0a1626, 0.95, 0.05);
+  const bio = mkGlow(d, 0x35f0d0, 0.7);
+  const abyssGlow = mkGlow(d, 0x1a5cff, 0.55);
+
+  // ---- trench cliff walls ringing the pit ----
+  const pit = (spec.pits ?? []).find((p) => p.kind === 'hole');
+  if (pit) {
+    const px = pit.x - pit.w / 2, pz = pit.z - pit.d / 2;
+    const pw = pit.w, pd = pit.d;
+    const wallH = 18;
+    // four cliff faces (visual only — the hole itself is the kill volume)
+    b.box(pw + 4, wallH, 1.6, pit.x, -wallH / 2 + 1.5, pz - 0.8, rock, { collide: false });
+    b.box(pw + 4, wallH, 1.6, pit.x, -wallH / 2 + 1.5, pz + pd + 0.8, rock, { collide: false });
+    b.box(1.6, wallH, pd + 4, px - 0.8, -wallH / 2 + 1.5, pit.z, rock, { collide: false });
+    b.box(1.6, wallH, pd + 4, px + pw + 0.8, -wallH / 2 + 1.5, pit.z, rock, { collide: false });
+    // glowing strata seams on the cliffs
+    for (let i = 0; i < 4; i++) {
+      const yy = -12 + i * 4;
+      b.glowStrip(pit.x, yy, pz - 0.1, pw * 0.9, 0.1, 0.12, abyssGlow).castShadow = false;
+      b.glowStrip(pit.x, yy, pz + pd + 0.1, pw * 0.9, 0.1, 0.12, abyssGlow).castShadow = false;
+    }
+    // depth glow rings far below
+    const deepRing = deco(b, new THREE.TorusGeometry(10, 0.5, 8, 40), abyssGlow, 0, -13, 0);
+    deepRing.rotation.x = Math.PI / 2;
+    deepRing.castShadow = false; deepRing.receiveShadow = false;
+    // under-bridge support struts
+    for (const [sx, sz] of [[-10, -20], [10, -20], [-10, 20], [10, 20], [-10, 0], [10, 0]] as const) {
+      b.cyl(0.16, 0.3, 12, sx, -6, sz, rockDeep, 7);
+    }
+  }
+
+  // ---- bioluminescent motes drifting in the trench ----
+  const moteGeo = new THREE.BufferGeometry();
+  const mpos = new Float32Array(110 * 3);
+  for (let i = 0; i < 110; i++) {
+    mpos[i * 3] = (Math.random() - 0.5) * 52;
+    mpos[i * 3 + 1] = -12 + Math.random() * 14;
+    mpos[i * 3 + 2] = (Math.random() - 0.5) * 52;
+  }
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(mpos, 3));
+  const motes = new THREE.Points(moteGeo, new THREE.PointsMaterial({ color: 0x35f0d0, size: 0.18, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false }));
+  d.push(motes.material);
+  b.root.add(motes);
+
+  // ---- angler lights on stalks at the island rims ----
+  const anglers: THREE.Mesh[] = [];
+  const anglerSpots: [number, number, number][] = [
+    [-20, -34, 1.2], [20, -34, 1.2], [-20, 34, 1.2], [20, 34, 1.2],
+    [-6, -17, 1.6], [6, -17, 1.6], [-6, 17, 1.6], [6, 17, 1.6],
+  ];
+  for (const [ax, az, baseY] of anglerSpots) {
+    b.cyl(0.05, 0.08, 2.2, ax, baseY + 1.1, az, m.darkMetal, 6);
+    const lure = deco(b, new THREE.SphereGeometry(0.22, 8, 8), bio, ax + 0.4, baseY + 2.3, az);
+    lure.castShadow = false;
+    anglers.push(lure);
+  }
+
+  anims.push((_dt, el) => {
+    motes.rotation.y += 0.012;
+    motes.position.y = Math.sin(el * 0.4) * 0.6;
+    anglers.forEach((a, i) => { a.scale.setScalar(0.8 + Math.sin(el * 2.6 + i * 1.9) * 0.35); });
+    abyssGlow.opacity = 0.4 + Math.sin(el * 1.1) * 0.15;
+  });
+}
+
+// ===========================================================================
+// KIT SPECS — one entry per map
+// ===========================================================================
+const KIT_SPECS: Record<string, KitSpec> = {
+  terraces: {
+    hx: 40, hz: 40,
+    signA: 'TERRA TERRACES', signB: 'SECTOR 7', signSub: 'GREEN terraces',
+    levels: [
+      { x: 0, z: 0, w: 34, d: 34, top: 1.6, mat: 'panelLight' },
+      { x: 0, z: -2, w: 22, d: 22, top: 3.2, mat: 'panelLight' },
+      { x: 0, z: 1, w: 10, d: 10, top: 4.8, mat: 'panel' },
+      { x: -26, z: -26, w: 11, d: 11, top: 0.8, mat: 'panel' },
+      { x: 26, z: -26, w: 11, d: 11, top: 0.8, mat: 'panel' },
+      { x: -26, z: 26, w: 11, d: 11, top: 0.8, mat: 'panel' },
+      { x: 26, z: 26, w: 11, d: 11, top: 0.8, mat: 'panel' },
+      { x: 0, z: -30, w: 12, d: 6, top: 1.0, mat: 'panel' },
+      { x: 0, z: 30, w: 12, d: 6, top: 1.0, mat: 'panel' },
+    ],
+    blocks: [
+      { x: -24, z: -20, w: 4, h: 1.3, d: 4, mat: 'darkMetal' }, { x: 24, z: -20, w: 4, h: 1.3, d: 4, mat: 'darkMetal' },
+      { x: -24, z: 20, w: 4, h: 1.3, d: 4, mat: 'darkMetal' }, { x: 24, z: 20, w: 4, h: 1.3, d: 4, mat: 'darkMetal' },
+      { x: -12, z: 0, w: 1.2, h: 2.6, d: 8, mat: 'steel' }, { x: 12, z: 0, w: 1.2, h: 2.6, d: 8, mat: 'steel' },
+      { x: -32, z: -10, w: 4, h: 1.1, d: 4, mat: 'darkMetal' }, { x: 32, z: 10, w: 4, h: 1.1, d: 4, mat: 'darkMetal' },
+      { x: -32, z: 10, w: 4, h: 1.1, d: 4, mat: 'darkMetal' }, { x: 32, z: -10, w: 4, h: 1.1, d: 4, mat: 'darkMetal' },
+      { x: -20, z: -32, w: 4, h: 1.1, d: 4, mat: 'darkMetal' }, { x: 20, z: 32, w: 4, h: 1.1, d: 4, mat: 'darkMetal' },
+    ],
+    bridges: [],
+    stairs: [
+      { x: 0, z: -18.55, fromY: 0, toY: 1.6, w: 5, dir: 1, steps: 4 },
+      { x: 0, z: 18.55, fromY: 0, toY: 1.6, w: 5, dir: -1, steps: 4 },
+      { x: 0, z: -14.9, fromY: 1.6, toY: 3.2, w: 3, dir: 1, steps: 4 },
+      { x: 0, z: -6.9, fromY: 3.2, toY: 4.8, w: 2.5, dir: 1, steps: 4 },
+      { x: -26, z: -18.4, fromY: 0, toY: 0.8, w: 3, dir: 1, steps: 2 },
+      { x: 26, z: 18.4, fromY: 0, toY: 0.8, w: 3, dir: -1, steps: 2 },
+      { x: -26, z: 18.4, fromY: 0, toY: 0.8, w: 3, dir: -1, steps: 2 },
+      { x: 26, z: -18.4, fromY: 0, toY: 0.8, w: 3, dir: 1, steps: 2 },
+      { x: 0, z: -26.5, fromY: 0, toY: 1.0, w: 3, dir: 1, steps: 3 },
+      { x: 0, z: 26.5, fromY: 0, toY: 1.0, w: 3, dir: -1, steps: 3 },
+    ],
+    fences: [
+      [-13, -14.85, -2.6, -14.85, 1.6], [2.6, -14.85, 13, -14.85, 1.6],
+      [-13, 14.85, -2.6, 14.85, 1.6], [2.6, 14.85, 13, 14.85, 1.6],
+      [-8, -11.35, -1.6, -11.35, 3.2], [1.6, -11.35, 8, -11.35, 3.2],
+      [-8, 7.35, -1.6, 7.35, 3.2], [1.6, 7.35, 8, 7.35, 3.2],
+      [-8.9, -10, -8.9, 6, 3.2], [8.9, -10, 8.9, 6, 3.2],
+      [-14.2, -14.2, 14.2, -14.2, 0.8], [-14.2, 14.2, 14.2, 14.2, 0.8],
+      [-20.4, -20.4, -20.4, 20.4, 0.8], [20.4, -20.4, 20.4, 20.4, 0.8],
+    ],
+    core: [0, 5.7, 1],
+    rails: [
+      { a: [-34, 7, -34], b: [34, 7, -34] },
+      { a: [34, 7, 34], b: [-34, 7, 34] },
+      { a: [-34, 7, 34], b: [34, 7, -34] },
+    ],
+    anchors: [
+      { x: -24, y: 2.4, z: -20 }, { x: 24, y: 2.4, z: -20 }, { x: -24, y: 2.4, z: 20 }, { x: 24, y: 2.4, z: 20 },
+      { x: 0, y: 4.6, z: -2 }, { x: 0, y: 6.0, z: 1 },
+      { x: -26, y: 2.4, z: -26 }, { x: 26, y: 2.4, z: -26 }, { x: -26, y: 2.4, z: 26 }, { x: 26, y: 2.4, z: 26 },
+      { x: 0, y: 2.4, z: -30 }, { x: 0, y: 2.4, z: 30 },
+    ],
+    dress: dressTerraces,
+  },
+  clockwork: {
+    hx: 38, hz: 38,
+    signA: 'CLOCKWORK SPIRE', signB: 'CHRONO', signSub: 'GEAR ARRAY',
+    levels: [
+      { x: 0, z: 0, w: 12, d: 12, top: 2.2, mat: 'darkMetal' },
+      { x: -18, z: -18, w: 12, d: 12, top: 2.2, mat: 'panel' },
+      { x: 18, z: -18, w: 12, d: 12, top: 2.2, mat: 'panel' },
+      { x: -18, z: 18, w: 12, d: 12, top: 2.2, mat: 'panel' },
+      { x: 18, z: 18, w: 12, d: 12, top: 2.2, mat: 'panel' },
+      { x: -26, z: 0, w: 6, d: 6, top: 0.9, mat: 'steel' },
+      { x: 26, z: 0, w: 6, d: 6, top: 0.9, mat: 'steel' },
+      { x: 0, z: -28, w: 10, d: 8, top: 1.4, mat: 'panel' },
+      { x: 0, z: 28, w: 10, d: 8, top: 1.4, mat: 'panel' },
+      { x: -30, z: -30, w: 8, d: 8, top: 1.0, mat: 'steel' },
+      { x: 30, z: 30, w: 8, d: 8, top: 1.0, mat: 'steel' },
+      { x: -30, z: 30, w: 8, d: 8, top: 1.0, mat: 'steel' },
+      { x: 30, z: -30, w: 8, d: 8, top: 1.0, mat: 'steel' },
+    ],
+    blocks: [
+      { x: 0, z: -20, w: 8, h: 1.2, d: 8, mat: 'darkMetal' }, { x: 0, z: 20, w: 8, h: 1.2, d: 8, mat: 'darkMetal' },
+      { x: -10, z: 0, w: 2, h: 1.6, d: 6, mat: 'steel' }, { x: 10, z: 0, w: 2, h: 1.6, d: 6, mat: 'steel' },
+      { x: -22, z: -10, w: 3, h: 2.2, d: 3, mat: 'steel' }, { x: 22, z: 10, w: 3, h: 2.2, d: 3, mat: 'steel' },
+      { x: -22, z: 10, w: 3, h: 2.2, d: 3, mat: 'steel' }, { x: 22, z: -10, w: 3, h: 2.2, d: 3, mat: 'steel' },
+    ],
+    bridges: [
+      { x: 8.66, z: 8.66, w: 12, d: 3.2, top: 2.2, rotY: -Math.PI / 4 },
+      { x: -8.66, z: 8.66, w: 12, d: 3.2, top: 2.2, rotY: -3 * Math.PI / 4 },
+      { x: -8.66, z: -8.66, w: 12, d: 3.2, top: 2.2, rotY: 3 * Math.PI / 4 },
+      { x: 8.66, z: -8.66, w: 12, d: 3.2, top: 2.2, rotY: Math.PI / 4 },
+    ],
+    pits: [
+      { x: -16, z: 0, w: 4, d: 10, kind: 'damage', amount: 18, label: 'OIL SLICK' },
+      { x: 16, z: 0, w: 4, d: 10, kind: 'damage', amount: 18, label: 'OIL SLICK' },
+      { x: 0, z: -17, w: 10, d: 4, kind: 'damage', amount: 18, label: 'OIL SLICK' },
+      { x: 0, z: 17, w: 10, d: 4, kind: 'damage', amount: 18, label: 'OIL SLICK' },
+    ],
+    stairs: [
+      { x: 0, z: -11.25, fromY: 0, toY: 2.2, w: 4, dir: 1 },
+      { x: -18, z: -6.75, fromY: 0, toY: 2.2, w: 4, dir: -1 },
+      { x: 18, z: -6.75, fromY: 0, toY: 2.2, w: 4, dir: -1 },
+      { x: -18, z: 6.75, fromY: 0, toY: 2.2, w: 4, dir: 1 },
+      { x: 18, z: 6.75, fromY: 0, toY: 2.2, w: 4, dir: 1 },
+      { x: -26, z: -4.85, fromY: 0, toY: 0.9, w: 3, dir: 1, steps: 2 },
+      { x: 26, z: -4.85, fromY: 0, toY: 0.9, w: 3, dir: 1, steps: 2 },
+      { x: 0, z: -22.15, fromY: 0, toY: 1.4, w: 3, dir: 1, steps: 3 },
+      { x: 0, z: 22.15, fromY: 0, toY: 1.4, w: 3, dir: -1, steps: 3 },
+      { x: -30, z: -24.4, fromY: 0, toY: 1.0, w: 3, dir: 1, steps: 2 },
+      { x: 30, z: -24.4, fromY: 0, toY: 1.0, w: 3, dir: 1, steps: 2 },
+      { x: -30, z: 24.4, fromY: 0, toY: 1.0, w: 3, dir: -1, steps: 2 },
+      { x: 30, z: 24.4, fromY: 0, toY: 1.0, w: 3, dir: -1, steps: 2 },
+    ],
+    fences: [
+      [-5, -5.9, 5, -5.9, 2.2], [-5, 5.9, 5, 5.9, 2.2],
+      [-5, -5.9, -5, 5.9, 2.2], [5, -5.9, 5, 5.9, 2.2],
+    ],
+    rails: [
+      { a: [-30, 7, -30], b: [30, 7, -30] },
+      { a: [30, 7, 30], b: [-30, 7, 30] },
+      { a: [-30, 7, 30], b: [30, 7, -30] },
+    ],
+    anchors: [
+      { x: -18, y: 4.6, z: -18 }, { x: 18, y: 4.6, z: -18 }, { x: -18, y: 4.6, z: 18 }, { x: 18, y: 4.6, z: 18 },
+      { x: 0, y: 4.4, z: 0 }, { x: -26, y: 3.4, z: 0 }, { x: 26, y: 3.4, z: 0 },
+      { x: 0, y: 3.0, z: -22 }, { x: 0, y: 3.0, z: 22 },
+      { x: -30, y: 2.9, z: -30 }, { x: 30, y: 2.9, z: 30 }, { x: -30, y: 2.9, z: 30 }, { x: 30, y: 2.9, z: -30 },
+    ],
+    crates: [
+      { x: -16, z: -10, weight: 'medium' }, { x: 16, z: 10, weight: 'medium' },
+      { x: -16, z: 10, weight: 'light' }, { x: 16, z: -10, weight: 'light' },
+      { x: 7, z: -17, weight: 'light' }, { x: -7, z: 17, weight: 'medium' },
+      { x: -18, z: -18, weight: 'light', y: 2.2 }, { x: 18, z: 18, weight: 'medium', y: 2.2 },
+      { x: -18, z: 18, weight: 'medium', y: 2.2 }, { x: 18, z: -18, weight: 'light', y: 2.2 },
+      { x: -26, z: 0, weight: 'light', y: 0.9 }, { x: 26, z: 0, weight: 'light', y: 0.9 },
+      { x: 0, z: 0, weight: 'medium', y: 2.2 },
+    ],
+    dress: dressClockwork,
+  },
+  glasshouse: {
+    hx: 36, hz: 36,
+    signA: 'GLASSHOUSE', signB: 'CONSERVATORY', signSub: 'PANES ONLINE',
+    levels: [
+      { x: 0, z: 0, w: 14, d: 14, top: 2.0, mat: 'panelLight' },
+      { x: -15, z: -15, w: 9, d: 9, top: 1.4, mat: 'panelLight' },
+      { x: 15, z: -15, w: 9, d: 9, top: 1.4, mat: 'panelLight' },
+      { x: -15, z: 15, w: 9, d: 9, top: 1.4, mat: 'panelLight' },
+      { x: 15, z: 15, w: 9, d: 9, top: 1.4, mat: 'panelLight' },
+      { x: 0, z: -20, w: 8, d: 6, top: 1.2, mat: 'panel' },
+      { x: 0, z: 20, w: 8, d: 6, top: 1.2, mat: 'panel' },
+      { x: -20, z: 0, w: 6, d: 8, top: 1.2, mat: 'panel' },
+      { x: 20, z: 0, w: 6, d: 8, top: 1.2, mat: 'panel' },
+      { x: 0, z: -28, w: 12, d: 8, top: 1.6, mat: 'panelLight' },
+      { x: 0, z: 28, w: 12, d: 8, top: 1.6, mat: 'panelLight' },
+      { x: -28, z: 0, w: 8, d: 12, top: 1.6, mat: 'panelLight' },
+      { x: 28, z: 0, w: 8, d: 12, top: 1.6, mat: 'panelLight' },
+    ],
+    blocks: [
+      { x: -10, z: 10, w: 8, h: 2.2, d: 0.4, mat: 'glass' }, { x: 10, z: -10, w: 8, h: 2.2, d: 0.4, mat: 'glass' },
+      { x: -10, z: -10, w: 0.4, h: 2.2, d: 8, mat: 'glass' }, { x: 10, z: 10, w: 0.4, h: 2.2, d: 8, mat: 'glass' },
+      { x: -23, z: -10, w: 3.5, h: 1.2, d: 3.5, mat: 'darkMetal' }, { x: 23, z: -10, w: 3.5, h: 1.2, d: 3.5, mat: 'darkMetal' },
+      { x: -23, z: 10, w: 3.5, h: 1.2, d: 3.5, mat: 'darkMetal' }, { x: 23, z: 10, w: 3.5, h: 1.2, d: 3.5, mat: 'darkMetal' },
+      { x: 0, z: -24, w: 10, h: 1.8, d: 0.4, mat: 'glass' }, { x: 0, z: 24, w: 10, h: 1.8, d: 0.4, mat: 'glass' },
+      { x: -24, z: 0, w: 0.4, h: 1.8, d: 10, mat: 'glass' }, { x: 24, z: 0, w: 0.4, h: 1.8, d: 10, mat: 'glass' },
+    ],
+    bridges: [],
+    stairs: [
+      { x: 0, z: -11.55, fromY: 0, toY: 2.0, w: 4, dir: 1 },
+      { x: -15, z: -6.95, fromY: 0, toY: 1.4, w: 3, dir: -1 },
+      { x: 15, z: -6.95, fromY: 0, toY: 1.4, w: 3, dir: -1 },
+      { x: -15, z: 6.95, fromY: 0, toY: 1.4, w: 3, dir: 1 },
+      { x: 15, z: 6.95, fromY: 0, toY: 1.4, w: 3, dir: 1 },
+      { x: 0, z: -14.3, fromY: 0, toY: 1.2, w: 3, dir: -1 },
+      { x: 0, z: 14.3, fromY: 0, toY: 1.2, w: 3, dir: 1 },
+      { x: -20, z: -6.7, fromY: 0, toY: 1.2, w: 3, dir: 1 },
+      { x: 20, z: -6.7, fromY: 0, toY: 1.2, w: 3, dir: 1 },
+      { x: 0, z: -22.9, fromY: 0, toY: 1.6, w: 3, dir: 1, steps: 3 },
+      { x: 0, z: 22.9, fromY: 0, toY: 1.6, w: 3, dir: -1, steps: 3 },
+      { x: -24.9, z: 0, fromY: 0, toY: 1.6, w: 3, dir: 1, steps: 3 },
+      { x: 24.9, z: 0, fromY: 0, toY: 1.6, w: 3, dir: -1, steps: 3 },
+    ],
+    fences: [
+      [-4, -22.9, 4, -22.9, 1.2], [-4, 22.9, 4, 22.9, 1.2],
+      [22.9, -4, 22.9, 4, 1.2], [-22.9, -4, -22.9, 4, 1.2],
+    ],
+    core: [0, 2.9, 4],
+    rails: [
+      { a: [-28, 5.5, -28], b: [28, 5.5, -28] },
+      { a: [28, 5.5, 28], b: [-28, 5.5, 28] },
+    ],
+    anchors: [
+      { x: -15, y: 3.4, z: -15 }, { x: 15, y: 3.4, z: -15 }, { x: -15, y: 3.4, z: 15 }, { x: 15, y: 3.4, z: 15 },
+      { x: 0, y: 3.2, z: -20 }, { x: 0, y: 3.2, z: 20 }, { x: -20, y: 3.2, z: 0 }, { x: 20, y: 3.2, z: 0 },
+      { x: 0, y: 12.5, z: 0, r: 3 },
+      { x: 0, y: 3.4, z: -28 }, { x: 0, y: 3.4, z: 28 }, { x: -28, y: 3.4, z: 0 }, { x: 28, y: 3.4, z: 0 },
+    ],
+    dress: dressGlasshouse,
+  },
+  bazaar: {
+    hx: 42, hz: 32,
+    signA: 'NEON BAZAAR', signB: 'SECTOR 9', signSub: 'OPEN 24H',
+    levels: [
+      { x: -20, z: 0, w: 10, d: 36, top: 1.8, mat: 'panel' },
+      { x: 20, z: 0, w: 10, d: 36, top: 1.8, mat: 'panel' },
+      { x: -32, z: -16, w: 12, d: 10, top: 1.2, mat: 'panel' },
+      { x: 32, z: 16, w: 12, d: 10, top: 1.2, mat: 'panel' },
+      { x: -32, z: 16, w: 12, d: 10, top: 1.2, mat: 'panel' },
+      { x: 32, z: -16, w: 12, d: 10, top: 1.2, mat: 'panel' },
+    ],
+    blocks: [
+      { x: -6, z: -12, w: 5, h: 1.3, d: 3, mat: 'darkMetal' }, { x: 6, z: -12, w: 5, h: 1.3, d: 3, mat: 'darkMetal' },
+      { x: -6, z: 0, w: 5, h: 1.3, d: 3, mat: 'darkMetal' }, { x: 6, z: 0, w: 5, h: 1.3, d: 3, mat: 'darkMetal' },
+      { x: -6, z: 12, w: 5, h: 1.3, d: 3, mat: 'darkMetal' }, { x: 6, z: 12, w: 5, h: 1.3, d: 3, mat: 'darkMetal' },
+      { x: 0, z: -20, w: 8, h: 1.0, d: 4, mat: 'steel' }, { x: 0, z: 20, w: 8, h: 1.0, d: 4, mat: 'steel' },
+      { x: -28, z: -12, w: 4, h: 1.3, d: 3, mat: 'darkMetal' }, { x: 28, z: -12, w: 4, h: 1.3, d: 3, mat: 'darkMetal' },
+      { x: -28, z: 12, w: 4, h: 1.3, d: 3, mat: 'darkMetal' }, { x: 28, z: 12, w: 4, h: 1.3, d: 3, mat: 'darkMetal' },
+      { x: -34, z: -22, w: 4, h: 1.5, d: 4, mat: 'darkMetal' }, { x: 34, z: -22, w: 4, h: 1.5, d: 4, mat: 'darkMetal' },
+      { x: -34, z: 22, w: 4, h: 1.5, d: 4, mat: 'darkMetal' }, { x: 34, z: 22, w: 4, h: 1.5, d: 4, mat: 'darkMetal' },
+    ],
+    bridges: [],
+    pits: [
+      { x: -13, z: 0, w: 3, d: 44, kind: 'slow', amount: 2.4, label: 'FLOODED LANE' },
+      { x: 13, z: 0, w: 3, d: 44, kind: 'slow', amount: 2.4, label: 'FLOODED LANE' },
+      { x: -30, z: 0, w: 3, d: 20, kind: 'slow', amount: 2.0, label: 'FLOODED LANE' },
+      { x: 30, z: 0, w: 3, d: 20, kind: 'slow', amount: 2.0, label: 'FLOODED LANE' },
+    ],
+    stairs: [
+      { x: -20, z: -19.55, fromY: 0, toY: 1.8, w: 4, dir: 1 },
+      { x: -20, z: 19.55, fromY: 0, toY: 1.8, w: 4, dir: -1 },
+      { x: 20, z: -19.55, fromY: 0, toY: 1.8, w: 4, dir: 1 },
+      { x: 20, z: 19.55, fromY: 0, toY: 1.8, w: 4, dir: -1 },
+      { x: -32, z: -11.9, fromY: 0, toY: 1.2, w: 3, dir: 1, steps: 3 },
+      { x: -32, z: 11.9, fromY: 0, toY: 1.2, w: 3, dir: -1, steps: 3 },
+      { x: 32, z: -11.9, fromY: 0, toY: 1.2, w: 3, dir: 1, steps: 3 },
+      { x: 32, z: 11.9, fromY: 0, toY: 1.2, w: 3, dir: -1, steps: 3 },
+    ],
+    fences: [
+      [-24.85, -14, -24.85, 14, 1.8], [24.85, -14, 24.85, 14, 1.8],
+      [-36.9, -20, -36.9, -12, 1.2], [-36.9, 12, -36.9, 20, 1.2],
+      [36.9, -20, 36.9, -12, 1.2], [36.9, 12, 36.9, 20, 1.2],
+    ],
+    rails: [
+      { a: [-8, 5, -26], b: [-8, 5, 26] },
+      { a: [8, 5, -26], b: [8, 5, 26] },
+      { a: [-38, 6, -20], b: [38, 6, -20] },
+      { a: [-38, 6, 20], b: [38, 6, 20] },
+    ],
+    anchors: [
+      { x: -17, y: 3.3, z: -12 }, { x: -17, y: 3.3, z: 12 }, { x: 17, y: 3.3, z: -12 }, { x: 17, y: 3.3, z: 12 },
+      { x: -8, y: 2.4, z: -18 }, { x: 8, y: 2.4, z: -18 }, { x: -8, y: 2.4, z: 18 }, { x: 8, y: 2.4, z: 18 },
+      { x: 0, y: 5.5, z: 0 },
+      { x: -32, y: 2.6, z: -16 }, { x: 32, y: 2.6, z: 16 }, { x: -32, y: 2.6, z: 16 }, { x: 32, y: 2.6, z: -16 },
+    ],
+    dress: dressBazaar,
+  },
+  reactor: {
+    hx: 36, hz: 36,
+    signA: 'REACTOR RING', signB: 'CORE-9', signSub: 'FIELD ACTIVE',
+    levels: [
+      { x: 0, z: 0, w: 14, d: 14, top: 1.8, mat: 'darkMetal' },
+      { x: -17, z: 0, w: 8, d: 14, top: 1.8, mat: 'panel' },
+      { x: 17, z: 0, w: 8, d: 14, top: 1.8, mat: 'panel' },
+      { x: 0, z: -17, w: 14, d: 8, top: 1.8, mat: 'panel' },
+      { x: 0, z: 17, w: 14, d: 8, top: 1.8, mat: 'panel' },
+      { x: -22, z: -22, w: 8, d: 8, top: 1.2, mat: 'panelLight' },
+      { x: 22, z: -22, w: 8, d: 8, top: 1.2, mat: 'panelLight' },
+      { x: -22, z: 22, w: 8, d: 8, top: 1.2, mat: 'panelLight' },
+      { x: 22, z: 22, w: 8, d: 8, top: 1.2, mat: 'panelLight' },
+      { x: 0, z: -28, w: 10, d: 8, top: 1.0, mat: 'panel' },
+      { x: 0, z: 28, w: 10, d: 8, top: 1.0, mat: 'panel' },
+      { x: -28, z: 0, w: 8, d: 10, top: 1.0, mat: 'panel' },
+      { x: 28, z: 0, w: 8, d: 10, top: 1.0, mat: 'panel' },
+    ],
+    blocks: [
+      { x: -8, z: -8, w: 3, h: 1.2, d: 3, baseY: 1.8, mat: 'steel' }, { x: 8, z: -8, w: 3, h: 1.2, d: 3, baseY: 1.8, mat: 'steel' },
+      { x: -8, z: 8, w: 3, h: 1.2, d: 3, baseY: 1.8, mat: 'steel' }, { x: 8, z: 8, w: 3, h: 1.2, d: 3, baseY: 1.8, mat: 'steel' },
+      { x: 25, z: 10, w: 3, h: 1.5, d: 3, mat: 'darkMetal' }, { x: -25, z: 10, w: 3, h: 1.5, d: 3, mat: 'darkMetal' },
+      { x: 25, z: -10, w: 3, h: 1.5, d: 3, mat: 'darkMetal' }, { x: -25, z: -10, w: 3, h: 1.5, d: 3, mat: 'darkMetal' },
+      { x: 10, z: 25, w: 3, h: 1.5, d: 3, mat: 'darkMetal' }, { x: -10, z: 25, w: 3, h: 1.5, d: 3, mat: 'darkMetal' },
+      { x: 10, z: -25, w: 3, h: 1.5, d: 3, mat: 'darkMetal' }, { x: -10, z: -25, w: 3, h: 1.5, d: 3, mat: 'darkMetal' },
+    ],
+    bridges: [
+      { x: 10, z: 0, w: 6, d: 8, top: 1.8 }, { x: -10, z: 0, w: 6, d: 8, top: 1.8 },
+      { x: 0, z: 10, w: 8, d: 6, top: 1.8 }, { x: 0, z: -10, w: 8, d: 6, top: 1.8 },
+    ],
+    pits: [
+      { x: 12, z: 12, w: 3.5, d: 3.5, kind: 'damage', amount: 20, label: 'REACTOR LEAK' },
+      { x: -12, z: 12, w: 3.5, d: 3.5, kind: 'damage', amount: 20, label: 'REACTOR LEAK' },
+      { x: 12, z: -12, w: 3.5, d: 3.5, kind: 'damage', amount: 20, label: 'REACTOR LEAK' },
+      { x: -12, z: -12, w: 3.5, d: 3.5, kind: 'damage', amount: 20, label: 'REACTOR LEAK' },
+      { x: -22, z: -22, w: 3, d: 3, kind: 'launch', amount: 10, y: 1.2, label: 'GEYSER' },
+      { x: 22, z: -22, w: 3, d: 3, kind: 'launch', amount: 10, y: 1.2, label: 'GEYSER' },
+      { x: -22, z: 22, w: 3, d: 3, kind: 'launch', amount: 10, y: 1.2, label: 'GEYSER' },
+      { x: 22, z: 22, w: 3, d: 3, kind: 'launch', amount: 10, y: 1.2, label: 'GEYSER' },
+    ],
+    stairs: [
+      { x: 0, z: -11.55, fromY: 0, toY: 1.8, w: 4, dir: 1 },
+      { x: -22, z: 15.3, fromY: 0, toY: 1.2, w: 3, dir: 1 },
+      { x: 22, z: 15.3, fromY: 0, toY: 1.2, w: 3, dir: 1 },
+      { x: -22, z: -15.3, fromY: 0, toY: 1.2, w: 3, dir: -1 },
+      { x: 22, z: -15.3, fromY: 0, toY: 1.2, w: 3, dir: -1 },
+      { x: 0, z: -23.1, fromY: 0, toY: 1.0, w: 3, dir: 1, steps: 3 },
+      { x: 0, z: 23.1, fromY: 0, toY: 1.0, w: 3, dir: -1, steps: 3 },
+      { x: -23.1, z: 0, fromY: 0, toY: 1.0, w: 3, dir: 1, steps: 3 },
+      { x: 23.1, z: 0, fromY: 0, toY: 1.0, w: 3, dir: -1, steps: 3 },
+    ],
+    fences: [
+      [25.9, 18, 25.9, 26, 1.2], [18, 25.9, 26, 25.9, 1.2],
+      [-25.9, 18, -25.9, 26, 1.2], [-26, 25.9, -18, 25.9, 1.2],
+      [25.9, -26, 25.9, -18, 1.2], [18, -25.9, 26, -25.9, 1.2],
+      [-25.9, -26, -25.9, -18, 1.2], [-26, -25.9, -18, -25.9, 1.2],
+    ],
+    rails: [
+      { a: [-28, 6.5, -28], b: [28, 6.5, -28] },
+      { a: [28, 6.5, 28], b: [-28, 6.5, 28] },
+      { a: [-28, 6.5, 28], b: [28, 6.5, -28] },
+    ],
+    anchors: [
+      { x: -14, y: 3.4, z: 0 }, { x: 14, y: 3.4, z: 0 }, { x: 0, y: 3.4, z: -14 }, { x: 0, y: 3.4, z: 14 },
+      { x: -20, y: 2.9, z: -20 }, { x: 20, y: 2.9, z: -20 }, { x: -20, y: 2.9, z: 20 }, { x: 20, y: 2.9, z: 20 },
+      { x: 0, y: 3.8, z: 0 },
+      { x: 0, y: 2.7, z: -28 }, { x: 0, y: 2.7, z: 28 }, { x: -28, y: 2.7, z: 0 }, { x: 28, y: 2.7, z: 0 },
+    ],
+    dress: dressReactor,
+  },
+  canyon: {
+    hx: 36, hz: 44,
+    signA: 'SLOT CANYON', signB: 'RED GORGE', signSub: 'WALLS 40M',
+    levels: [
+      { x: 0, z: -30, w: 68, d: 10, top: 1.2, mat: 'darkMetal' },
+      { x: 0, z: 30, w: 68, d: 10, top: 1.2, mat: 'darkMetal' },
+      { x: -16, z: 10, w: 10, d: 16, top: 1.4, mat: 'panel' },
+      { x: 16, z: 10, w: 10, d: 16, top: 1.4, mat: 'panel' },
+      { x: -16, z: -10, w: 10, d: 16, top: 1.4, mat: 'panel' },
+      { x: 16, z: -10, w: 10, d: 16, top: 1.4, mat: 'panel' },
+      { x: 0, z: 0, w: 16, d: 16, top: 1.4, mat: 'panel' },
+      { x: 0, z: 0, w: 8, d: 8, top: 3.0, mat: 'panelLight' },
+      { x: -28, z: 20, w: 8, d: 10, top: 0.9, mat: 'panel' },
+      { x: 28, z: -20, w: 8, d: 10, top: 0.9, mat: 'panel' },
+    ],
+    blocks: [
+      { x: 10, z: 22, w: 4, h: 2.8, d: 4, mat: 'darkMetal' }, { x: -10, z: 22, w: 4, h: 2.8, d: 4, mat: 'darkMetal' },
+      { x: 10, z: -22, w: 4, h: 2.8, d: 4, mat: 'darkMetal' }, { x: -10, z: -22, w: 4, h: 2.8, d: 4, mat: 'darkMetal' },
+      { x: 0, z: 13, w: 5, h: 1.1, d: 2.4, mat: 'steel' }, { x: 0, z: -13, w: 5, h: 1.1, d: 2.4, mat: 'steel' },
+      { x: -30, z: 0, w: 4, h: 3.2, d: 4, mat: 'darkMetal' }, { x: 30, z: 0, w: 4, h: 3.2, d: 4, mat: 'darkMetal' },
+      { x: -24, z: -34, w: 4, h: 2.4, d: 4, mat: 'darkMetal' }, { x: 24, z: 34, w: 4, h: 2.4, d: 4, mat: 'darkMetal' },
+    ],
+    bridges: [
+      { x: 9.5, z: 10, w: 3, d: 16, top: 1.4 }, { x: -9.5, z: 10, w: 3, d: 16, top: 1.4 },
+      { x: 9.5, z: -10, w: 3, d: 16, top: 1.4 }, { x: -9.5, z: -10, w: 3, d: 16, top: 1.4 },
+    ],
+    pits: [
+      { x: -5, z: 12, w: 4, d: 5, kind: 'slow', amount: 2.2, label: 'SAND DRIFT' },
+      { x: -5, z: -12, w: 4, d: 5, kind: 'slow', amount: 2.2, label: 'SAND DRIFT' },
+    ],
+    stairs: [
+      { x: 0, z: -21.7, fromY: 0, toY: 1.2, w: 4, dir: 1, steps: 3 },
+      { x: 0, z: 26.7, fromY: 0, toY: 1.2, w: 4, dir: -1, steps: 3 },
+      { x: 0, z: -11.55, fromY: 0, toY: 1.4, w: 4, dir: 1 },
+      { x: 0, z: -7.55, fromY: 1.4, toY: 3.0, w: 3, dir: 1 },
+      { x: 16, z: -1.55, fromY: 0, toY: 1.4, w: 4, dir: 1 },
+      { x: 16, z: 1.55, fromY: 0, toY: 1.4, w: 3, dir: -1 },
+      { x: -16, z: -1.55, fromY: 0, toY: 1.4, w: 4, dir: 1 },
+      { x: -16, z: 1.55, fromY: 0, toY: 1.4, w: 3, dir: -1 },
+      { x: -28, z: 14.9, fromY: 0, toY: 0.9, w: 3, dir: 1, steps: 2 },
+      { x: 28, z: -24.9, fromY: 0, toY: 0.9, w: 3, dir: 1, steps: 2 },
+      { x: 28, z: -14.9, fromY: 0, toY: 0.9, w: 3, dir: -1, steps: 2 },
+      { x: -28, z: 24.9, fromY: 0, toY: 0.9, w: 3, dir: -1, steps: 2 },
+    ],
+    fences: [
+      [11.5, 17.9, 20.5, 17.9, 1.4], [-20.5, 17.9, -11.5, 17.9, 1.4],
+      [11.5, -17.9, 20.5, -17.9, 1.4], [-20.5, -17.9, -11.5, -17.9, 1.4],
+      [24.5, 25.9, 31.5, 25.9, 0.9], [-31.5, -25.9, -24.5, -25.9, 0.9],
+    ],
+    rails: [
+      { a: [-16, 6, -40], b: [-16, 6, 40] },
+      { a: [16, 6, -40], b: [16, 6, 40] },
+      { a: [-32, 7, -30], b: [32, 7, -30] },
+      { a: [-32, 7, 30], b: [32, 7, 30] },
+    ],
+    anchors: [
+      { x: -20, y: 6.5, z: -20 }, { x: 20, y: 6.5, z: -20 }, { x: -20, y: 6.5, z: 20 }, { x: 20, y: 6.5, z: 20 },
+      { x: -10, y: 2.4, z: 30 }, { x: 10, y: 2.4, z: -30 }, { x: 0, y: 5.0, z: 0 }, { x: 0, y: 5.0, z: 26 },
+      { x: -28, y: 2.4, z: 20 }, { x: 28, y: 2.4, z: -20 },
+    ],
+    crates: [
+      { x: 16, z: 6, weight: 'light' }, { x: -16, z: -6, weight: 'medium' },
+      { x: 16, z: -6, weight: 'light' }, { x: -16, z: 6, weight: 'medium' },
+      { x: 0, z: 24, weight: 'medium' }, { x: 0, z: -24, weight: 'light' },
+      { x: 14, z: 0, weight: 'light' }, { x: -14, z: 0, weight: 'medium' },
+      { x: 0, z: 0, weight: 'heavy' },
+    ],
+    dress: dressCanyon,
+  },
+  tidal: {
+    hx: 38, hz: 38,
+    signA: 'TIDAL FLATS', signB: 'LOW TIDE', signSub: 'SHALLOWS',
+    levels: [
+      { x: 0, z: 0, w: 18, d: 18, top: 1.2, mat: 'panelLight' },
+      { x: -19, z: -19, w: 10, d: 10, top: 1.8, mat: 'panel' },
+      { x: 19, z: -19, w: 10, d: 10, top: 1.8, mat: 'panel' },
+      { x: -19, z: 19, w: 10, d: 10, top: 1.8, mat: 'panel' },
+      { x: 19, z: 19, w: 10, d: 10, top: 1.8, mat: 'panel' },
+      { x: 0, z: -22, w: 8, d: 8, top: 1.2, mat: 'panel' },
+      { x: 0, z: 22, w: 8, d: 8, top: 1.2, mat: 'panel' },
+      { x: 0, z: -29, w: 12, d: 8, top: 1.0, mat: 'panel' },
+      { x: 0, z: 29, w: 12, d: 8, top: 1.0, mat: 'panel' },
+      { x: -29, z: 0, w: 8, d: 12, top: 1.0, mat: 'panel' },
+      { x: 29, z: 0, w: 8, d: 12, top: 1.0, mat: 'panel' },
+    ],
+    blocks: [
+      { x: -9, z: 0, w: 1.2, h: 2.2, d: 12, mat: 'steel' }, { x: 9, z: 0, w: 1.2, h: 2.2, d: 12, mat: 'steel' },
+      { x: 0, z: -9, w: 12, h: 2.2, d: 1.2, mat: 'steel' }, { x: 0, z: 9, w: 12, h: 2.2, d: 1.2, mat: 'steel' },
+      { x: 14, z: 8, w: 3, h: 1.0, d: 3, mat: 'darkMetal' }, { x: 14, z: -8, w: 3, h: 1.0, d: 3, mat: 'darkMetal' },
+      { x: -14, z: 8, w: 3, h: 1.0, d: 3, mat: 'darkMetal' }, { x: -14, z: -8, w: 3, h: 1.0, d: 3, mat: 'darkMetal' },
+      { x: 8, z: 14, w: 3, h: 1.0, d: 3, mat: 'darkMetal' }, { x: -8, z: 14, w: 3, h: 1.0, d: 3, mat: 'darkMetal' },
+      { x: 8, z: -14, w: 3, h: 1.0, d: 3, mat: 'darkMetal' }, { x: -8, z: -14, w: 3, h: 1.0, d: 3, mat: 'darkMetal' },
+    ],
+    bridges: [
+      { x: 0, z: -13.5, w: 4, d: 9, top: 1.2 }, { x: 0, z: 13.5, w: 4, d: 9, top: 1.2 },
+    ],
+    pits: [
+      { x: -24, z: 0, w: 8, d: 26, kind: 'slow', amount: 2.4, label: 'TIDE CHANNEL' },
+      { x: 24, z: 0, w: 8, d: 26, kind: 'slow', amount: 2.4, label: 'TIDE CHANNEL' },
+      { x: -11, z: -11, w: 2.5, d: 2.5, kind: 'damage', amount: 18, label: 'JELLY' },
+      { x: 11, z: -11, w: 2.5, d: 2.5, kind: 'damage', amount: 18, label: 'JELLY' },
+      { x: -11, z: 11, w: 2.5, d: 2.5, kind: 'damage', amount: 18, label: 'JELLY' },
+      { x: 11, z: 11, w: 2.5, d: 2.5, kind: 'damage', amount: 18, label: 'JELLY' },
+    ],
+    stairs: [
+      { x: -5, z: -11.7, fromY: 0, toY: 1.2, w: 3, dir: 1, steps: 3 },
+      { x: 5, z: 11.7, fromY: 0, toY: 1.2, w: 3, dir: -1, steps: 3 },
+      { x: -19, z: -9.6, fromY: 0, toY: 1.8, w: 4, dir: -1 },
+      { x: 19, z: -9.6, fromY: 0, toY: 1.8, w: 4, dir: -1 },
+      { x: -19, z: 9.6, fromY: 0, toY: 1.8, w: 4, dir: 1 },
+      { x: 19, z: 9.6, fromY: 0, toY: 1.8, w: 4, dir: 1 },
+      { x: 0, z: -24.9, fromY: 0, toY: 1.0, w: 3, dir: 1, steps: 3 },
+      { x: 0, z: 24.9, fromY: 0, toY: 1.0, w: 3, dir: -1, steps: 3 },
+      { x: -24.9, z: 0, fromY: 0, toY: 1.0, w: 3, dir: 1, steps: 3 },
+      { x: 24.9, z: 0, fromY: 0, toY: 1.0, w: 3, dir: -1, steps: 3 },
+    ],
+    fences: [
+      [-23.5, -23.9, -14.5, -23.9, 1.8], [14.5, -23.9, 23.5, -23.9, 1.8],
+      [-23.5, 23.9, -14.5, 23.9, 1.8], [14.5, 23.9, 23.5, 23.9, 1.8],
+    ],
+    core: [0, 2.1, 0],
+    rails: [
+      { a: [-30, 5, -22], b: [-30, 5, 22] },
+      { a: [30, 5, -22], b: [30, 5, 22] },
+      { a: [-22, 5, -30], b: [22, 5, -30] },
+      { a: [-22, 5, 30], b: [22, 5, 30] },
+    ],
+    anchors: [
+      { x: -16, y: 3.4, z: -16 }, { x: 16, y: 3.4, z: -16 }, { x: -16, y: 3.4, z: 16 }, { x: 16, y: 3.4, z: 16 },
+      { x: -10, y: 2.6, z: -20 }, { x: 10, y: 2.6, z: -20 }, { x: -10, y: 2.6, z: 20 }, { x: 10, y: 2.6, z: 20 },
+      { x: 0, y: 2.4, z: 0 },
+      { x: 0, y: 2.5, z: -29 }, { x: 0, y: 2.5, z: 29 }, { x: -29, y: 2.5, z: 0 }, { x: 29, y: 2.5, z: 0 },
+    ],
+    crates: [
+      { x: 0, z: 0, weight: 'medium' },
+      { x: 19, z: 19, weight: 'light' }, { x: -19, z: -19, weight: 'light' },
+      { x: 19, z: -19, weight: 'medium' }, { x: -19, z: 19, weight: 'medium' },
+      { x: 0, z: -22, weight: 'light' }, { x: 0, z: 22, weight: 'light' },
+      { x: 15, z: 15, weight: 'medium' }, { x: -15, z: -15, weight: 'medium' },
+      { x: 15, z: -15, weight: 'light' }, { x: -15, z: 15, weight: 'light' },
+    ],
+    dress: dressTidal,
+  },
+  metro: {
+    hx: 44, hz: 34,
+    signA: 'UNDERLINE', signB: 'CENTRAL LOOP', signSub: 'TRACK 4',
+    levels: [
+      { x: -22, z: 0, w: 12, d: 46, top: 2.4, mat: 'panel' },
+      { x: 22, z: 0, w: 12, d: 46, top: 2.4, mat: 'panel' },
+      { x: -13, z: -22, w: 5, d: 4, top: 1.0, mat: 'panel' },
+      { x: 13, z: -22, w: 5, d: 4, top: 1.0, mat: 'panel' },
+      { x: -13, z: 22, w: 5, d: 4, top: 1.0, mat: 'panel' },
+      { x: 13, z: 22, w: 5, d: 4, top: 1.0, mat: 'panel' },
+      { x: -34, z: -13, w: 10, d: 8, top: 1.2, mat: 'panel' },
+      { x: 34, z: -13, w: 10, d: 8, top: 1.2, mat: 'panel' },
+      { x: -34, z: 13, w: 10, d: 8, top: 1.2, mat: 'panel' },
+      { x: 34, z: 13, w: 10, d: 8, top: 1.2, mat: 'panel' },
+    ],
+    blocks: [
+      { x: -8, z: -14, w: 1.6, h: 5.2, d: 1.6, mat: 'darkMetal' }, { x: 8, z: -14, w: 1.6, h: 5.2, d: 1.6, mat: 'darkMetal' },
+      { x: -8, z: 0, w: 1.6, h: 5.2, d: 1.6, mat: 'darkMetal' }, { x: 8, z: 0, w: 1.6, h: 5.2, d: 1.6, mat: 'darkMetal' },
+      { x: -8, z: 14, w: 1.6, h: 5.2, d: 1.6, mat: 'darkMetal' }, { x: 8, z: 14, w: 1.6, h: 5.2, d: 1.6, mat: 'darkMetal' },
+      { x: 0, z: -23, w: 10, h: 1.0, d: 4, mat: 'steel' }, { x: 0, z: 23, w: 10, h: 1.0, d: 4, mat: 'steel' },
+      { x: -22, z: -10, w: 8.5, h: 2.7, d: 3.2, baseY: 2.4, mat: 'darkMetal' },
+      { x: -22, z: 10, w: 8.5, h: 2.7, d: 3.2, baseY: 2.4, mat: 'darkMetal' },
+      { x: 22, z: -10, w: 8.5, h: 2.7, d: 3.2, baseY: 2.4, mat: 'darkMetal' },
+      { x: 22, z: 10, w: 8.5, h: 2.7, d: 3.2, baseY: 2.4, mat: 'darkMetal' },
+    ],
+    bridges: [
+      { x: 0, z: -8, w: 32, d: 3.2, top: 2.4 },
+      { x: 0, z: 0, w: 32, d: 3.2, top: 2.4 },
+      { x: 0, z: 8, w: 32, d: 3.2, top: 2.4 },
+    ],
+    pits: [
+      { x: 0, z: 0, w: 12, d: 20, kind: 'hole', amount: 0 },
+      { x: -11, z: 0, w: 3, d: 8, kind: 'damage', amount: 18, label: 'SPARK' },
+      { x: 11, z: 0, w: 3, d: 8, kind: 'damage', amount: 18, label: 'SPARK' },
+    ],
+    stairs: [
+      { x: -22, z: -25.25, fromY: 0, toY: 2.4, w: 4, dir: 1 },
+      { x: -22, z: 25.25, fromY: 0, toY: 2.4, w: 4, dir: -1 },
+      { x: 22, z: -25.25, fromY: 0, toY: 2.4, w: 4, dir: 1 },
+      { x: 22, z: 25.25, fromY: 0, toY: 2.4, w: 4, dir: -1 },
+      { x: -34, z: -8.1, fromY: 0, toY: 1.2, w: 3, dir: 1, steps: 3 },
+      { x: -34, z: 8.1, fromY: 0, toY: 1.2, w: 3, dir: -1, steps: 3 },
+      { x: 34, z: -8.1, fromY: 0, toY: 1.2, w: 3, dir: 1, steps: 3 },
+      { x: 34, z: 8.1, fromY: 0, toY: 1.2, w: 3, dir: -1, steps: 3 },
+    ],
+    fences: [
+      [-15.7, -20, -15.7, -10, 2.4], [-15.7, -6, -15.7, -2, 2.4], [-15.7, 2, -15.7, 6, 2.4], [-15.7, 10, -15.7, 20, 2.4],
+      [15.7, -20, 15.7, -10, 2.4], [15.7, -6, 15.7, -2, 2.4], [15.7, 2, 15.7, 6, 2.4], [15.7, 10, 15.7, 20, 2.4],
+    ],
+    rails: [
+      { a: [-20, 6, -28], b: [-20, 6, 28] },
+      { a: [20, 6, -28], b: [20, 6, 28] },
+      { a: [-36, 6, 0], b: [36, 6, 0] },
+      { a: [-40, 7, -14], b: [40, 7, -14] },
+      { a: [-40, 7, 14], b: [40, 7, 14] },
+    ],
+    anchors: [
+      { x: -20, y: 4.6, z: -18 }, { x: -20, y: 4.6, z: 18 }, { x: 20, y: 4.6, z: -18 }, { x: 20, y: 4.6, z: 18 },
+      { x: -11, y: 2.4, z: -22 }, { x: 11, y: 2.4, z: -22 }, { x: -11, y: 2.4, z: 22 }, { x: 11, y: 2.4, z: 22 },
+      { x: -9, y: 5.5, z: 0 }, { x: 9, y: 5.5, z: 0 },
+      { x: -34, y: 2.6, z: -13 }, { x: 34, y: 2.6, z: -13 }, { x: -34, y: 2.6, z: 13 }, { x: 34, y: 2.6, z: 13 },
+    ],
+    dress: dressMetro,
+  },
+  monolith: {
+    hx: 40, hz: 40,
+    signA: 'OBSIDIAN FIELD', signB: 'SECTOR NULL', signSub: 'NO COVER',
+    levels: [
+      { x: 0, z: 0, w: 18, d: 18, top: 1.2, mat: 'darkMetal' },
+      { x: -20, z: -20, w: 8, d: 8, top: 2.4, mat: 'darkMetal' },
+      { x: 20, z: -20, w: 8, d: 8, top: 1.6, mat: 'darkMetal' },
+      { x: -20, z: 20, w: 8, d: 8, top: 1.6, mat: 'darkMetal' },
+      { x: 20, z: 20, w: 8, d: 8, top: 2.4, mat: 'darkMetal' },
+      { x: 0, z: -30, w: 10, d: 8, top: 0.9, mat: 'darkMetal' },
+      { x: 0, z: 30, w: 10, d: 8, top: 0.9, mat: 'darkMetal' },
+      { x: -30, z: 0, w: 8, d: 10, top: 0.9, mat: 'darkMetal' },
+      { x: 30, z: 0, w: 8, d: 10, top: 0.9, mat: 'darkMetal' },
+    ],
+    blocks: [
+      { x: -12, z: -12, w: 3.4, h: 4.6, d: 3.4, mat: 'darkMetal' }, { x: 12, z: -12, w: 3.4, h: 4.6, d: 3.4, mat: 'darkMetal' },
+      { x: -12, z: 12, w: 3.4, h: 4.6, d: 3.4, mat: 'darkMetal' }, { x: 12, z: 12, w: 3.4, h: 4.6, d: 3.4, mat: 'darkMetal' },
+      { x: -24, z: 0, w: 3.5, h: 3.0, d: 3.5, mat: 'darkMetal' }, { x: 24, z: 0, w: 3.5, h: 3.0, d: 3.5, mat: 'darkMetal' },
+      { x: 0, z: -24, w: 3.5, h: 3.0, d: 3.5, mat: 'darkMetal' }, { x: 0, z: 24, w: 3.5, h: 3.0, d: 3.5, mat: 'darkMetal' },
+      { x: -32, z: -32, w: 2.6, h: 6.4, d: 2.6, mat: 'darkMetal' }, { x: 32, z: -32, w: 2.6, h: 6.4, d: 2.6, mat: 'darkMetal' },
+      { x: -32, z: 32, w: 2.6, h: 6.4, d: 2.6, mat: 'darkMetal' }, { x: 32, z: 32, w: 2.6, h: 6.4, d: 2.6, mat: 'darkMetal' },
+    ],
+    bridges: [],
+    stairs: [
+      { x: 0, z: -11.7, fromY: 0, toY: 1.2, w: 5, dir: 1, steps: 3 },
+      { x: -20, z: -10.75, fromY: 0, toY: 2.4, w: 4, dir: -1 },
+      { x: 20, z: -12.45, fromY: 0, toY: 1.6, w: 4, dir: -1 },
+      { x: -20, z: 12.45, fromY: 0, toY: 1.6, w: 4, dir: 1 },
+      { x: 20, z: 10.75, fromY: 0, toY: 2.4, w: 4, dir: 1 },
+      { x: 0, z: -25.9, fromY: 0, toY: 0.9, w: 3, dir: 1, steps: 2 },
+      { x: 0, z: 25.9, fromY: 0, toY: 0.9, w: 3, dir: -1, steps: 2 },
+      { x: -25.9, z: 0, fromY: 0, toY: 0.9, w: 3, dir: 1, steps: 2 },
+      { x: 25.9, z: 0, fromY: 0, toY: 0.9, w: 3, dir: -1, steps: 2 },
+    ],
+    fences: [
+      [-5.5, -8.9, -2.6, -8.9, 1.2], [2.6, -8.9, 5.5, -8.9, 1.2],
+      [-5.5, 8.9, 5.5, 8.9, 1.2],
+      [-8.9, -5.5, -8.9, 5.5, 1.2], [8.9, -5.5, 8.9, 5.5, 1.2],
+    ],
+    core: [0, 2.1, 0],
+    rails: [
+      { a: [-32, 8, -32], b: [32, 8, -32] },
+      { a: [32, 8, 32], b: [-32, 8, 32] },
+      { a: [-32, 8, 32], b: [32, 8, -32] },
+    ],
+    anchors: [
+      { x: -20, y: 4.2, z: -20 }, { x: 20, y: 3.4, z: -20 }, { x: -20, y: 3.4, z: 20 }, { x: 20, y: 4.2, z: 20 },
+      { x: 0, y: 2.7, z: 0 }, { x: -27, y: 2.4, z: -27 }, { x: 27, y: 2.4, z: 27 },
+      { x: -27, y: 2.4, z: 27 }, { x: 27, y: 2.4, z: -27 },
+      { x: 0, y: 2.4, z: -30 }, { x: 0, y: 2.4, z: 30 }, { x: -30, y: 2.4, z: 0 }, { x: 30, y: 2.4, z: 0 },
+      { x: -32, y: 3.0, z: -32 }, { x: 32, y: 3.0, z: -32 }, { x: -32, y: 3.0, z: 32 }, { x: 32, y: 3.0, z: 32 },
+    ],
+    crates: [
+      { x: 0, z: 0, weight: 'medium' },
+      { x: -20, z: -20, weight: 'light' }, { x: 20, z: 20, weight: 'medium' },
+      { x: 20, z: -20, weight: 'light' }, { x: -20, z: 20, weight: 'medium' },
+      { x: 20, z: 0, weight: 'light' }, { x: -20, z: 0, weight: 'medium' },
+      { x: 0, z: -20, weight: 'light' }, { x: 0, z: 20, weight: 'medium' },
+    ],
+    dress: dressMonolith,
+  },
+  helios: {
+    hx: 42, hz: 32,
+    signA: 'HELIOS ARRAY', signB: 'SECTOR SOL', signSub: 'MIRRORS UP',
+    levels: [
+      { x: 0, z: 0, w: 20, d: 12, top: 1.4, mat: 'panelLight' },
+      { x: -22, z: 0, w: 12, d: 20, top: 1.8, mat: 'panel' },
+      { x: 22, z: 0, w: 12, d: 20, top: 1.8, mat: 'panel' },
+      { x: 0, z: -16, w: 10, d: 5, top: 1.2, mat: 'panel' },
+      { x: 0, z: 16, w: 10, d: 5, top: 1.2, mat: 'panel' },
+      { x: -8, z: 0, w: 4, d: 4, top: 2.6, mat: 'darkMetal' },
+      { x: 8, z: 0, w: 4, d: 4, top: 2.6, mat: 'darkMetal' },
+      { x: 0, z: -24, w: 14, d: 8, top: 1.0, mat: 'panel' },
+      { x: 0, z: 24, w: 14, d: 8, top: 1.0, mat: 'panel' },
+      { x: -34, z: -12, w: 10, d: 8, top: 1.2, mat: 'panel' },
+      { x: 34, z: 12, w: 10, d: 8, top: 1.2, mat: 'panel' },
+      { x: -34, z: 12, w: 10, d: 8, top: 1.2, mat: 'panel' },
+      { x: 34, z: -12, w: 10, d: 8, top: 1.2, mat: 'panel' },
+    ],
+    blocks: [
+      { x: -8, z: 0, w: 3.4, h: 0.7, d: 3.4, baseY: 1.4, mat: 'steel' },
+      { x: 8, z: 0, w: 3.4, h: 0.7, d: 3.4, baseY: 1.4, mat: 'steel' },
+      { x: -5, z: -4, w: 4, h: 0.5, d: 4, baseY: 1.4, mat: 'darkMetal', rotY: 0.4 },
+      { x: 5, z: -4, w: 4, h: 0.5, d: 4, baseY: 1.4, mat: 'darkMetal', rotY: -0.4 },
+      { x: -5, z: 4, w: 4, h: 0.5, d: 4, baseY: 1.4, mat: 'darkMetal', rotY: -0.4 },
+      { x: 5, z: 4, w: 4, h: 0.5, d: 4, baseY: 1.4, mat: 'darkMetal', rotY: 0.4 },
+      { x: -13, z: -4, w: 5, h: 1.0, d: 5, mat: 'darkMetal', rotY: 0.4 },
+      { x: 13, z: -4, w: 5, h: 1.0, d: 5, mat: 'darkMetal', rotY: -0.4 },
+      { x: -13, z: 4, w: 5, h: 1.0, d: 5, mat: 'darkMetal', rotY: -0.4 },
+      { x: 13, z: 4, w: 5, h: 1.0, d: 5, mat: 'darkMetal', rotY: 0.4 },
+    ],
+    bridges: [],
+    pits: [
+      { x: -17, z: -13, w: 3, d: 3, kind: 'damage', amount: 16, label: 'FLARE' },
+      { x: 17, z: -13, w: 3, d: 3, kind: 'damage', amount: 16, label: 'FLARE' },
+      { x: -17, z: 13, w: 3, d: 3, kind: 'damage', amount: 16, label: 'FLARE' },
+      { x: 17, z: 13, w: 3, d: 3, kind: 'damage', amount: 16, label: 'FLARE' },
+    ],
+    stairs: [
+      { x: 0, z: -9.55, fromY: 0, toY: 1.4, w: 4, dir: 1 },
+      { x: 0, z: 9.55, fromY: 0, toY: 1.4, w: 4, dir: -1 },
+      { x: -22, z: -14.55, fromY: 0, toY: 1.8, w: 4, dir: 1 },
+      { x: -22, z: 14.55, fromY: 0, toY: 1.8, w: 4, dir: -1 },
+      { x: 22, z: -14.55, fromY: 0, toY: 1.8, w: 4, dir: 1 },
+      { x: 22, z: 14.55, fromY: 0, toY: 1.8, w: 4, dir: -1 },
+      { x: 0, z: 10.8, fromY: 0, toY: 1.2, w: 4, dir: 1 },
+      { x: 0, z: -10.8, fromY: 0, toY: 1.2, w: 4, dir: -1 },
+      { x: 0, z: -19.9, fromY: 0, toY: 1.0, w: 3, dir: 1, steps: 3 },
+      { x: 0, z: 19.9, fromY: 0, toY: 1.0, w: 3, dir: -1, steps: 3 },
+      { x: -34, z: -8.1, fromY: 0, toY: 1.2, w: 3, dir: 1, steps: 3 },
+      { x: -34, z: 8.1, fromY: 0, toY: 1.2, w: 3, dir: -1, steps: 3 },
+      { x: 34, z: -8.1, fromY: 0, toY: 1.2, w: 3, dir: 1, steps: 3 },
+      { x: 34, z: 8.1, fromY: 0, toY: 1.2, w: 3, dir: -1, steps: 3 },
+    ],
+    fences: [
+      [-8.9, -5.9, -2.6, -5.9, 1.4], [2.6, -5.9, 8.9, -5.9, 1.4],
+      [-8.9, 5.9, -2.6, 5.9, 1.4], [2.6, 5.9, 8.9, 5.9, 1.4],
+    ],
+    core: [0, 2.3, 0],
+    rails: [
+      { a: [34, 6, -20], b: [34, 6, 20] },
+      { a: [-34, 6, -20], b: [-34, 6, 20] },
+      { a: [-24, 6, -28], b: [24, 6, -28] },
+      { a: [-24, 6, 28], b: [24, 6, 28] },
+    ],
+    anchors: [
+      { x: -22, y: 3.4, z: -14 }, { x: -22, y: 3.4, z: 14 }, { x: 22, y: 3.4, z: -14 }, { x: 22, y: 3.4, z: 14 },
+      { x: 0, y: 2.6, z: -16 }, { x: 0, y: 2.6, z: 16 }, { x: 0, y: 3.2, z: 0 }, { x: -15, y: 5.0, z: 0 }, { x: 15, y: 5.0, z: 0 },
+      { x: 0, y: 2.6, z: -24 }, { x: 0, y: 2.6, z: 24 },
+      { x: -34, y: 2.8, z: -12 }, { x: 34, y: 2.8, z: 12 }, { x: -34, y: 2.8, z: 12 }, { x: 34, y: 2.8, z: -12 },
+    ],
+    dress: dressHelios,
+  },
+  abyss: {
+    hx: 36, hz: 44,
+    signA: 'ABYSSAL TRENCH', signB: 'HADAL-7', signSub: 'BRIDGES ONLY',
+    levels: [
+      { x: 0, z: -35, w: 72, d: 14, top: 1.2, mat: 'panel' },
+      { x: 0, z: 35, w: 72, d: 14, top: 1.2, mat: 'panel' },
+      { x: 0, z: -17, w: 18, d: 9, top: 1.6, mat: 'panelLight' },
+      { x: 0, z: 17, w: 18, d: 9, top: 1.6, mat: 'panelLight' },
+      { x: -27, z: 0, w: 11, d: 11, top: 1.6, mat: 'panel' },
+      { x: 27, z: 0, w: 11, d: 11, top: 1.6, mat: 'panel' },
+      { x: 0, z: 0, w: 12, d: 12, top: 2.4, mat: 'darkMetal' },
+      { x: -33, z: -33, w: 8, d: 8, top: 0.9, mat: 'panel' },
+      { x: 33, z: -33, w: 8, d: 8, top: 0.9, mat: 'panel' },
+      { x: -33, z: 33, w: 8, d: 8, top: 0.9, mat: 'panel' },
+      { x: 33, z: 33, w: 8, d: 8, top: 0.9, mat: 'panel' },
+    ],
+    blocks: [
+      { x: -5, z: 16, w: 2.2, h: 1.0, d: 2.2, baseY: 1.6, mat: 'steel' }, { x: 5, z: 16, w: 2.2, h: 1.0, d: 2.2, baseY: 1.6, mat: 'steel' },
+      { x: -5, z: -16, w: 2.2, h: 1.0, d: 2.2, baseY: 1.6, mat: 'steel' }, { x: 5, z: -16, w: 2.2, h: 1.0, d: 2.2, baseY: 1.6, mat: 'steel' },
+      { x: -24, z: -3, w: 2.5, h: 1.4, d: 2.5, baseY: 1.6, mat: 'darkMetal' }, { x: -24, z: 3, w: 2.5, h: 1.4, d: 2.5, baseY: 1.6, mat: 'darkMetal' },
+      { x: 24, z: -3, w: 2.5, h: 1.4, d: 2.5, baseY: 1.6, mat: 'darkMetal' }, { x: 24, z: 3, w: 2.5, h: 1.4, d: 2.5, baseY: 1.6, mat: 'darkMetal' },
+    ],
+    bridges: [
+      { x: 0, z: 23, w: 3.5, d: 7, top: 1.4 }, { x: 0, z: -23, w: 3.5, d: 7, top: 1.4 },
+      { x: 0, z: 9, w: 3.5, d: 7, top: 1.9 }, { x: 0, z: -9, w: 3.5, d: 7, top: 1.9 },
+      { x: 12.5, z: 0, w: 13, d: 3, top: 2.0 }, { x: -12.5, z: 0, w: 13, d: 3, top: 2.0 },
+    ],
+    pits: [{ x: 0, z: 0, w: 62, d: 62, kind: 'hole', amount: 0 }],
+    stairs: [],
+    fences: [],
+    spawnZ: 36.5, spawnY: 1.22, spawnDeckY: 0,
+    // Goals offset to the outer corners of the back platforms — far from the
+    // central spawn spread so core-carry attacks have a real approach lane.
+    goals: [{ team: 0, x: -22, z: -38.4 }, { team: 1, x: 22, z: 38.4 }],
+    goalBaseY: 1.2,
+    core: [0, 3.3, 0],
+    defaultMags: false,
+    rails: [
+      { a: [-28, 9, -34], b: [28, 9, 34] },
+      { a: [28, 9, -34], b: [-28, 9, 34] },
+      { a: [-34, 7, 0], b: [34, 7, 0] },
+    ],
+    anchors: [
+      { x: 0, y: 3.2, z: -38 }, { x: 0, y: 3.2, z: 38 },
+      { x: 0, y: 3.6, z: -17 }, { x: 0, y: 3.6, z: 17 }, { x: -27, y: 3.6, z: 0 }, { x: 27, y: 3.6, z: 0 },
+      { x: 0, y: 4.4, z: 0 },
+      { x: -14, y: 9, z: -14 }, { x: 14, y: 9, z: -14 }, { x: -14, y: 9, z: 14 }, { x: 14, y: 9, z: 14 },
+      { x: -33, y: 2.4, z: -33 }, { x: 33, y: 2.4, z: -33 }, { x: -33, y: 2.4, z: 33 }, { x: 33, y: 2.4, z: 33 },
+    ],
+    dress: dressAbyss,
+  },
+};
+
+/** Build one expansion-kit map. `spec` selects layout; `b` carries theme. */
+const buildKitMap = (id: string, b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const spec = KIT_SPECS[id];
+  const m = b.mats;
+  const matOf = (key?: string): THREE.Material => {
+    switch (key) {
+      case 'panelLight': return m.panelLight;
+      case 'darkMetal': return m.darkMetal;
+      case 'steel': return m.steel;
+      case 'glass': return m.glass;
+      case 'panel': return m.panel;
+      case 'panelDark': return m.panelDark;
+      default: return m.panel;
+    }
+  };
+  const anims: KitAnim[] = [];
+  const pulseMats: THREE.MeshBasicMaterial[] = [];
+
+  // Highest platform top under an authoring-space point (0 = open floor).
+  const supportY = (x: number, z: number): number => {
+    let y = 0;
+    for (const l of spec.levels) {
+      if (Math.abs(x - l.x) <= l.w / 2 + 0.05 && Math.abs(z - l.z) <= l.d / 2 + 0.05 && l.top > y) y = l.top;
+    }
+    return y;
+  };
+
+  // ---- floor + boundary ----
+  const holes = (spec.pits ?? []).filter((p) => p.kind === 'hole');
+  const floorRects = [{ x: 0, z: 0, w: spec.hx * 2 - 2, d: spec.hz * 2 - 2 }];
+  for (const p of holes) {
+    const px0 = p.x - p.w / 2, px1 = p.x + p.w / 2, pz0 = p.z - p.d / 2, pz1 = p.z + p.d / 2;
+    const next: typeof floorRects = [];
+    for (const r of floorRects) {
+      const rx0 = r.x - r.w / 2, rx1 = r.x + r.w / 2, rz0 = r.z - r.d / 2, rz1 = r.z + r.d / 2;
+      if (px1 <= rx0 || px0 >= rx1 || pz1 <= rz0 || pz0 >= rz1) { next.push(r); continue; }
+      const ix0 = Math.max(rx0, px0), ix1 = Math.min(rx1, px1), iz0 = Math.max(rz0, pz0), iz1 = Math.min(rz1, pz1);
+      if (ix0 > rx0) next.push({ x: (rx0 + ix0) / 2, z: r.z, w: ix0 - rx0, d: r.d });
+      if (ix1 < rx1) next.push({ x: (ix1 + rx1) / 2, z: r.z, w: rx1 - ix1, d: r.d });
+      if (iz0 > rz0) next.push({ x: (ix0 + ix1) / 2, z: (rz0 + iz0) / 2, w: ix1 - ix0, d: iz0 - rz0 });
+      if (iz1 < rz1) next.push({ x: (ix0 + ix1) / 2, z: (iz1 + rz1) / 2, w: ix1 - ix0, d: rz1 - iz1 });
+    }
+    floorRects.length = 0;
+    floorRects.push(...next);
+  }
+  for (const r of floorRects) {
+    if (r.w > 0.5 && r.d > 0.5) b.platform(r.w, r.d, r.x, 0, r.z, 2.0, m.panel, { rounded: 0.1 });
+  }
+  // floor lane markings
+  b.glowStrip(0, 0.025, 0, 0.26, 0.03, spec.hz * 1.6).castShadow = false;
+  boundary(b, spec.hx, spec.hz, m.darkMetal);
+
+  // ---- safety fences on platform edges ----
+  for (const [ax, az, bx, bz, fy] of spec.fences ?? []) {
+    const y = fy ?? supportY((ax + bx) / 2, (az + bz) / 2);
+    b.fence(ax, az, bx, bz, y, 1.0, m.steel);
+  }
+
+  // ---- hazard pits ----
+  const pitColor = (kind: KitPit['kind']): number => {
+    switch (kind) {
+      case 'slow': return 0x2a8ac8;
+      case 'damage': return 0xff5a2a;
+      case 'launch': return 0xffc02a;
+      default: return 0x54e0ff;
+    }
+  };
+  for (const p of spec.pits ?? []) {
+    const baseY = p.y ?? 0;
+    if (p.kind === 'hole') {
+      const deepMat = new THREE.MeshBasicMaterial({ color: 0x03182e, toneMapped: false });
+      disposables.push(deepMat);
+      const deep = new THREE.Mesh(new THREE.PlaneGeometry(p.w + 8, p.d + 8), deepMat);
+      deep.rotation.x = -Math.PI / 2;
+      deep.position.set(p.x, -16, p.z);
+      b.root.add(deep);
+      continue;
+    }
+    if (baseY < 0.05) {
+      b.box(p.w, 0.5, p.d, p.x, -0.28, p.z, m.darkMetal, { collide: false, cast: false });
+    }
+    const hzMat = new THREE.MeshBasicMaterial({ color: pitColor(p.kind), transparent: true, opacity: p.kind === 'slow' ? 0.4 : 0.2, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    disposables.push(hzMat);
+    pulseMats.push(hzMat);
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(p.w, p.d), hzMat);
+    strip.rotation.x = -Math.PI / 2;
+    strip.position.set(p.x, baseY + 0.05, p.z);
+    b.root.add(strip);
+    const cy = baseY + (p.kind === 'slow' ? 1.4 : p.kind === 'launch' ? 1.2 : 1.0);
+    const hy = p.kind === 'slow' ? 1.3 : p.kind === 'launch' ? 1.2 : 1.1;
+    b.hazard(p.x, cy, p.z, p.w / 2, hy, p.d / 2, p.kind, p.amount, { dir: p.dir, period: p.period, duty: p.duty, offset: p.offset, label: p.label });
+  }
+
+  // ---- levels / blocks / bridges / stairs ----
+  for (const l of spec.levels) {
+    b.platform(l.w, l.d, l.x, l.top, l.z, 0.55, matOf(l.mat), { rounded: 0.06 });
+    b.glowStrip(l.x, l.top + 0.02, l.z + l.d / 2 - 0.12, l.w * 0.8, 0.04, 0.14);
+  }
+  for (const bl of spec.blocks) {
+    const by = bl.baseY ?? 0;
+    b.box(bl.w, bl.h, bl.d, bl.x, by + bl.h / 2, bl.z, matOf(bl.mat === 'panelDark' ? 'panel' : bl.mat), { rotY: bl.rotY ?? 0, rounded: 0.05 });
+    if (bl.h > 1.4) b.glowStrip(bl.x, by + bl.h + 0.02, bl.z, Math.min(bl.w, bl.d) * 0.7, 0.04, 0.1);
+  }
+  for (const br of spec.bridges) {
+    b.platform(br.w, br.d, br.x, br.top, br.z, 0.35, m.steel, { rotY: br.rotY ?? 0, rounded: 0.04 });
+    b.glowStrip(br.x, br.top + 0.02, br.z, br.rotY ? br.d : br.w, 0.04, 0.12);
+  }
+  for (const st of spec.stairs ?? []) {
+    b.stairs(st.x, st.z, st.fromY, st.toY, st.w, st.dir, m.steel, st.steps);
+  }
+
+  // ---- bespoke dressing + animation hooks ----
+  spec.dress(b, spec, disposables, anims);
+
+  // ---- spawns / goals / core ----
+  // BATTLE EVOLUTION: spawn line sits well inside the arena and goal zones hug
+  // the edge — the two never overlap (core-carry modes need a distinct goal).
+  const spawnZ = spec.spawnZ ?? spec.hz - 7.2;
+  const spawnY = spec.spawnY ?? 0.02;
+  // PHASE9: elevated spawn deck + three exit lanes. Maps that already author
+  // elevated spawns (spawnY > 0.5, e.g. ABYSS) keep them; spawnDeckY: 0 opts out.
+  const deckY = spec.spawnDeckY !== undefined ? spec.spawnDeckY : spawnY > 0.5 ? 0 : 1.15;
+  const spawnMag = deckY > 0.05 ? Math.min(spawnZ, spec.hz - 9.5) : spawnZ;
+  const sy = deckY > 0.05 ? deckY + 0.02 : spawnY;
+  if (deckY > 0.05) spawnDecks(b, disposables, spec.hx, spawnMag, deckY);
+  // NEGATIVE z: team 0 spawns on -z defending the -z goal (same convention as
+  // the legacy maps) — the enemy goal stays well away from spawn.
+  if (spec.spawnSpread) teamSpawns(b, -spawnMag, spec.spawnSpread, sy);
+  else defaultSpawns(b, -spawnMag, sy);
+  if (spec.goals) {
+    for (const g of spec.goals) goalZone(b, g.team, g.z, g.x, spec.goalBaseY ?? 0);
+  } else {
+    goalZone(b, 0, -(spec.hz - 2.8));
+    goalZone(b, 1, spec.hz - 2.8);
+  }
+  if (spec.core) b.core(spec.core[0], spec.core[1], spec.core[2]);
+  else {
+    const topLevel = spec.levels.reduce((a, l) => (l.top > a.top ? l : a), { top: 0 } as KitLevel);
+    b.core(0, Math.max(0.9, topLevel.top + 0.9), 0);
+  }
+
+  // ---- anchors ----
+  if (spec.anchors) {
+    for (const a of spec.anchors) b.anchorPoint(a.x, a.y, a.z, 0, a.r ?? 2.3);
+  } else {
+    const topLevel = spec.levels.reduce((a, l) => (l.top > a.top ? l : a), { top: 0 } as KitLevel);
+    const anchorSpots: [number, number][] = [
+      [-spec.hx * 0.55, -spec.hz * 0.4], [spec.hx * 0.55, -spec.hz * 0.4],
+      [-spec.hx * 0.55, spec.hz * 0.4], [spec.hx * 0.55, spec.hz * 0.4],
+      [0, -spec.hz * 0.62], [0, spec.hz * 0.62],
+    ];
+    for (const [x, z] of anchorSpots) b.anchorPoint(x, 2.3, z, 0, 2.3);
+    b.anchorPoint(0, (topLevel.top || 0) + 0.1, 0, 0, 2.6);
+  }
+
+  // ---- magnet objects ----
+  if (spec.defaultMags === false) {
+    // abyss bespoke layout (islands only — nothing on the void)
+    const crateAt = (x: number, z: number, w: 'light' | 'medium' | 'heavy', y: number): void => {
+      const size = w === 'light' ? 0.36 : w === 'medium' ? 0.66 : 1.0;
+      b.mag({ type: 'crate', weight: w, position: [x, y + size, z], half: [size, size, size], color: spec.accent ?? 0x8fa9d9, label: w.toUpperCase() + ' CRATE', rotationY: x * 0.7 });
+    };
+    for (const mz of [-16, 16]) {
+      crateAt(-4, mz, 'light', 1.6); crateAt(4, mz, 'medium', 1.6);
+      crateAt(-6, mz + 2, 'light', 1.6); crateAt(6, mz - 2, 'light', 1.6);
+    }
+    crateAt(-3, -3, 'medium', 2.4); crateAt(3, 3, 'medium', 2.4);
+    crateAt(-24, -3, 'light', 1.6); crateAt(-24, 3, 'medium', 1.6);
+    crateAt(24, -3, 'medium', 1.6); crateAt(24, 3, 'light', 1.6);
+    crateAt(-18, -34, 'medium', 1.2); crateAt(18, -34, 'light', 1.2);
+    crateAt(-18, 34, 'light', 1.2); crateAt(18, 34, 'medium', 1.2);
+    b.mag({ type: 'platform', weight: 'heavy', position: [0, 1.85, -14], half: [1.7, 0.24, 1.1], color: spec.accent ?? 0x8d7bff, label: 'DECK PLATE' });
+    b.mag({ type: 'platform', weight: 'heavy', position: [0, 1.85, 14], half: [1.7, 0.24, 1.1], color: spec.accent ?? 0x8d7bff, label: 'DECK PLATE' });
+    b.mag({ type: 'plate', weight: 'light', position: [-24, 1.7, 0], half: [0.78, 0.09, 0.78], color: spec.accent ?? 0xff9ec7, label: 'CONDUIT PLATE' });
+    b.mag({ type: 'plate', weight: 'light', position: [24, 1.7, 0], half: [0.78, 0.09, 0.78], color: spec.accent ?? 0xff9ec7, label: 'CONDUIT PLATE' });
+    b.mag({ type: 'panel', weight: 'light', position: [0, 4.2, -16], half: [1.5, 0.85, 0.09], color: spec.accent ?? 0xffb3d9, label: 'BREAK PANEL', breakable: true, hp: 55, fixed: true });
+    b.mag({ type: 'panel', weight: 'light', position: [0, 4.2, 16], half: [1.5, 0.85, 0.09], color: spec.accent ?? 0xffb3d9, label: 'BREAK PANEL', breakable: true, hp: 55, fixed: true });
+  } else {
+    const crateSpots: [number, number, 'light' | 'medium' | 'heavy'][] = [
+      [-spec.hx * 0.3, -spec.hz * 0.3, 'light'], [spec.hx * 0.3, -spec.hz * 0.3, 'light'],
+      [-spec.hx * 0.3, spec.hz * 0.3, 'light'], [spec.hx * 0.3, spec.hz * 0.3, 'light'],
+      [-spec.hx * 0.55, 0, 'medium'], [spec.hx * 0.55, 0, 'medium'],
+      [0, -spec.hz * 0.55, 'medium'], [0, spec.hz * 0.55, 'medium'],
+    ];
+    if (spec.crates) {
+      for (const c of spec.crates) {
+        const size = c.weight === 'light' ? 0.36 : c.weight === 'medium' ? 0.66 : 1.0;
+        const sy = c.y ?? supportY(c.x, c.z);
+        b.mag({ type: 'crate', weight: c.weight, position: [c.x, sy + size, c.z], half: [size, size, size], color: spec.accent ?? 0x8fa9d9, label: c.weight.toUpperCase() + ' CRATE', rotationY: (c.rotY ?? c.x * 0.7) });
+      }
+    } else {
+      crateSpots.forEach(([x, z, w], i) => {
+        const size = w === 'light' ? 0.36 : w === 'medium' ? 0.66 : 1.0;
+        b.mag({ type: 'crate', weight: w, position: [x, supportY(x, z) + size, z], half: [size, size, size], color: spec.accent ?? 0x8fa9d9, label: w.toUpperCase() + ' CRATE', rotationY: i * 0.4 });
+      });
+    }
+    const deckSpots: [number, number][] = [[-spec.hx * 0.45, spec.hz * 0.45], [spec.hx * 0.45, -spec.hz * 0.45]];
+    deckSpots.forEach(([x, z]) => {
+      b.mag({ type: 'platform', weight: 'heavy', position: [x, supportY(x, z) + 0.24, z], half: [1.7, 0.24, 1.1], color: spec.accent ?? 0x8d7bff, label: 'DECK PLATE' });
+    });
+    const plateSpots: [number, number][] = [[-spec.hx * 0.2, -spec.hz * 0.55], [spec.hx * 0.2, spec.hz * 0.55]];
+    plateSpots.forEach(([x, z]) => {
+      b.mag({ type: 'plate', weight: 'light', position: [x, supportY(x, z) + 0.1, z], half: [0.78, 0.09, 0.78], color: spec.accent ?? 0xff9ec7, label: 'CONDUIT PLATE' });
+    });
+    const panelSpots: [number, number][] = [[0, -spec.hz * 0.45], [0, spec.hz * 0.45]];
+    panelSpots.forEach(([x, z]) => {
+      b.mag({ type: 'panel', weight: 'light', position: [x, supportY(x, z) + 1.6, z], half: [1.5, 0.85, 0.09], color: spec.accent ?? 0xffb3d9, label: 'BREAK PANEL', breakable: true, hp: 55, fixed: true });
+    });
+  }
+
+  // ---- rails ----
+  const railList = spec.rails ?? [
+    { a: [-spec.hx * 0.7, 4.2, -spec.hz * 0.7] as [number, number, number], b: [spec.hx * 0.7, 4.2, -spec.hz * 0.7] as [number, number, number] },
+    { a: [spec.hx * 0.7, 4.2, spec.hz * 0.7] as [number, number, number], b: [-spec.hx * 0.7, 4.2, spec.hz * 0.7] as [number, number, number] },
+  ];
+  for (const r of railList) b.rail(r.a, r.b);
+
+  // ---- signs ----
+  b.sign(spec.signA, spec.signSub, 0, 7.5, -spec.hz + 0.6, 16, 3.6, 0, spec.accent ?? 0x9b5cff);
+  b.sign(spec.signB, 'CONTROL THE FIELD', 0, 7.5, spec.hz - 0.6, 14, 3.2, Math.PI, spec.accent ?? 0xff4d8d);
+
+  // ---- hazard strip pulse + bespoke animation ----
+  if (pulseMats.length) {
+    anims.push((_dt, el) => {
+      pulseMats.forEach((pm, i) => { pm.opacity = (pm.userData.base ?? (pm.userData.base = pm.opacity)) * (0.75 + Math.sin(el * 3 + i * 1.3) * 0.25); });
+    });
+  }
+  if (anims.length) {
+    const prev = b.result.update;
+    b.result.update = (dt, elapsed) => {
+      prev?.(dt, elapsed);
+      for (const f of anims) f(dt, elapsed);
+    };
+  }
+};
+
+
+// ===========================================================================
+
+export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld): BuiltMap => {
+  let result: MapBuildResult;
+  let b: MapBuilder;
+  const disposables: (THREE.Material | THREE.Texture)[] = [];
+
+  switch (id) {
+    case 'factory': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0xffa42e,
+        sunDir: [0.45, 0.82, 0.35],
+        ambientColor: 0x6b4a3a,
+        sunColor: 0xffd2a0,
+        fogColor: 0x7a4218,
+        fogDensity: 0.0075,
+        skyTop: 0x1c0c04,
+        skyBottom: 0xb35a1a,
+        killY: -12,
+      }, 1.4);
+      buildFactory(b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'ocean': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0x22e0d0,
+        sunDir: [-0.35, 0.86, 0.4],
+        ambientColor: 0x4a8aa0,
+        sunColor: 0xfff3d6,
+        fogColor: 0x2b98a8,
+        fogDensity: 0.0042,
+        skyTop: 0x062a4a,
+        skyBottom: 0x9ff7ea,
+        killY: -2.0,
+      }, 1.4);
+      buildOcean(b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'plaza': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0xb46bff,
+        sunDir: [0.3, 0.8, -0.45],
+        ambientColor: 0x5a4a8a,
+        sunColor: 0xffd0f0,
+        fogColor: 0x2c1150,
+        fogDensity: 0.008,
+        skyTop: 0x0e0524,
+        skyBottom: 0x7a2a8a,
+        killY: -12,
+      }, 1.4);
+      buildPlaza(b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'summit': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0x8f9bff,
+        sunDir: [0.32, 0.88, 0.3],
+        ambientColor: 0x8a90c8,
+        sunColor: 0xfff2d8,
+        fogColor: 0x6f7dff,
+        fogDensity: 0.0032,
+        skyTop: 0x050a24,
+        skyBottom: 0xffe0b0,
+        killY: -12,
+      }, 1.3);
+      buildSummit(b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'ironharbor': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0xff8a3c,
+        sunDir: [0.5, 0.7, 0.4],
+        ambientColor: 0x7a4a28,
+        sunColor: 0xffd2a0,
+        fogColor: 0x8a4218,
+        fogDensity: 0.006,
+        skyTop: 0x1c0c04,
+        skyBottom: 0xd87a2a,
+        killY: -12,
+      }, 1.32);
+      buildIronharbor(b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'vanta': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0x8f7bff,
+        sunDir: [-0.3, 0.8, -0.5],
+        ambientColor: 0x3a3a6a,
+        sunColor: 0xcfd6ff,
+        fogColor: 0x141432,
+        fogDensity: 0.009,
+        skyTop: 0x04050f,
+        skyBottom: 0x3a2a7a,
+        killY: -12,
+      }, 1.32);
+      buildVanta(b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'frostline': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0x9fd8ff,
+        sunDir: [0.3, 0.85, 0.4],
+        ambientColor: 0x7a9ab8,
+        sunColor: 0xf0f8ff,
+        fogColor: 0x9fd8ff,
+        fogDensity: 0.005,
+        skyTop: 0x04121f,
+        skyBottom: 0xcfeaff,
+        killY: -12,
+      }, 1.32);
+      buildFrostline(b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'foundry': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0xff4a2e,
+        sunDir: [0.4, 0.75, -0.4],
+        ambientColor: 0x6a2a1a,
+        sunColor: 0xffb088,
+        fogColor: 0x5a1808,
+        fogDensity: 0.0075,
+        skyTop: 0x1c0505,
+        skyBottom: 0xd84a1a,
+        killY: -12,
+      }, 1.32);
+      buildFoundry(b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'terraces':
+    case 'clockwork':
+    case 'glasshouse':
+    case 'bazaar':
+    case 'reactor':
+    case 'canyon':
+    case 'tidal':
+    case 'metro':
+    case 'monolith':
+    case 'helios':
+    case 'abyss': {
+      const kitThemes: Record<string, { accent: number; sunDir: [number, number, number]; ambientColor: number; sunColor: number; fogColor: number; fogDensity: number; skyTop: number; skyBottom: number; killY: number; scale: number }> = {
+        terraces:   { accent: 0x4dff7a, sunDir: [0.4, 0.85, 0.3], ambientColor: 0x4a7a4a, sunColor: 0xfff4d0, fogColor: 0x2a5a34, fogDensity: 0.005, skyTop: 0x081408, skyBottom: 0xa8e88a, killY: -12, scale: 1.15 },
+        clockwork:  { accent: 0xffc94d, sunDir: [-0.4, 0.8, 0.45], ambientColor: 0x6a5a30, sunColor: 0xffe8b0, fogColor: 0x4a3410, fogDensity: 0.006, skyTop: 0x140e04, skyBottom: 0xd8a84a, killY: -12, scale: 1.15 },
+        glasshouse: { accent: 0x7fffd4, sunDir: [0.35, 0.9, -0.3], ambientColor: 0x6a9a8a, sunColor: 0xeafff8, fogColor: 0x1a4a44, fogDensity: 0.004, skyTop: 0x02100f, skyBottom: 0xb8fff0, killY: -12, scale: 1.1 },
+        bazaar:     { accent: 0xff6b8a, sunDir: [0.3, 0.78, -0.5], ambientColor: 0x6a3040, sunColor: 0xffd0c0, fogColor: 0x3a0e20, fogDensity: 0.008, skyTop: 0x12040c, skyBottom: 0xd86a8a, killY: -12, scale: 1.15 },
+        reactor:    { accent: 0x6fd8ff, sunDir: [-0.35, 0.85, 0.4], ambientColor: 0x3a5a7a, sunColor: 0xd8ecff, fogColor: 0x0a1c30, fogDensity: 0.007, skyTop: 0x020814, skyBottom: 0x4a8ac8, killY: -12, scale: 1.15 },
+        canyon:     { accent: 0xff9a4d, sunDir: [0.5, 0.75, 0.3], ambientColor: 0x7a4a28, sunColor: 0xffe0b0, fogColor: 0x5a2a10, fogDensity: 0.007, skyTop: 0x180a04, skyBottom: 0xe89a5a, killY: -12, scale: 1.2 },
+        tidal:      { accent: 0x4dd8c8, sunDir: [-0.3, 0.88, 0.4], ambientColor: 0x4a7a80, sunColor: 0xf0fff8, fogColor: 0x14444a, fogDensity: 0.005, skyTop: 0x02141a, skyBottom: 0x8ae8d8, killY: -12, scale: 1.15 },
+        metro:      { accent: 0x54e0ff, sunDir: [0.25, 0.8, -0.4], ambientColor: 0x3a4a5a, sunColor: 0xcfe0ff, fogColor: 0x0a1220, fogDensity: 0.009, skyTop: 0x04060f, skyBottom: 0x2a4a6a, killY: -9, scale: 1.2 },
+        monolith:   { accent: 0x8f9bff, sunDir: [0.3, 0.82, -0.45], ambientColor: 0x4a4a6a, sunColor: 0xd8d8ff, fogColor: 0x0a0a18, fogDensity: 0.009, skyTop: 0x04040c, skyBottom: 0x3a3a6a, killY: -12, scale: 1.2 },
+        helios:     { accent: 0xc8ff4d, sunDir: [0.45, 0.9, 0.25], ambientColor: 0x6a7a3a, sunColor: 0xfffbe0, fogColor: 0x2a3a10, fogDensity: 0.005, skyTop: 0x0a1404, skyBottom: 0xc8e88a, killY: -12, scale: 1.15 },
+        abyss:      { accent: 0x1a5cff, sunDir: [-0.3, 0.85, -0.35], ambientColor: 0x1a3a6a, sunColor: 0xbfe0ff, fogColor: 0x04101e, fogDensity: 0.008, skyTop: 0x01040c, skyBottom: 0x1a3a6a, killY: -22, scale: 1.2 },
+      };
+      const t = kitThemes[id];
+      b = new MapBuilder(scene, physics, t, t.scale);
+      buildKitMap(id, b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'skyline':
+    default: {
+      b = new MapBuilder(scene, physics, {
+        accent: 0x2fe6ff,
+        sunDir: [-0.4, 0.84, 0.36],
+        ambientColor: 0x6fa8d8,
+        sunColor: 0xfff0d8,
+        fogColor: 0x5aa8e0,
+        fogDensity: 0.0048,
+        skyTop: 0x071c3c,
+        skyBottom: 0x9fe2ff,
+        killY: -12,
+      }, 1.4);
+      buildSkyline(b, disposables);
+      result = b.finish();
+      break;
+    }
+  }
+
+  // REVIVAL RAIL SYSTEM: every arena gets left/right revival points + 3 rails each.
+  result.revival = buildRevivalLayout(id, result.bounds);
+
+  const innerUpdate = result.update;
+  result.update = innerUpdate;
+  const builder = b;
+  return {
+    result,
+    dispose: () => {
+      builder.dispose();
+      disposables.forEach((d) => d.dispose());
+    },
+  };
+};

@@ -1,0 +1,474 @@
+// ---------------------------------------------------------------------------
+// MAGNET BREAK — online protocol (shared by client; server/online-server.mjs
+// mirrors these message shapes in plain JS)
+//
+// Architecture: HOST-AUTHORITATIVE.
+//  - The room server only manages rooms / lobby / relaying WebSocket messages.
+//  - The host's browser runs the real Match simulation and broadcasts
+//    snapshots (~20 Hz) to the guests.
+//  - Guests send input frames (~30 Hz) which the host applies to their Player.
+// ---------------------------------------------------------------------------
+
+import type {
+  AbilityId,
+  Difficulty,
+  KillEvent,
+  MagObjectType,
+  MagnetMode,
+  MapId,
+  MatchResult,
+  ModeId,
+  Team,
+  WeaponId,
+  WeightClass,
+} from './types';
+
+/** Modes playable online (training / sandbox / story / base stay local-only). */
+export type OnlineModeId =
+  | 'relay' | 'chase' | 'duel' | 'circuit' | 'mega' | 'free' | 'convoy' | 'titan' | 'dominion'
+  | 'survival' | 'rush';
+export const ONLINE_MODE_ORDER: OnlineModeId[] = ['relay', 'chase', 'duel', 'circuit', 'mega', 'convoy', 'titan', 'dominion', 'survival', 'rush', 'free'];
+
+/** Co-op modes: every human shares team 0 and fights the mode's AI enemies.
+ *  (TIME TRIAL stays local — its checkpoint markers are not networked.) */
+export const ONLINE_COOP_MODES: ReadonlySet<OnlineModeId> = new Set(['survival', 'rush']);
+
+export const ONLINE_LIMITS = {
+  maxMessageBytes: 256 * 1024,
+  maxPlayersFree: 8,
+  maxTeamSize: 6,
+} as const;
+
+/** Input edge bits (one-shot presses accumulated between steps). */
+export const NET_EDGE = {
+  jump: 1,
+  dash: 2,
+  fire: 4,
+  alt: 8,
+  reload: 16,
+  ability: 32,
+  interact: 64,
+  modeCycle: 128,
+  slot1: 256,
+  slot2: 512,
+  /** fire button released (release-triggered shots for semi-auto / melee) */
+  fireRel: 1024,
+} as const;
+
+/** BATTLE EVOLUTION arsenal picks (item ids + optional skin ids). */
+export interface NetArsenalPick {
+  main: string;
+  sub: string;
+  mainSkin?: string;
+  subSkin?: string;
+  /** WEAPON OVERHAUL 2.0: explicit SUB gadget id. */
+  subGear?: string;
+}
+
+export interface NetLoadout {
+  weapon: WeaponId;
+  secondary: WeaponId;
+  ability: AbilityId;
+  primaryColor: number;
+  secondaryColor: number;
+  arsenal?: NetArsenalPick;
+}
+
+export interface OnlineConfig {
+  mode: OnlineModeId;
+  map: MapId;
+  difficulty: Difficulty;
+  /** Visible in the public room browser (default true). */
+  public?: boolean;
+  /** Fill unoccupied seats with AI bots (default true). */
+  fillBots?: boolean;
+}
+
+export interface OnlineMemberView {
+  id: string;
+  name: string;
+  isHost: boolean;
+  ready: boolean;
+  ping: number | null;
+  teamPref: 'auto' | 0 | 1;
+  /** Effective team assigned by the server (null when the room is over capacity). */
+  team: Team | null;
+  loadout: NetLoadout;
+}
+
+export interface OnlineRoomView {
+  code: string;
+  state: 'lobby' | 'playing';
+  hostId: string;
+  config: OnlineConfig;
+  members: OnlineMemberView[];
+  /** Total human seats available for the selected mode. */
+  capacity: number;
+  /** Seats per team (team modes only). */
+  teamCapacity: number;
+  error: string | null;
+}
+
+export interface OnlinePublicRoom {
+  code: string;
+  hostName: string;
+  mode: OnlineModeId;
+  map: MapId;
+  fillBots: boolean;
+  players: number;
+  capacity: number;
+}
+
+export interface OnlineChatMsg {
+  id: string;
+  from: string;
+  team: Team | null;
+  text: string;
+  system?: boolean;
+  ts: number;
+}
+
+/** A human seat in a started online match. The host is always seats[0] effectively (order host first). */
+export interface NetSeatInfo {
+  peerId: string;
+  name: string;
+  team: Team;
+  weapon: WeaponId;
+  secondary: WeaponId;
+  ability: AbilityId;
+  primaryColor: number;
+  arsenal?: NetArsenalPick;
+}
+
+export interface OnlineStartMsg {
+  config: OnlineConfig & { timeLimit: number; scoreLimit: number; teamSize: number };
+  seats: NetSeatInfo[];
+}
+
+/** Guest → host input frame. */
+export interface NetInputMsg {
+  t: 'in';
+  seq: number;
+  mx: number;
+  my: number;
+  yaw: number;
+  pitch: number;
+  /** held */
+  jh: boolean;
+  dh: boolean;
+  sh: boolean;
+  fh: boolean;
+  ah: boolean;
+  mh: boolean;
+  /** NET_EDGE bitmask of presses since the previous frame */
+  e: number;
+  wheel: number;
+  /** REVIVAL RAIL: rail selection while the local player is in the select phase (-1 = none). */
+  rs?: number;
+  /** REVIVAL RAIL: confirm the highlighted rail. */
+  rc?: boolean;
+}
+
+export interface NetPlayerState {
+  id: number;
+  /** peerId for humans, `bot:<id>` for bots. */
+  key: string;
+  name: string;
+  team: Team;
+  color: number;
+  bot: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  pitch: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  energy: number;
+  ability: number;
+  abilityLeft: number;
+  abilityId: AbilityId;
+  weapon: WeaponId;
+  secondary: WeaponId;
+  slot: 0 | 1;
+  /** BATTLE EVOLUTION arsenal picks (item ids + skin ids) for model/label sync. */
+  arsenal?: NetArsenalPick;
+  ammo: number;
+  maxAmmo: number;
+  reload: number;
+  heat: number;
+  overheated: boolean;
+  charge: number;
+  invuln: number;
+  respawn: number;
+  grounded: boolean;
+  sliding: boolean;
+  firing: number;
+  aiming: boolean;
+  kills: number;
+  deaths: number;
+  assists: number;
+  score: number;
+  objective: number;
+  magnetMode: MagnetMode;
+  targetName: string | null;
+  targetWeight: WeightClass | null;
+  targetDist: number;
+  canCombine: boolean;
+  /** Damage flash 0..1 (for this player's own screen). */
+  flash: number;
+  /** Hit marker 0..1 (for this player's own crosshair). */
+  hit: number;
+  hitKill: boolean;
+  /** Current unbroken kill streak. */
+  streak?: number;
+  /** REVIVAL RAIL: pipeline phase (0 none, 1 prep, 2 select, 3 rail, 4 exit, 5 materialize). */
+  rv?: number;
+  /** REVIVAL RAIL: global rail index 0..5 chosen for the journey. */
+  rr?: number;
+  /** REVIVAL RAIL: progress along the rail 0..1 (phase 3). */
+  rt?: number;
+}
+
+export interface NetObjectState {
+  id: number;
+  type: MagObjectType;
+  x: number;
+  y: number;
+  z: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  anchored: boolean;
+  broken: boolean;
+  highlight: number;
+  hx: number;
+  hy: number;
+  hz: number;
+  color: number;
+  label: string;
+  weight: WeightClass;
+  /** Damageable objects (ZERO CURRENT bosses): current/max HP for guest HUD. */
+  hp?: number;
+  maxHp?: number;
+}
+
+export interface NetProjectileState {
+  /** pool index on the host */
+  i: number;
+  kind: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  color: number;
+}
+
+export interface NetAbilityState {
+  id: AbilityId;
+  ownerId: number;
+  team: Team;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  left: number;
+}
+
+export interface NetEventShot {
+  k: 'shot';
+  id: number;
+  w: WeaponId;
+  x: number;
+  y: number;
+  z: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  c: boolean;
+}
+
+export interface NetEventBoom {
+  k: 'boom';
+  x: number;
+  y: number;
+  z: number;
+  color: number;
+  r: number;
+}
+
+export interface NetEventHit {
+  k: 'hit';
+  x: number;
+  y: number;
+  z: number;
+  color: number;
+  crit: boolean;
+}
+
+export type NetEvent = NetEventShot | NetEventBoom | NetEventHit;
+
+export interface NetBoardEntry {
+  key: string;
+  name: string;
+  team: Team;
+  kills: number;
+  deaths: number;
+  assists: number;
+  score: number;
+  weapon: WeaponId;
+  ability: AbilityId;
+  alive: boolean;
+  respawn: number;
+}
+
+export interface NetAnnounce {
+  text: string;
+  css: string;
+  left: number;
+}
+
+/** Compact final-result description; guests compute their own win/draw + rewards. */
+export interface NetResultInfo {
+  mode: ModeId;
+  map: MapId;
+  duration: number;
+  score: [number, number];
+  mvp: string;
+  /** Team modes: winning team, or null when drawn. */
+  winTeam: Team | null;
+  draw: boolean;
+}
+
+/** Lobby practice-range pose relay (hologram of another room member). */
+export interface NetPracticePose {
+  t: 'pose';
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  weapon: WeaponId;
+  slot: 0 | 1;
+  firing: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+}
+
+/** Lobby practice-range state broadcast (host → room). */
+export interface NetPracticeMsg {
+  t: 'practice';
+  on: boolean;
+  map: MapId;
+}
+
+/** Golden orb state for ORB CHASE (only sent in chase mode). */
+export interface NetOrbState {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  r: number;
+  /** 0..1 pulse when fleeing hard / about to be caught */
+  panic?: number;
+}
+
+/** SUB gadget world entity mirrored to guests (mines/snares/beacons/shield/waves). */
+export interface NetGadgetState {
+  /** stable entity id (unique across gadget kinds on the host) */
+  i: number;
+  k: 'mine' | 'snare' | 'beacon' | 'shield' | 'wave';
+  /** owner player id */
+  o: number;
+  x: number;
+  y: number;
+  z: number;
+  /** effect radius (mine = trigger size, snare/beacon = area, shield/wave = visual) */
+  r: number;
+  /** accent color */
+  c: number;
+  /** seconds remaining (wave = time left of the expanding ring) */
+  left: number;
+}
+
+export interface NetSnapshot {
+  t: 'snap';
+  seq: number;
+  /** host simulation time */
+  st: number;
+  cd: number;
+  tl: number;
+  ov: boolean;
+  sc: [number, number];
+  el: number;
+  obj: string;
+  note: string;
+  ann: NetAnnounce | null;
+  /** Active arena event for the HUD chip (competitive modes); null when none. */
+  ae?: { n: string; c: string; l: number } | null;
+  players: NetPlayerState[];
+  objs: NetObjectState[];
+  projs: NetProjectileState[];
+  /** SUB gadget entities (optional — older hosts omit it). */
+  gads?: NetGadgetState[];
+  abil: NetAbilityState[];
+  board: NetBoardEntry[];
+  kf: KillEvent[];
+  ev: NetEvent[];
+  fin: boolean;
+  res: NetResultInfo | null;
+  /** Golden orb (chase mode only). */
+  orb?: NetOrbState | null;
+  /** Mode-specific visual state (FIELD DOMINION zone data, etc). */
+  ms?: number[] | null;
+}
+
+/** Client-side helper: a snapshot-independent summary of an online match for result screens. */
+export type OnlineResultDraft = Pick<MatchResult, 'mode' | 'map' | 'score' | 'duration' | 'mvp' | 'scoreboard' | 'win' | 'draw'>;
+
+export const sanitizeRoomCode = (raw: string): string => raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+
+export const defaultOnlineServerUrl = (): string => {
+  try {
+    const q = new URLSearchParams(window.location.search).get('online');
+    if (q) return q;
+    const stored = localStorage.getItem('mb_online_url_v1');
+    if (stored) {
+      const text = stored.trim();
+      if (text.startsWith('"') || text.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          if (typeof parsed === 'string' && parsed) return parsed;
+          if (parsed && typeof parsed === 'object' && typeof (parsed as { url?: unknown }).url === 'string') {
+            return (parsed as { url: string }).url;
+          }
+        } catch {
+          /* not JSON — old raw URL string */
+        }
+      }
+      if (text) return stored;
+    }
+  } catch {
+    /* ignore */
+  }
+  const env = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_ONLINE_URL;
+  if (env) return env;
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const host = window.location.hostname || 'localhost';
+  // Vite dev (5173) / preview (4173) don't run the WS server; talk to default :8787.
+  // Everywhere else (including `npm run online` on any custom PORT or cloud deploy), use same-origin /ws.
+  if (window.location.protocol.startsWith('http') && window.location.port !== '5173' && window.location.port !== '4173') {
+    return `${proto}//${window.location.host}/ws`;
+  }
+  return `${proto}//${host}:8787/ws`;
+};

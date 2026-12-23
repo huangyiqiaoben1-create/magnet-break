@@ -1,0 +1,401 @@
+// ---------------------------------------------------------------------------
+// MAGNET BREAK — WebSocket online client
+// ---------------------------------------------------------------------------
+
+import type {
+  NetInputMsg,
+  NetLoadout,
+  NetPracticeMsg,
+  NetPracticePose,
+  NetSnapshot,
+  OnlineChatMsg,
+  OnlineConfig,
+  OnlinePublicRoom,
+  OnlineRoomView,
+  OnlineStartMsg,
+} from '../../shared/net';
+import { defaultOnlineServerUrl, sanitizeRoomCode } from '../../shared/net';
+import { saveSystem } from '../core/SaveSystem';
+
+export type NetConnState = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface NetCallbacks {
+  onState?(state: NetConnState, detail?: string): void;
+  onHello?(id: string): void;
+  onRoom?(room: OnlineRoomView): void;
+  onRooms?(rooms: OnlinePublicRoom[]): void;
+  onStart?(msg: OnlineStartMsg & { you: string }): void;
+  onSnapshot?(snap: NetSnapshot): void;
+  onRemoteInput?(peerId: string, msg: NetInputMsg): void;
+  onPeerLeft?(peerId: string, name: string): void;
+  onClosed?(reason: string): void;
+  onLeft?(): void;
+  onChat?(msg: OnlineChatMsg): void;
+  onPing?(ms: number): void;
+  onError?(msg: string, code?: string): void;
+  onPracticePose?(peerId: string, pose: NetPracticePose): void;
+  onPractice?(msg: NetPracticeMsg, from: string): void;
+}
+
+export class NetClient {
+  private ws: WebSocket | null = null;
+  private pingTimer: number | null = null;
+  private connectTimer: number | null = null;
+  private urlValue: string;
+  private cb: NetCallbacks = {};
+
+  state: NetConnState = 'disconnected';
+  peerId: string | null = null;
+  room: OnlineRoomView | null = null;
+  publicRooms: OnlinePublicRoom[] = [];
+  chatLog: OnlineChatMsg[] = [];
+  pingMs = 0;
+  lastError = '';
+
+  constructor(url?: string) {
+    this.urlValue = url || defaultOnlineServerUrl();
+  }
+
+  get url(): string {
+    return this.urlValue;
+  }
+
+  setUrl(url: string): void {
+    const clean = url.trim() || defaultOnlineServerUrl();
+    this.urlValue = clean;
+    // Persisted through the versioned save layer (verified write + backup, payload stays a raw URL).
+    saveSystem.writeOnlineUrl(clean);
+  }
+
+  get connected(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN && this.state === 'connected';
+  }
+
+  get isHost(): boolean {
+    return !!this.room && !!this.peerId && this.room.hostId === this.peerId;
+  }
+
+  setCallbacks(cb: NetCallbacks): void {
+    this.cb = cb;
+  }
+
+  private setState(state: NetConnState, detail?: string): void {
+    this.state = state;
+    if (detail) this.lastError = detail;
+    this.cb.onState?.(state, detail);
+  }
+
+  connect(url?: string): Promise<string> {
+    if (url) this.setUrl(url);
+    if (this.connected && this.peerId) return Promise.resolve(this.peerId);
+    this.disconnect(false);
+    this.lastError = '';
+    this.setState('connecting');
+
+    return new Promise<string>((resolve, reject) => {
+      let settled = false;
+      const fail = (reason: string): void => {
+        if (settled) return;
+        settled = true;
+        this.clearTimers();
+        this.setState('error', reason);
+        this.cb.onError?.(reason, 'CONNECT');
+        reject(new Error(reason));
+      };
+
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(this.urlValue);
+      } catch (err) {
+        fail(`無効なURLです: ${this.urlValue}`);
+        void err;
+        return;
+      }
+      this.ws = ws;
+
+      this.connectTimer = window.setTimeout(() => {
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
+        fail(`サーバーに接続できませんでした (${this.urlValue})`);
+      }, 6500);
+
+      ws.onopen = () => {
+        this.startPingLoop();
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') return;
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(ev.data) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        const t = msg.t;
+        if (typeof t !== 'string') return;
+
+        if (t === 'hello' && typeof msg.id === 'string') {
+          if (this.connectTimer !== null) {
+            clearTimeout(this.connectTimer);
+            this.connectTimer = null;
+          }
+          this.peerId = msg.id;
+          this.setState('connected');
+          this.cb.onHello?.(msg.id);
+          this.sendRaw({ t: 'ping', ts: performance.now() });
+          this.listRooms();
+          if (!settled) {
+            settled = true;
+            resolve(msg.id);
+          }
+          return;
+        }
+
+        this.handleMessage(t, msg);
+      };
+
+      ws.onerror = () => {
+        if (!settled) fail(`接続エラー — サーバーが起動しているか確認してください (${this.urlValue})`);
+      };
+
+      ws.onclose = () => {
+        const wasConnected = this.state === 'connected';
+        this.clearTimers();
+        this.ws = null;
+        this.room = null;
+        if (!settled) {
+          fail(`サーバーとの接続が切断されました (${this.urlValue})`);
+          return;
+        }
+        if (wasConnected) {
+          this.setState('disconnected', 'サーバーから切断されました');
+          this.cb.onClosed?.('DISCONNECTED');
+        }
+      };
+    });
+  }
+
+  disconnect(notify = true): void {
+    this.clearTimers();
+    const ws = this.ws;
+    this.ws = null;
+    this.room = null;
+    this.peerId = null;
+    this.pingMs = 0;
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (notify) this.setState('disconnected');
+  }
+
+  private clearTimers(): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+  }
+
+  private startPingLoop(): void {
+    if (this.pingTimer !== null) clearInterval(this.pingTimer);
+    this.pingTimer = window.setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.sendRaw({ t: 'ping', ts: performance.now(), rtt: this.pingMs || undefined });
+      }
+    }, 2000);
+  }
+
+  private handleMessage(t: string, msg: Record<string, unknown>): void {
+    switch (t) {
+      case 'pong': {
+        const ts = typeof msg.ts === 'number' ? msg.ts : 0;
+        if (ts > 0) {
+          const rtt = Math.max(0, Math.round(performance.now() - ts));
+          this.pingMs = this.pingMs > 0 ? Math.round(this.pingMs * 0.6 + rtt * 0.4) : rtt;
+          this.cb.onPing?.(this.pingMs);
+        }
+        return;
+      }
+      case 'joined': {
+        const room = msg.room as OnlineRoomView | undefined;
+        if (typeof msg.you === 'string') this.peerId = msg.you;
+        this.chatLog = [];
+        if (room) {
+          this.room = room;
+          this.cb.onRoom?.(room);
+        }
+        return;
+      }
+      case 'room': {
+        const room = msg.room as OnlineRoomView | undefined;
+        if (room) {
+          this.room = room;
+          this.cb.onRoom?.(room);
+        }
+        return;
+      }
+      case 'rooms': {
+        const rooms = Array.isArray(msg.rooms) ? (msg.rooms as OnlinePublicRoom[]) : [];
+        this.publicRooms = rooms;
+        this.cb.onRooms?.(rooms);
+        return;
+      }
+      case 'left': {
+        this.room = null;
+        this.chatLog = [];
+        this.cb.onLeft?.();
+        return;
+      }
+      case 'closed': {
+        this.room = null;
+        this.chatLog = [];
+        const reason = typeof msg.reason === 'string' ? msg.reason : 'CLOSED';
+        this.cb.onClosed?.(reason);
+        return;
+      }
+      case 'chat': {
+        const c = msg.msg as OnlineChatMsg | undefined;
+        if (c && typeof c.text === 'string') {
+          this.chatLog.push(c);
+          if (this.chatLog.length > 60) this.chatLog.shift();
+          this.cb.onChat?.(c);
+        }
+        return;
+      }
+      case 'start': {
+        const start = msg as unknown as OnlineStartMsg & { you: string };
+        if (typeof start.you === 'string') this.peerId = start.you;
+        if (this.room) this.room.state = 'playing';
+        this.cb.onStart?.(start);
+        return;
+      }
+      case 'relay': {
+        const from = typeof msg.from === 'string' ? msg.from : '';
+        const data = msg.data as Record<string, unknown> | undefined;
+        if (!data || typeof data.t !== 'string') return;
+        if (data.t === 'snap') {
+          this.cb.onSnapshot?.(data as unknown as NetSnapshot);
+        } else if (data.t === 'in') {
+          this.cb.onRemoteInput?.(from, data as unknown as NetInputMsg);
+        } else if (data.t === 'peerLeft' && typeof data.peerId === 'string') {
+          this.cb.onPeerLeft?.(data.peerId, typeof data.name === 'string' ? data.name : 'GUEST');
+        } else if (data.t === 'pose') {
+          this.cb.onPracticePose?.(from, data as unknown as NetPracticePose);
+        } else if (data.t === 'practice') {
+          this.cb.onPractice?.(data as unknown as NetPracticeMsg, from);
+        }
+        return;
+      }
+      case 'error': {
+        const text = typeof msg.msg === 'string' ? msg.msg : 'ONLINE ERROR';
+        this.lastError = text;
+        this.cb.onError?.(text, typeof msg.code === 'string' ? msg.code : undefined);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private sendRaw(obj: unknown): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      this.ws.send(JSON.stringify(obj));
+    } catch {
+      /* socket closing */
+    }
+  }
+
+  // ---- lobby & room commands ----------------------------------------------
+
+  listRooms(): void {
+    this.sendRaw({ t: 'list' });
+  }
+
+  createRoom(name: string, loadout: NetLoadout, config?: Partial<OnlineConfig>): void {
+    this.sendRaw({ t: 'create', name, loadout, config });
+  }
+
+  joinRoom(code: string, name: string, loadout: NetLoadout): void {
+    const clean = sanitizeRoomCode(code);
+    if (clean.length !== 4) {
+      this.cb.onError?.('4文字のルームコードを入力してください', 'CODE');
+      return;
+    }
+    this.sendRaw({ t: 'join', code: clean, name, loadout });
+  }
+
+  quickJoin(name: string, loadout: NetLoadout): void {
+    this.sendRaw({ t: 'quickJoin', name, loadout });
+  }
+
+  leaveRoom(): void {
+    this.sendRaw({ t: 'leave' });
+    this.room = null;
+    this.chatLog = [];
+  }
+
+  setTeam(team: 'auto' | 0 | 1): void {
+    this.sendRaw({ t: 'team', team });
+  }
+
+  setReady(ready: boolean): void {
+    this.sendRaw({ t: 'ready', ready });
+  }
+
+  updateLoadout(name: string, loadout: NetLoadout): void {
+    this.sendRaw({ t: 'loadout', name, loadout });
+  }
+
+  updateConfig(config: Partial<OnlineConfig>): void {
+    this.sendRaw({ t: 'config', config });
+  }
+
+  startMatch(): void {
+    this.sendRaw({ t: 'start' });
+  }
+
+  rematch(): void {
+    this.sendRaw({ t: 'rematch' });
+  }
+
+  sendChat(text: string): void {
+    const clean = text.trim().slice(0, 120);
+    if (!clean) return;
+    this.sendRaw({ t: 'chat', text: clean });
+  }
+
+  // ---- match relay --------------------------------------------------------
+
+  sendInput(msg: NetInputMsg): void {
+    this.sendRaw({ t: 'relay', to: 'host', data: msg });
+  }
+
+  sendSnapshot(snap: NetSnapshot): void {
+    this.sendRaw({ t: 'relay', to: 'guests', data: snap });
+  }
+
+  /** Broadcast a lobby practice-range pose to everyone else in the room. */
+  sendPracticePose(pose: NetPracticePose): void {
+    this.sendRaw({ t: 'relay', to: '*', data: pose });
+  }
+
+  /** Broadcast lobby practice-range state (host toggles, everyone follows). */
+  sendPracticeState(msg: NetPracticeMsg): void {
+    this.sendRaw({ t: 'relay', to: '*', data: msg });
+  }
+}

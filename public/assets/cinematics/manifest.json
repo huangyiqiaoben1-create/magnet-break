@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "clips": [
+    {
+      "id": "forge-idle",
+      "file": "forge/F01_FORGE_IDLE.mp4",
+      "category": "forge",
+      "label": "FORGE IDLE",
+      "duration": 6.59,
+      "width": 1344,
+      "height": 768,
+      "hasAudio": true,
+      "loop": true,
+      "screen": "armory/forge",
+      "event": "forge-background"
+    },
+    {
+      "id": "forge-absorb",
+      "file": "forge/F02_MATERIAL_ABSORB.mp4",
+      "category": "forge",
+      "label": "MATERIAL ABSORB",
+      "duration": 6.59,
+      "width": 1344,
+      "height": 768,
+      "hasAudio": true,
+      "loop": false,
+      "screen": "armory/forge",
+      "event": "forge-start"
+    },
+    {
+      "id": "forge-scan",
+      "file": "forge/F03_MATERIAL_SCAN.mp4",
+      "category": "forge",
+      "label": "MATERIAL SCAN / CORE PROCESS",
+      "duration": 6.59,
+      "width": 1344,
+      "height": 768,
+      "hasAudio": true,
+      "loop": false,
+      "screen": "armory/forge",
+      "event": "forge-process"
+    },
+    {
+      "id": "forge-complete",
+      "file": "forge/F04_FORGE_COMPLETE.mp4",
+      "category": "forge",
+      "label": "FORGE COMPLETE",
+      "duration": 6.59,
+      "width": 1344,
+      "height": 768,
+      "hasAudio": true,
+      "loop": false,
+      "screen": "armory/forge",
+      "event": "forge-finish"
+    }
+  ]
+}

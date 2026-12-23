@@ -1,0 +1,17 @@
+
+> magnet-break@1.0.0 dev
+> vite
+
+[31merror when starting dev server:
+  Plugin: [35mvite:command-lock[31m
+  Error: Found another Vite dev process for this project at http://localhost:5174/ (PID 40148).
+  Pass --bypass-lock to bypass this check.
+      at scanCommandLocks (file:///C:/Users/%E6%A9%8B%E6%9C%AC%E6%99%83%E4%B8%80/OneDrive/%E3%83%89%E3%82%AD%E3%83%A5%E3%83%A1%E3%83%B3%E3%83%88/%E3%83%87%E3%83%95%E3%82%A9%E3%83%AB%E3%83%88%E3%83%97%E3%83%AD%E3%82%B8%E3%82%A7%E3%82%AF%E3%83%88/node_modules/vite/dist/node/cli.js:751:9)
+      at async Object.publish (file:///C:/Users/%E6%A9%8B%E6%9C%AC%E6%99%83%E4%B8%80/OneDrive/%E3%83%89%E3%82%AD%E3%83%A5%E3%83%A1%E3%83%B3%E3%83%88/%E3%83%87%E3%83%95%E3%82%A9%E3%83%AB%E3%83%88%E3%83%97%E3%83%AD%E3%82%B8%E3%82%A7%E3%82%AF%E3%83%88/node_modules/vite/dist/node/cli.js:818:4)
+      at async BasicMinimalPluginContext.configureServer (file:///C:/Users/%E6%A9%8B%E6%9C%AC%E6%99%83%E4%B8%80/OneDrive/%E3%83%89%E3%82%AD%E3%83%A5%E3%83%A1%E3%83%B3%E3%83%88/%E3%83%87%E3%83%95%E3%82%A9%E3%83%AB%E3%83%88%E3%83%97%E3%83%AD%E3%82%B8%E3%82%A7%E3%82%AF%E3%83%88/node_modules/vite/dist/node/cli.js:862:3)
+      at async applyMiddlewares (file:///C:/Users/%E6%A9%8B%E6%9C%AC%E6%99%83%E4%B8%80/OneDrive/%E3%83%89%E3%82%AD%E3%83%A5%E3%83%A1%E3%83%B3%E3%83%88/%E3%83%87%E3%83%95%E3%82%A9%E3%83%AB%E3%83%88%E3%83%97%E3%83%AD%E3%82%B8%E3%82%A7%E3%82%AF%E3%83%88/node_modules/vite/dist/node/chunks/node.js:26380:84)
+      at async _createServer (file:///C:/Users/%E6%A9%8B%E6%9C%AC%E6%99%83%E4%B8%80/OneDrive/%E3%83%89%E3%82%AD%E3%83%A5%E3%83%A1%E3%83%B3%E3%83%88/%E3%83%87%E3%83%95%E3%82%A9%E3%83%AB%E3%83%88%E3%83%97%E3%83%AD%E3%82%B8%E3%82%A7%E3%82%AF%E3%83%88/node_modules/vite/dist/node/chunks/node.js:26292:3)
+      at async CAC.<anonymous> (file:///C:/Users/%E6%A9%8B%E6%9C%AC%E6%99%83%E4%B8%80/OneDrive/%E3%83%89%E3%82%AD%E3%83%A5%E3%83%A1%E3%83%B3%E3%83%88/%E3%83%87%E3%83%95%E3%82%A9%E3%83%AB%E3%83%88%E3%83%97%E3%83%AD%E3%82%B8%E3%82%A7%E3%82%AF%E3%83%88/node_modules/vite/dist/node/cli.js:975:18) {
+    plugin: 'vite:command-lock',
+    hook: 'configureServer'
+  }[39m

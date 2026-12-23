@@ -1,0 +1,761 @@
+#!/usr/bin/env node
+// ---------------------------------------------------------------------------
+// MAGNET BREAK — online room server
+//
+//   node server/online-server.mjs            (serves ./dist + WebSocket on :8787)
+//   PORT=9000 node server/online-server.mjs  (custom port)
+//
+// What this server does (and does not do):
+//   + Serves the built game (dist/) so `http://<host>:8787` is the whole game.
+//   + WebSocket endpoint /ws: rooms with 4-letter codes, lobby, teams, config,
+//     host election and message relay.
+//   + HOST-AUTHORITATIVE netcode: the host's browser simulates the real Match
+//     and sends snapshots through this server; guests send input frames to the
+//     host through this server. The server does not simulate gameplay.
+// ---------------------------------------------------------------------------
+
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DIST = path.resolve(__dirname, '..', 'dist');
+const PORT = Number(process.env.PORT || process.env.ONLINE_PORT || 8787);
+const HOST = process.env.HOST || '0.0.0.0';
+
+const MODE_INFO = {
+  relay: { teamSize: 4, timeLimit: 300, scoreLimit: 3 },
+  chase: { teamSize: 4, timeLimit: 240, scoreLimit: 20 },
+  duel: { teamSize: 2, timeLimit: 240, scoreLimit: 3 },
+  circuit: { teamSize: 3, timeLimit: 300, scoreLimit: 300 },
+  mega: { teamSize: 6, timeLimit: 420, scoreLimit: 5 },
+  convoy: { teamSize: 4, timeLimit: 300, scoreLimit: 14 },
+  titan: { teamSize: 4, timeLimit: 300, scoreLimit: 15 },
+  dominion: { teamSize: 5, timeLimit: 300, scoreLimit: 60 },
+  survival: { teamSize: 4, timeLimit: 600, scoreLimit: 0 },
+  rush: { teamSize: 4, timeLimit: 900, scoreLimit: 0 },
+  free: { teamSize: 8, timeLimit: 300, scoreLimit: 25 },
+};
+// Co-op modes: all humans share team 0 and fight mode-driven AI enemies.
+// (TIME TRIAL stays local — its checkpoint markers are not networked.)
+const COOP_MODES = new Set(['survival', 'rush']);
+const MAPS = ['skyline', 'factory', 'ocean', 'plaza', 'summit', 'ironharbor', 'vanta', 'frostline', 'foundry',
+  'terraces', 'clockwork', 'glasshouse', 'bazaar', 'reactor', 'canyon', 'tidal', 'metro', 'monolith', 'helios', 'abyss'];
+const DIFFS = ['easy', 'normal', 'hard', 'expert'];
+const WEAPONS = ['coil', 'pulse', 'arc', 'rail', 'scrap', 'tether', 'anchor', 'hammer', 'prism', 'mortar', 'flak', 'thrum', 'tagger', 'vortex', 'kickback'];
+const ABILITIES = ['overload', 'dome', 'well', 'sling', 'armor', 'polarity', 'network', 'overdrive'];
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MAX_PAYLOAD = 256 * 1024;
+const RELAY_LIMIT = 200 * 1024;
+
+const clampNum = (v, lo, hi, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+const sanitizeName = (v, d = 'GUEST') => {
+  const s = String(v ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 14);
+  return s || d;
+};
+const sanitizeLoadout = (raw) => {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const w1 = WEAPONS.includes(r.weapon) ? r.weapon : 'coil';
+  let w2 = WEAPONS.includes(r.secondary) ? r.secondary : 'pulse';
+  if (w2 === w1) w2 = WEAPONS[(WEAPONS.indexOf(w1) + 1) % WEAPONS.length];
+  const ar = r.arsenal && typeof r.arsenal === 'object' ? r.arsenal : null;
+  const str = (v, max = 40) => (typeof v === 'string' ? v.slice(0, max) : undefined);
+  return {
+    weapon: w1,
+    secondary: w2,
+    ability: ABILITIES.includes(r.ability) ? r.ability : 'overload',
+    primaryColor: clampNum(r.primaryColor, 0, 0xffffff, 0x2fe6ff) | 0,
+    secondaryColor: clampNum(r.secondaryColor, 0, 0xffffff, 0xffa42e) | 0,
+    arsenal: ar
+      ? {
+          main: str(ar.main) ?? '',
+          sub: str(ar.sub) ?? '',
+          mainSkin: str(ar.mainSkin),
+          subSkin: str(ar.subSkin),
+        }
+      : undefined,
+  };
+};
+
+// ---------------------------------------------------------------------------
+// HTTP: static dist + /health
+// ---------------------------------------------------------------------------
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+};
+
+// Gzip-capable text assets, compressed once per file version and cached in memory.
+const GZIP_EXT = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg']);
+const gzipCache = new Map();
+function gzipFor(target, stat) {
+  const cached = gzipCache.get(target);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.buf;
+  const buf = zlib.gzipSync(fs.readFileSync(target), { level: 6 });
+  gzipCache.set(target, { mtimeMs: stat.mtimeMs, size: stat.size, buf });
+  // Drop stale entries (e.g. old hashed bundles after a rebuild).
+  if (gzipCache.size > 24) {
+    for (const [k, v] of gzipCache) {
+      if (!fs.existsSync(k) || v.mtimeMs !== fs.statSync(k).mtimeMs) gzipCache.delete(k);
+    }
+    while (gzipCache.size > 16) gzipCache.delete(gzipCache.keys().next().value);
+  }
+  return buf;
+}
+
+const server = http.createServer((req, res) => {
+  try {
+    const url = new URL(req.url || '/', 'http://localhost');
+    if (url.pathname === '/health') {
+      let publicRooms = 0;
+      for (const r of rooms.values()) if (r.state === 'lobby' && r.config.public !== false) publicRooms++;
+      const body = JSON.stringify({
+        ok: true,
+        name: 'magnet-break-online',
+        rooms: rooms.size,
+        publicRooms,
+        players: connectedPeers(),
+        uptime: process.uptime(),
+      });
+      res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
+      res.end(body);
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'content-type': 'text/plain' });
+      res.end('method not allowed');
+      return;
+    }
+    let rel = decodeURIComponent(url.pathname);
+    if (rel === '/' || rel === '') rel = '/index.html';
+    const file = path.normalize(path.join(DIST, rel));
+    if (!file.startsWith(DIST)) {
+      res.writeHead(403);
+      res.end('forbidden');
+      return;
+    }
+    let target = file;
+    if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) target = path.join(DIST, 'index.html');
+    if (!fs.existsSync(target)) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('MAGNET BREAK is not built yet. Run "npm run build" first.');
+      return;
+    }
+    const ext = path.extname(target).toLowerCase();
+    const stat = fs.statSync(target);
+    const hashed = /[\\/]assets[\\/]/.test(target);
+    const headers = {
+      'content-type': MIME[ext] || 'application/octet-stream',
+      'cache-control': ext === '.html' ? 'no-cache' : hashed ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+      vary: 'Accept-Encoding',
+    };
+    const acceptsGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
+    if (acceptsGzip && GZIP_EXT.has(ext) && stat.size > 1024) {
+      try {
+        const buf = gzipFor(target, stat);
+        headers['content-encoding'] = 'gzip';
+        headers['content-length'] = buf.length;
+        res.writeHead(200, headers);
+        if (req.method === 'HEAD') res.end();
+        else res.end(buf);
+        return;
+      } catch (err) {
+        console.error('[online] gzip failed, serving raw', err?.message || err);
+        delete headers['content-encoding'];
+      }
+    }
+    headers['content-length'] = stat.size;
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') res.end();
+    else fs.createReadStream(target).pipe(res);
+  } catch (err) {
+    res.writeHead(500, { 'content-type': 'text/plain' });
+    res.end('server error');
+    console.error('[online] http error', err);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Rooms
+// ---------------------------------------------------------------------------
+/** @type {Map<string, Room>} */
+const rooms = new Map();
+let peerCounter = 0;
+
+function connectedPeers() {
+  let n = 0;
+  for (const room of rooms.values()) n += room.members.length;
+  return n;
+}
+
+function send(ws, obj) {
+  if (!ws || ws.readyState !== 1) return;
+  try {
+    ws.send(JSON.stringify(obj));
+  } catch {
+    /* socket closing */
+  }
+}
+
+function sendToPeer(peer, obj) {
+  send(peer.ws, obj);
+}
+
+function newCode() {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    let code = '';
+    for (let i = 0; i < 4; i++) code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+    if (!rooms.has(code)) return code;
+  }
+  throw new Error('no room codes left');
+}
+
+function orderedMembers(room) {
+  const host = room.members.find((m) => m.id === room.hostId);
+  return host ? [host, ...room.members.filter((m) => m !== host)] : room.members.slice();
+}
+
+function capacityFor(mode) {
+  const info = MODE_INFO[mode] ?? MODE_INFO.relay;
+  if (mode === 'free' || COOP_MODES.has(mode)) return info.teamSize;
+  return info.teamSize * 2;
+}
+
+function assignTeams(room) {
+  room.error = null;
+  const mode = room.config.mode;
+  const info = MODE_INFO[mode] ?? MODE_INFO.relay;
+  const teamCap = info.teamSize;
+  const ordered = orderedMembers(room);
+  const counts = [0, 0];
+  let idx = 0;
+  for (const m of ordered) {
+    if (COOP_MODES.has(mode)) {
+      // co-op: everyone on team 0 vs the mode's AI enemies
+      m.team = 0;
+      counts[0]++;
+      idx++;
+      continue;
+    }
+    if (mode === 'free') {
+      // FFA: alternating pseudo-teams (visual variety only; everyone is an enemy)
+      m.team = idx % 2;
+      idx++;
+      continue;
+    }
+    let team = null;
+    if (m.teamPref === 0 || m.teamPref === 1) {
+      const pref = m.teamPref;
+      if (counts[pref] < teamCap) team = pref;
+      else if (counts[1 - pref] < teamCap) team = 1 - pref;
+    } else if (counts[0] <= counts[1] && counts[0] < teamCap) team = 0;
+    else if (counts[1] < teamCap) team = 1;
+    else if (counts[0] < teamCap) team = 0;
+    m.team = team;
+    if (team != null) counts[team]++;
+    idx++;
+  }
+  if (ordered.some((m) => m.team == null)) {
+    room.error = `ROOM IS FULL FOR ${mode.toUpperCase()} — ${capacityFor(mode)} SEATS`;
+  }
+}
+
+function roomView(room) {
+  const info = MODE_INFO[room.config.mode] ?? MODE_INFO.relay;
+  const ordered = orderedMembers(room);
+  return {
+    code: room.code,
+    state: room.state,
+    hostId: room.hostId,
+    config: { ...room.config, public: room.config.public !== false, fillBots: room.config.fillBots !== false },
+    capacity: capacityFor(room.config.mode),
+    teamCapacity: info.teamSize,
+    error: room.error ?? null,
+    members: ordered.map((m) => ({
+      id: m.id,
+      name: m.name,
+      isHost: m.id === room.hostId,
+      ready: m.id === room.hostId ? true : !!m.ready,
+      ping: typeof m.ping === 'number' ? m.ping : null,
+      teamPref: m.teamPref,
+      team: m.team,
+      loadout: { ...m.loadout },
+    })),
+  };
+}
+
+function publicRoomList() {
+  const list = [];
+  for (const room of rooms.values()) {
+    if (room.state !== 'lobby' || room.config.public === false) continue;
+    const cap = capacityFor(room.config.mode);
+    const host = room.members.find((m) => m.id === room.hostId);
+    list.push({
+      code: room.code,
+      hostName: host ? host.name : 'HOST',
+      mode: room.config.mode,
+      map: room.config.map,
+      fillBots: room.config.fillBots !== false,
+      players: room.members.length,
+      capacity: cap,
+    });
+  }
+  list.sort((a, b) => b.players - a.players);
+  return list.slice(0, 24);
+}
+
+function sendSystemChat(room, text) {
+  const payload = {
+    t: 'chat',
+    msg: {
+      id: `sys-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+      from: 'SYSTEM',
+      team: null,
+      text: String(text).slice(0, 120),
+      system: true,
+      ts: Date.now(),
+    },
+  };
+  for (const m of room.members) sendToPeer(m, payload);
+}
+
+function sanitizeChat(v) {
+  return String(v ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 120);
+}
+
+function lanUrls(port) {
+  const urls = [];
+  try {
+    const nets = os.networkInterfaces();
+    for (const entries of Object.values(nets)) {
+      if (!entries) continue;
+      for (const e of entries) {
+        if (e && e.family === 'IPv4' && !e.internal) urls.push(`http://${e.address}:${port}`);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return urls;
+}
+
+function broadcastRoom(room) {
+  const view = { t: 'room', room: roomView(room) };
+  for (const m of room.members) sendToPeer(m, view);
+}
+
+function detachPeer(peer, opts = { notify: true }) {
+  const room = peer.room;
+  peer.room = null;
+  if (!room) return;
+  const idx = room.members.indexOf(peer);
+  if (idx >= 0) room.members.splice(idx, 1);
+  if (room.members.length === 0) {
+    rooms.delete(room.code);
+    log(`room ${room.code} closed (empty)`);
+    return;
+  }
+  if (room.state === 'playing') {
+    if (peer.id === room.hostId) {
+      for (const m of room.members.slice()) {
+        m.room = null;
+        sendToPeer(m, { t: 'closed', reason: 'HOST_LEFT' });
+      }
+      room.members.length = 0;
+      rooms.delete(room.code);
+      log(`room ${room.code} closed (host left mid-match)`);
+    } else {
+      const host = room.members.find((m) => m.id === room.hostId);
+      if (host && opts.notify !== false) {
+        sendToPeer(host, { t: 'relay', from: 'server', data: { t: 'peerLeft', peerId: peer.id, name: peer.name } });
+      }
+    }
+    return;
+  }
+  // lobby
+  if (peer.id === room.hostId) {
+    room.hostId = room.members[0].id;
+    room.members[0].ready = true;
+    sendSystemChat(room, `${room.members[0].name} is now HOST`);
+    log(`room ${room.code}: host migrated to ${room.hostId}`);
+  } else if (opts.notify !== false) {
+    sendSystemChat(room, `${peer.name} left the room`);
+  }
+  assignTeams(room);
+  broadcastRoom(room);
+}
+
+function log(...args) {
+  if (process.env.ONLINE_QUIET) return;
+  console.log('[online]', ...args);
+}
+
+function peerState(peer) {
+  return { id: peer.id, name: peer.name, loadout: peer.loadout, teamPref: peer.teamPref, team: peer.team, room: peer.room };
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket handling
+// ---------------------------------------------------------------------------
+const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
+
+server.on('upgrade', (req, socket, head) => {
+  let pathname = '';
+  try {
+    pathname = new URL(req.url || '/', 'http://localhost').pathname;
+  } catch {
+    /* ignore */
+  }
+  if (pathname !== '/ws') {
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+});
+
+wss.on('connection', (ws) => {
+  peerCounter++;
+  /** @type {any} */
+  const peer = {
+    id: `p${peerCounter.toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`,
+    ws,
+    name: 'GUEST',
+    loadout: sanitizeLoadout(null),
+    teamPref: 'auto',
+    team: null,
+    ready: false,
+    ping: null,
+    lastChatAt: 0,
+    room: null,
+  };
+  ws.peer = peer;
+
+  ws.on('message', (buf) => {
+    let msg;
+    try {
+      msg = JSON.parse(buf.toString());
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
+    try {
+      handleMessage(peer, msg);
+    } catch (err) {
+      console.error('[online] message error', err);
+      send(ws, { t: 'error', msg: 'SERVER ERROR' });
+    }
+  });
+
+  ws.on('close', () => {
+    detachPeer(peer);
+  });
+  ws.on('error', () => {
+    /* close will follow */
+  });
+
+  send(ws, { t: 'hello', id: peer.id, server: 'magnet-break-online/1' });
+});
+
+function handleMessage(peer, msg) {
+  const ws = peer.ws;
+  switch (msg.t) {
+    case 'ping': {
+      if (typeof msg.rtt === 'number' && Number.isFinite(msg.rtt)) {
+        const clamped = Math.round(Math.min(999, Math.max(0, msg.rtt)));
+        const changed = peer.ping == null || Math.abs(peer.ping - clamped) >= 12;
+        peer.ping = clamped;
+        if (changed && peer.room && peer.room.state === 'lobby') broadcastRoom(peer.room);
+      }
+      send(ws, { t: 'pong', ts: typeof msg.ts === 'number' ? msg.ts : 0, now: Date.now() });
+      return;
+    }
+    case 'list': {
+      send(ws, { t: 'rooms', rooms: publicRoomList() });
+      return;
+    }
+    case 'quickJoin': {
+      const candidate = [...rooms.values()]
+        .filter((r) => r.state === 'lobby' && r.config.public !== false && r.members.length < capacityFor(r.config.mode))
+        .sort((a, b) => b.members.length - a.members.length)[0];
+      if (!candidate) {
+        send(ws, { t: 'error', msg: '公開ルームが見つかりません — 新しいルームを作成してください', code: 'NO_PUBLIC' });
+        return;
+      }
+      handleMessage(peer, { t: 'join', code: candidate.code, name: msg.name, loadout: msg.loadout });
+      return;
+    }
+    case 'create': {
+      detachPeer(peer, { notify: false });
+      peer.name = sanitizeName(msg.name, 'HOST');
+      peer.loadout = sanitizeLoadout(msg.loadout);
+      peer.teamPref = 'auto';
+      peer.team = null;
+      peer.ready = true;
+      const code = newCode();
+      const cfg = msg.config && typeof msg.config === 'object' ? msg.config : {};
+      const mode = Object.prototype.hasOwnProperty.call(MODE_INFO, cfg.mode) ? cfg.mode : 'relay';
+      const room = {
+        code,
+        state: 'lobby',
+        hostId: peer.id,
+        config: {
+          mode,
+          map: MAPS.includes(cfg.map) ? cfg.map : 'skyline',
+          difficulty: DIFFS.includes(cfg.difficulty) ? cfg.difficulty : 'normal',
+          public: cfg.public !== false,
+          fillBots: cfg.fillBots !== false,
+        },
+        members: [],
+        error: null,
+        createdAt: Date.now(),
+      };
+      rooms.set(code, room);
+      room.members.push(peer);
+      peer.room = room;
+      assignTeams(room);
+      send(ws, { t: 'joined', code, you: peer.id, host: true, room: roomView(room) });
+      sendSystemChat(room, `Room ${code} created. Share the code or invite link!`);
+      log(`room ${code} created by ${peer.name} (${room.config.public ? 'public' : 'private'})`);
+      return;
+    }
+    case 'join': {
+      const code = String(msg.code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+      const room = rooms.get(code);
+      if (!room) {
+        send(ws, { t: 'error', msg: 'ROOM NOT FOUND — ルームコードを確認してください', code: 'NO_ROOM' });
+        return;
+      }
+      if (room.state !== 'lobby') {
+        send(ws, { t: 'error', msg: 'MATCH IN PROGRESS — 試合開始後は参加できません', code: 'IN_PROGRESS' });
+        return;
+      }
+      if (room.members.some((m) => m.id === peer.id)) {
+        send(ws, { t: 'error', msg: 'ALREADY IN THIS ROOM', code: 'ALREADY' });
+        return;
+      }
+      if (room.members.length >= capacityFor(room.config.mode)) {
+        send(ws, { t: 'error', msg: `ROOM FULL — ${room.config.mode.toUpperCase()} は ${capacityFor(room.config.mode)} 人まで`, code: 'FULL' });
+        return;
+      }
+      detachPeer(peer, { notify: false });
+      peer.name = sanitizeName(msg.name, 'GUEST');
+      peer.loadout = sanitizeLoadout(msg.loadout);
+      peer.teamPref = 'auto';
+      peer.team = null;
+      peer.ready = false;
+      room.members.push(peer);
+      peer.room = room;
+      assignTeams(room);
+      send(ws, { t: 'joined', code, you: peer.id, host: false, room: roomView(room) });
+      broadcastRoom(room);
+      sendSystemChat(room, `${peer.name} joined the room`);
+      log(`${peer.name} joined room ${code} (${room.members.length}/${capacityFor(room.config.mode)})`);
+      return;
+    }
+    case 'loadout': {
+      const room = peer.room;
+      if (!room || room.state !== 'lobby') return;
+      peer.loadout = sanitizeLoadout(msg.loadout);
+      if (typeof msg.name === 'string') peer.name = sanitizeName(msg.name, peer.name);
+      broadcastRoom(room);
+      return;
+    }
+    case 'ready': {
+      const room = peer.room;
+      if (!room || room.state !== 'lobby') return;
+      peer.ready = peer.id === room.hostId ? true : !!msg.ready;
+      broadcastRoom(room);
+      return;
+    }
+    case 'chat': {
+      const room = peer.room;
+      if (!room) return;
+      const now = Date.now();
+      if (now - peer.lastChatAt < 350) return;
+      const text = sanitizeChat(msg.text);
+      if (!text) return;
+      peer.lastChatAt = now;
+      const payload = {
+        t: 'chat',
+        msg: {
+          id: `${peer.id}-${now}`,
+          from: peer.name,
+          team: room.config.mode === 'free' ? null : peer.team,
+          text,
+          ts: now,
+        },
+      };
+      for (const m of room.members) sendToPeer(m, payload);
+      return;
+    }
+    case 'leave': {
+      detachPeer(peer);
+      send(ws, { t: 'left' });
+      return;
+    }
+    case 'team': {
+      const room = peer.room;
+      if (!room || room.state !== 'lobby') return;
+      const pref = msg.team === 0 || msg.team === 1 ? msg.team : 'auto';
+      peer.teamPref = pref;
+      assignTeams(room);
+      broadcastRoom(room);
+      return;
+    }
+    case 'config': {
+      const room = peer.room;
+      if (!room || room.state !== 'lobby') return;
+      if (peer.id !== room.hostId) {
+        send(ws, { t: 'error', msg: 'HOST ONLY' });
+        return;
+      }
+      const cfg = msg.config && typeof msg.config === 'object' ? msg.config : {};
+      const mode = Object.prototype.hasOwnProperty.call(MODE_INFO, cfg.mode) ? cfg.mode : room.config.mode;
+      if (room.members.length > capacityFor(mode)) {
+        send(ws, { t: 'error', msg: `TEAM SIZE TOO SMALL — ${(mode || '').toUpperCase()} は ${capacityFor(mode)} 人まで。先にメンバーを減らしてください`, code: 'TOO_SMALL' });
+        return;
+      }
+      room.config.mode = mode;
+      room.config.map = MAPS.includes(cfg.map) ? cfg.map : room.config.map;
+      room.config.difficulty = DIFFS.includes(cfg.difficulty) ? cfg.difficulty : room.config.difficulty;
+      if (typeof cfg.public === 'boolean') room.config.public = cfg.public;
+      if (typeof cfg.fillBots === 'boolean') room.config.fillBots = cfg.fillBots;
+      assignTeams(room);
+      broadcastRoom(room);
+      return;
+    }
+    case 'start': {
+      const room = peer.room;
+      if (!room) return;
+      if (room.state !== 'lobby') {
+        send(ws, { t: 'error', msg: 'ALREADY PLAYING' });
+        return;
+      }
+      if (peer.id !== room.hostId) {
+        send(ws, { t: 'error', msg: 'HOST ONLY' });
+        return;
+      }
+      assignTeams(room);
+      if (room.members.some((m) => m.team == null)) {
+        send(ws, { t: 'error', msg: 'TEAM ASSIGNMENT FAILED — REDUCE PLAYERS OR CHANGE MODE' });
+        broadcastRoom(room);
+        return;
+      }
+      const info = MODE_INFO[room.config.mode] ?? MODE_INFO.relay;
+      const seats = orderedMembers(room).map((m) => ({
+        peerId: m.id,
+        name: m.name,
+        team: m.team,
+        weapon: m.loadout.weapon,
+        secondary: m.loadout.secondary,
+        ability: m.loadout.ability,
+        primaryColor: m.loadout.primaryColor,
+        arsenal: m.loadout.arsenal,
+      }));
+      const config = {
+        ...room.config,
+        public: room.config.public !== false,
+        fillBots: room.config.fillBots !== false,
+        timeLimit: info.timeLimit,
+        scoreLimit: info.scoreLimit,
+        teamSize: info.teamSize,
+      };
+      room.state = 'playing';
+      room.error = null;
+      for (const m of room.members) {
+        sendToPeer(m, { t: 'start', you: m.id, config, seats });
+      }
+      log(`room ${room.code} match started: ${config.mode} @ ${config.map}, bots=${config.fillBots ? 'on' : 'off'}, ${seats.length} humans (${seats.map((s) => `${s.name}:T${s.team}`).join(', ')})`);
+      return;
+    }
+    case 'rematch': {
+      const room = peer.room;
+      if (!room) return;
+      if (room.state !== 'playing') return;
+      room.state = 'lobby';
+      for (const m of room.members) m.ready = m.id === room.hostId;
+      assignTeams(room);
+      broadcastRoom(room);
+      sendSystemChat(room, 'Returned to lobby — ready up for rematch!');
+      log(`room ${room.code} returned to lobby (rematch)`);
+      return;
+    }
+    case 'relay': {
+      const room = peer.room;
+      if (!room) return;
+      const data = msg.data;
+      if (data == null) return;
+      const encoded = JSON.stringify(data);
+      if (encoded.length > RELAY_LIMIT) return;
+      const target = msg.to;
+      if (target === 'host') {
+        const host = room.members.find((m) => m.id === room.hostId);
+        if (host && host !== peer) sendToPeer(host, { t: 'relay', from: peer.id, data });
+        return;
+      }
+      if (target === 'guests') {
+        if (peer.id !== room.hostId) return;
+        for (const m of room.members) if (m !== peer) sendToPeer(m, { t: 'relay', from: peer.id, data });
+        return;
+      }
+      if (target === '*') {
+        for (const m of room.members) if (m !== peer) sendToPeer(m, { t: 'relay', from: peer.id, data });
+        return;
+      }
+      if (typeof target === 'string') {
+        const dest = room.members.find((m) => m.id === target);
+        if (dest && dest !== peer) sendToPeer(dest, { t: 'relay', from: peer.id, data });
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+server.on('error', (err) => {
+  if (err && err.code === 'EADDRINUSE') {
+    log(`port ${PORT} is already in use — the online server is probably already running. Open http://localhost:${PORT} or stop the other instance first.`);
+    process.exit(1);
+  }
+  throw err;
+});
+
+server.listen(PORT, HOST, () => {
+  log(`MAGNET BREAK online server listening on http://localhost:${PORT}  (WebSocket: /ws)`);
+  const lans = lanUrls(PORT);
+  if (lans.length) log(`LAN URLs: ${lans.join('  |  ')}`);
+  log(`serving built client from ${DIST}`);
+  log('share your LAN IP or a tunnel with friends; one player creates a room, others join with the 4-letter code or invite link');
+});
+
+process.on('SIGINT', () => {
+  log('shutting down');
+  try {
+    wss.close();
+    server.close();
+  } catch {
+    /* ignore */
+  }
+  process.exit(0);
+});

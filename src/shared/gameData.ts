@@ -1,0 +1,870 @@
+import type { AbilityId, MapId, ModeId, WeaponId } from './types';
+import { ALL_EQUIP_DEFS } from './weapons';
+
+// ---------------------------------------------------------------------------
+// Weapons
+// ---------------------------------------------------------------------------
+
+export interface WeaponDef {
+  id: WeaponId;
+  name: string;
+  jp: string;
+  role: string;
+  desc: string;
+  alt: string;
+  damage: number;
+  fireRate: number; // seconds between shots
+  magSize: number;
+  reloadTime: number;
+  range: number;
+  projectileSpeed: number;
+  spread: number;
+  pellets: number;
+  automatic: boolean;
+  color: number;
+  accent: number;
+  stats: [number, number, number, number]; // power, range, rate, control (0..5)
+  heat?: { max: number; perShot: number; coolRate: number; coolDelay: number };
+  charge?: { time: number; damage: number; speed: number };
+}
+
+const LEGACY_WEAPONS: Record<string, WeaponDef> = {
+  coil: {
+    id: 'coil',
+    name: 'COIL BLASTER',
+    jp: 'コイルブラスター',
+    role: 'ALL-ROUND',
+    desc: '安定した磁力弾を撃つ標準武器。チャージで貫通弾、右クリックで三連バースト。',
+    alt: 'COIL BURST — 3連磁力弾',
+    damage: 12,
+    fireRate: 0.16,
+    magSize: 24,
+    reloadTime: 1.5,
+    range: 80,
+    projectileSpeed: 62,
+    spread: 0.012,
+    pellets: 1,
+    automatic: true,
+    color: 0x2fe6ff,
+    accent: 0x9bf6ff,
+    stats: [3, 3, 3, 5],
+    charge: { time: 0.85, damage: 34, speed: 92 },
+  },
+  pulse: {
+    id: 'pulse',
+    name: 'PULSE REPEATER',
+    jp: 'パルスリピーター',
+    role: 'SUSTAINED',
+    desc: '高速連射。熱が蓄積しオーバーヒートする。右クリックで扇状スイープ。',
+    alt: 'PULSE SWEEP — 5連扇状射撃',
+    damage: 5,
+    fireRate: 0.075,
+    magSize: 999,
+    reloadTime: 1.1,
+    range: 55,
+    projectileSpeed: 78,
+    spread: 0.03,
+    pellets: 1,
+    automatic: true,
+    color: 0xffe14d,
+    accent: 0xff9f2e,
+    stats: [2, 3, 5, 2],
+    heat: { max: 100, perShot: 8, coolRate: 30, coolDelay: 0.4 },
+  },
+  arc: {
+    id: 'arc',
+    name: 'ARC DISC',
+    jp: 'アークディスク',
+    role: 'TRICKSHOT',
+    desc: '曲線軌道のディスク。金属面で反射し、右クリックで手元へ戻る。',
+    alt: 'RETURN CONTROL — ディスク回収',
+    damage: 26,
+    fireRate: 0.8,
+    magSize: 3,
+    reloadTime: 1.8,
+    range: 60,
+    projectileSpeed: 27,
+    spread: 0,
+    pellets: 1,
+    automatic: false,
+    color: 0xff4d8d,
+    accent: 0xffb3d0,
+    stats: [4, 3, 2, 3],
+  },
+  rail: {
+    id: 'rail',
+    name: 'RAIL SPEAR',
+    jp: 'レールスピア',
+    role: 'PRECISION',
+    desc: 'チャージして貫通する磁力レールを発射。近距離は苦手。右クリックで精密照準。',
+    alt: 'FIELD PENETRATE — 最大2体貫通',
+    damage: 20,
+    fireRate: 0.62,
+    magSize: 5,
+    reloadTime: 2.0,
+    range: 120,
+    projectileSpeed: 240,
+    spread: 0,
+    pellets: 1,
+    automatic: false,
+    color: 0x9b5cff,
+    accent: 0xd9c2ff,
+    stats: [5, 5, 2, 4],
+    charge: { time: 1.1, damage: 58, speed: 320 },
+  },
+  scrap: {
+    id: 'scrap',
+    name: 'SCRAP BURST',
+    jp: 'スクラップバースト',
+    role: 'CLOSE RANGE',
+    desc: '周囲の金属片を集めて散弾射出。環境の資源が弾薬になる。',
+    alt: 'SCRAP OVERLOAD — 全金属片を一斉射出',
+    damage: 10,
+    fireRate: 0.68,
+    magSize: 28,
+    reloadTime: 1.3,
+    range: 34,
+    projectileSpeed: 55,
+    spread: 0.16,
+    pellets: 9,
+    automatic: false,
+    color: 0x4dffa8,
+    accent: 0xb6ffdd,
+    stats: [4, 2, 2, 3],
+  },
+  tether: {
+    id: 'tether',
+    name: 'TETHER LANCE',
+    jp: 'テザーランス',
+    role: 'MOBILITY',
+    desc: '金属へワイヤーを接続。右クリックで引き寄せ、自分も高速移動できる。',
+    alt: 'TETHER PULL — 接続先へ高速移動',
+    damage: 10,
+    fireRate: 0.5,
+    magSize: 1,
+    reloadTime: 0.9,
+    range: 34,
+    projectileSpeed: 120,
+    spread: 0,
+    pellets: 1,
+    automatic: false,
+    color: 0x2fe6ff,
+    accent: 0xffa42e,
+    stats: [2, 4, 3, 4],
+  },
+  anchor: {
+    id: 'anchor',
+    name: 'ANCHOR DRIVER',
+    jp: 'アンカードライバー',
+    role: 'SUPPORT',
+    desc: '磁力アンカーを設置。2つのアンカーを結びフィールドを形成する。',
+    alt: 'FIELD LINK — アンカー間を接続',
+    damage: 14,
+    fireRate: 0.65,
+    magSize: 4,
+    reloadTime: 1.6,
+    range: 45,
+    projectileSpeed: 70,
+    spread: 0,
+    pellets: 1,
+    automatic: false,
+    color: 0xffa42e,
+    accent: 0xffe6b0,
+    stats: [2, 4, 2, 5],
+  },
+  hammer: {
+    id: 'hammer',
+    name: 'MAG HAMMER',
+    jp: 'マグハンマー',
+    role: 'MELEE',
+    desc: '磁力ハンマーの近接攻撃。チャージで地面破壊の衝撃波を発生。',
+    alt: 'GROUND BREAK — 衝撃波＋金属片浮遊',
+    damage: 36,
+    fireRate: 0.75,
+    magSize: 999,
+    reloadTime: 1,
+    range: 3.2,
+    projectileSpeed: 0,
+    spread: 0,
+    pellets: 1,
+    automatic: false,
+    color: 0xff6b2e,
+    accent: 0xffd27a,
+    stats: [5, 1, 2, 3],
+  },
+  prism: {
+    id: 'prism',
+    name: 'PRISM CARBINE',
+    jp: 'プリズムカーバイン',
+    role: 'TRIFURCATE',
+    desc: '3連の屈折ビームを扇状に放つ中距離武器。広い当たり判定で動く敵を捉える。右クリックで7連フレア。',
+    alt: 'PRISM FLARE — 7連の広角フレア',
+    damage: 9,
+    fireRate: 0.36,
+    magSize: 21,
+    reloadTime: 1.55,
+    range: 62,
+    projectileSpeed: 70,
+    spread: 0.085,
+    pellets: 3,
+    automatic: true,
+    color: 0xff7ae6,
+    accent: 0xffd1f7,
+    stats: [3, 4, 3, 4],
+  },
+  mortar: {
+    id: 'mortar',
+    name: 'ARC MORTAR',
+    jp: 'アークモーター',
+    role: 'AREA DENIAL',
+    desc: '放物線を描く炸裂弾。着弾地点の広範囲を攻撃し、金属片もまとめて吹き飛ばす。右クリックでクラスター弾。',
+    alt: 'CLUSTER SHELL — 3発の子弾に分裂',
+    damage: 55,
+    fireRate: 1.15,
+    magSize: 4,
+    reloadTime: 2.3,
+    range: 52,
+    projectileSpeed: 34,
+    spread: 0.01,
+    pellets: 1,
+    automatic: false,
+    color: 0xffa42e,
+    accent: 0xffe6b0,
+    stats: [5, 4, 1, 2],
+  },
+  flak: {
+    id: 'flak',
+    name: 'FLAK CANNON',
+    jp: 'フラックキャノン',
+    role: 'AIRBURST',
+    desc: '敵に近づくか一定距離で空中炸裂する砲弾。破片が放射状に飛び散り、近くの敵をまとめて削る。',
+    alt: 'AIRBURST BARRAGE — 16破片の広域炸裂',
+    damage: 16,
+    fireRate: 0.8,
+    magSize: 5,
+    reloadTime: 1.9,
+    range: 46,
+    projectileSpeed: 58,
+    spread: 0,
+    pellets: 1,
+    automatic: false,
+    color: 0x9bff5c,
+    accent: 0xe4ffc2,
+    stats: [4, 4, 2, 3],
+  },
+  thrum: {
+    id: 'thrum',
+    name: 'THRUM CANNON',
+    jp: 'スラムキャノン',
+    role: 'STRUCTURE',
+    desc: '金属構造に共鳴を伝える特殊砲。床や壁に命中すると接続された金属構造へ衝撃が伝播する。直撃は控えめ。',
+    alt: 'RESONANCE SURGE — 共鳴の連鎖を強化',
+    damage: 16,
+    fireRate: 0.85,
+    magSize: 6,
+    reloadTime: 2.1,
+    range: 75,
+    projectileSpeed: 58,
+    spread: 0.008,
+    pellets: 1,
+    automatic: false,
+    color: 0xffc94d,
+    accent: 0xfff0c0,
+    stats: [4, 4, 2, 3],
+  },
+  tagger: {
+    id: 'tagger',
+    name: 'POLARITY TAGGER',
+    jp: 'ポラリティタガー',
+    role: 'MARKSMAN',
+    desc: '敵に磁極マークを付与。追撃で極性反応（押出/引寄せ）を発生させる連携武器。',
+    alt: 'POLARITY FLIP — 極性を切替えてマーク',
+    damage: 10,
+    fireRate: 0.15,
+    magSize: 20,
+    reloadTime: 1.6,
+    range: 55,
+    projectileSpeed: 85,
+    spread: 0.015,
+    pellets: 1,
+    automatic: true,
+    color: 0x6fd8ff,
+    accent: 0xffa42e,
+    stats: [2, 4, 4, 4],
+  },
+  vortex: {
+    id: 'vortex',
+    name: 'GRAVITY MORTAR',
+    jp: 'グラビティモルタル',
+    role: 'AREA DENIAL',
+    desc: '放物線の渦弾。着弾地点に磁力フィールドを展開し、金属を引き寄せ最後に衝撃波を放つ。',
+    alt: 'VORTEX LOB — 射程の長い放物線',
+    damage: 30,
+    fireRate: 1.35,
+    magSize: 4,
+    reloadTime: 2.4,
+    range: 55,
+    projectileSpeed: 30,
+    spread: 0.01,
+    pellets: 1,
+    automatic: false,
+    color: 0xb46bff,
+    accent: 0xe0ccff,
+    stats: [5, 4, 1, 2],
+  },
+  kickback: {
+    id: 'kickback',
+    name: 'KICKBACK CARBINE',
+    jp: 'キックバックカービン',
+    role: 'SETUP',
+    desc: '磁気弾を設置し、追撃で反発エネルギーを放出。地形と設置タイミングが勝敗を分ける。',
+    alt: 'DETONATE CHARGES — 設置弾を一斉起爆',
+    damage: 12,
+    fireRate: 0.5,
+    magSize: 12,
+    reloadTime: 1.7,
+    range: 42,
+    projectileSpeed: 78,
+    spread: 0.01,
+    pellets: 1,
+    automatic: false,
+    color: 0xff6b6b,
+    accent: 0xffd0d0,
+    stats: [3, 3, 3, 3],
+  },
+};
+
+// WEAPON OVERHAUL 2.0: merge the 16 MAIN + 6 SUB equipment defs (single source
+// of truth in shared/weapons.ts) on top of the legacy chassis defs.
+export const WEAPONS: Record<string, WeaponDef> = { ...LEGACY_WEAPONS };
+for (const d of ALL_EQUIP_DEFS) WEAPONS[d.id] = d;
+
+export const WEAPON_ORDER: WeaponId[] = ['vector', 'smg', 'carbine', 'scatter', 'railgun', 'disc', 'lobber', 'flak', 'resonance', 'reclaimer', 'blade', 'gauntlets', 'spear', 'hammer', 'scythe', 'axe', 'repulse', 'snare', 'mine', 'beacon', 'shield', 'hook'];
+
+// ---------------------------------------------------------------------------
+// Abilities
+// ---------------------------------------------------------------------------
+
+export interface AbilityDef {
+  id: AbilityId;
+  name: string;
+  jp: string;
+  desc: string;
+  color: number;
+  icon: string;
+  duration: number;
+}
+
+export const ABILITIES: Record<AbilityId, AbilityDef> = {
+  overload: {
+    id: 'overload',
+    name: 'MAGNETIC OVERLOAD',
+    jp: 'マグネティックオーバーロード',
+    desc: '広範囲の磁力衝撃波。金属を吹き飛ばし、敵にダメージを与える。',
+    color: 0x2fe6ff,
+    icon: '◉',
+    duration: 0,
+  },
+  dome: {
+    id: 'dome',
+    name: 'VECTOR DOME',
+    jp: 'ベクタードーム',
+    desc: '磁力防御ドームを形成。飛来する攻撃を吸収し、味方を守る。',
+    color: 0x4dffa8,
+    icon: '⬡',
+    duration: 6,
+  },
+  well: {
+    id: 'well',
+    name: 'GRAVITY WELL',
+    jp: 'グラビティウェル',
+    desc: '指定地点に磁力の渦を発生。金属物体を集め、敵を引き寄せる。',
+    color: 0x9b5cff,
+    icon: '◎',
+    duration: 4.5,
+  },
+  sling: {
+    id: 'sling',
+    name: 'MAG SLING',
+    jp: 'マグスリング',
+    desc: '照準地点へ一瞬で磁力移動。復帰や奇襲に使える。',
+    color: 0xff4d8d,
+    icon: '➤',
+    duration: 0,
+  },
+  armor: {
+    id: 'armor',
+    name: 'ORBITAL ARMOR',
+    jp: 'オービタルアーマー',
+    desc: '金属プレートを周囲に浮遊させ、攻撃を防ぎながら反撃する。',
+    color: 0xffa42e,
+    icon: '◈',
+    duration: 9,
+  },
+  polarity: {
+    id: 'polarity',
+    name: 'POLARITY SHIFT',
+    jp: 'ポラリティシフト',
+    desc: '周囲の磁場を反転。金属物体が浮上し、敵の動きを鈍らせる。',
+    color: 0xffe14d,
+    icon: '⇅',
+    duration: 6,
+  },
+  network: {
+    id: 'network',
+    name: 'ANCHOR NETWORK',
+    jp: 'アンカーネットワーク',
+    desc: '3つのアンカーを展開し、味方の移動と磁力出力を強化する領域を作る。',
+    color: 0x2fe6ff,
+    icon: '⌗',
+    duration: 10,
+  },
+  overdrive: {
+    id: 'overdrive',
+    name: 'FLUX OVERDRIVE',
+    jp: 'フラックスオーバードライブ',
+    desc: '磁力装置を過負荷運転。磁力範囲・出力・移動速度が上昇する。',
+    color: 0xff6b2e,
+    icon: '⚡',
+    duration: 8,
+  },
+};
+
+export const ABILITY_ORDER: AbilityId[] = [
+  'overload',
+  'dome',
+  'well',
+  'sling',
+  'armor',
+  'polarity',
+  'network',
+  'overdrive',
+];
+
+// ---------------------------------------------------------------------------
+// Modes
+// ---------------------------------------------------------------------------
+
+export interface ModeDef {
+  id: ModeId;
+  name: string;
+  jp: string;
+  desc: string;
+  teamSize: number;
+  timeLimit: number;
+  scoreLimit: number;
+  teams: boolean;
+  label: string;
+  icon: string;
+}
+
+export const MODES: Record<ModeId, ModeDef> = {
+  relay: {
+    id: 'relay',
+    name: 'FLUX RELAY',
+    jp: 'フラックスリレー',
+    desc: '中央の磁力コアを磁力で操り、敵陣のゴールへ送り込む 4vs4 のメインモード。',
+    teamSize: 4,
+    timeLimit: 300,
+    scoreLimit: 3,
+    teams: true,
+    label: 'CORE RELAY',
+    icon: '◉',
+  },
+  duel: {
+    id: 'duel',
+    name: 'DUAL BREAK',
+    jp: 'デュアルブレイク',
+    desc: '小規模ステージの 2vs2。個人技と連携が勝敗を分ける。',
+    teamSize: 2,
+    timeLimit: 240,
+    scoreLimit: 3,
+    teams: true,
+    label: 'CORE RELAY',
+    icon: '◈',
+  },
+  circuit: {
+    id: 'circuit',
+    name: 'CIRCUIT CONTROL',
+    jp: 'サーキットコントロール',
+    desc: '3つの端子を確保し、導電プレートを接続してポイントを稼ぐ 3vs3。',
+    teamSize: 3,
+    timeLimit: 300,
+    scoreLimit: 300,
+    teams: true,
+    label: 'TERRITORY',
+    icon: '⌗',
+  },
+  mega: {
+    id: 'mega',
+    name: 'MEGA OVERLOAD',
+    jp: 'メガオーバーロード',
+    desc: '大型アリーナでの 6vs6 大規模戦。巨大構造物が戦場を変える。',
+    teamSize: 6,
+    timeLimit: 420,
+    scoreLimit: 5,
+    teams: true,
+    label: 'CORE RELAY',
+    icon: '✦',
+  },
+  free: {
+    id: 'free',
+    name: 'FREE MAGNET',
+    jp: 'フリーマグネット',
+    desc: '全員が敵の個人戦。撃破と目標貢献でポイントを競う。',
+    teamSize: 8,
+    timeLimit: 300,
+    scoreLimit: 25,
+    teams: false,
+    label: 'FREE FOR ALL',
+    icon: '✕',
+  },
+  training: {
+    id: 'training',
+    name: 'TRAINING',
+    jp: 'トレーニング',
+    desc: '的と練習用ボットで武器・移動・磁力を自由に練習できる。',
+    teamSize: 3,
+    timeLimit: 0,
+    scoreLimit: 0,
+    teams: true,
+    label: 'PRACTICE',
+    icon: '◎',
+  },
+  chase: {
+    id: 'chase',
+    name: 'ORB CHASE',
+    jp: 'オーブチェイス',
+    desc: 'ステージを自在に逃げ回る黄金のオーブを追い詰める 4vs4。オーブを捕まえたチームが即勝利、相手の撃破でも得点を獲得。',
+    teamSize: 4,
+    timeLimit: 240,
+    scoreLimit: 20,
+    teams: true,
+    label: 'GOLDEN ORB',
+    icon: '☀',
+  },
+  convoy: {
+    id: 'convoy',
+    name: 'CORE CONVOY',
+    jp: 'コアコンボイ',
+    desc: '巨大なCONVOY COREを磁力で輸送ルートのチェックポイントへ運ぶ 4vs4。前半終了で攻守が交代し、より遠くまで運んだチームが勝利。',
+    teamSize: 4,
+    timeLimit: 300,
+    scoreLimit: 14,
+    teams: true,
+    label: 'ESCORT',
+    icon: '➤',
+  },
+  titan: {
+    id: 'titan',
+    name: 'TITAN SCRAMBLE',
+    jp: 'タイタンスクランブル',
+    desc: '中央を徘徊する巨大TITANを両チームで攻略する 4vs4。部位を破壊してRELICを回収し、自陣の抽出地点まで磁力で運べ。',
+    teamSize: 4,
+    timeLimit: 300,
+    scoreLimit: 15,
+    teams: true,
+    label: 'BOSS RACE',
+    icon: '✹',
+  },
+  dominion: {
+    id: 'dominion',
+    name: 'FIELD DOMINION',
+    jp: 'フィールドドミニオン',
+    desc: '中央の巨大COREを磁力で敵ゴールへ押し込み支配する 5vs5。COREの磁力特性は定期的に変化し、中央制御エリアの確保でも得点。',
+    teamSize: 5,
+    timeLimit: 300,
+    scoreLimit: 60,
+    teams: true,
+    label: 'CORE PUSH',
+    icon: '◍',
+  },
+  rush: {
+    id: 'rush',
+    name: 'BOSS RUSH',
+    jp: 'ボスラッシュ',
+    desc: '歴代ボス7体を連戦で迎え撃つエンドレス挑戦。ブリーチ間は体力が回復する。',
+    teamSize: 4,
+    timeLimit: 900,
+    scoreLimit: 0,
+    teams: true,
+    label: 'BOSS GAUNTLET',
+    icon: '♛',
+  },
+  survival: {
+    id: 'survival',
+    name: 'SURVIVAL ARENA',
+    jp: 'サバイバルアリーナ',
+    desc: '8ウェーブの敵が次々と襲来。ウェーブを生き抜いてレジェンドを目指せ。',
+    teamSize: 4,
+    timeLimit: 600,
+    scoreLimit: 0,
+    teams: true,
+    label: 'WAVE DEFENSE',
+    icon: '≋',
+  },
+  trial: {
+    id: 'trial',
+    name: 'TIME TRIAL',
+    jp: 'タイムトライアル',
+    desc: 'マップ全域に配置されたチェックポイントを最速で踏破せよ。純粋な走破タイム勝負。',
+    teamSize: 4,
+    timeLimit: 300,
+    scoreLimit: 0,
+    teams: true,
+    label: 'SPEED RUN',
+    icon: '⏱',
+  },
+  base: {
+    id: 'base',
+    name: 'STORY BASE',
+    jp: 'ストーリーベース',
+    desc: 'ZERO CURRENTの拠点。クルーと会話し、ミッションログから作戦を選ぶ。',
+    teamSize: 4,
+    timeLimit: 0,
+    scoreLimit: 0,
+    teams: true,
+    label: 'CAMPAIGN HUB',
+    icon: '⌂',
+  },
+  story: {
+    id: 'story',
+    name: 'ZERO CURRENT',
+    jp: 'ゼロカレント',
+    desc: '21ステージのシングルプレイキャンペーン。磁力で戦い、謎を解き、世界を救え。',
+    teamSize: 4,
+    timeLimit: 0,
+    scoreLimit: 0,
+    teams: true,
+    label: 'CAMPAIGN',
+    icon: '❖',
+  },
+  sandbox: {
+    id: 'sandbox',
+    name: 'SANDBOX',
+    jp: 'サンドボックス',
+    desc: 'ルールなし。磁力と物理演算を自由に実験できる。',
+    teamSize: 0,
+    timeLimit: 0,
+    scoreLimit: 0,
+    teams: true,
+    label: 'EXPERIMENT',
+    icon: '⚙',
+  },
+};
+
+export const MODE_ORDER: ModeId[] = ['relay', 'duel', 'circuit', 'chase', 'mega', 'convoy', 'titan', 'dominion', 'rush', 'survival', 'trial', 'free', 'training', 'sandbox'];
+
+// ---------------------------------------------------------------------------
+// Maps
+// ---------------------------------------------------------------------------
+
+export interface MapDef {
+  id: MapId;
+  name: string;
+  jp: string;
+  desc: string;
+  gradient: string;
+  tag: string;
+}
+
+export const MAPS: Record<MapId, MapDef> = {
+  skyline: {
+    id: 'skyline',
+    name: 'SKYLINE DISTRICT',
+    jp: 'スカイラインディストリクト',
+    desc: '浮遊都市の屋上。高低差の大きい立体戦と空中経路が特徴。',
+    gradient: 'linear-gradient(135deg,#0b2740,#2fe6ff 55%,#bff6ff)',
+    tag: 'VERTICAL',
+  },
+  factory: {
+    id: 'factory',
+    name: 'MECHA FACTORY',
+    jp: 'メカファクトリー',
+    desc: '巨大工場。可動式の壁・プレス機・大量の金属片で地形を操作できる。',
+    gradient: 'linear-gradient(135deg,#2a1608,#ffa42e 55%,#ffe6b0)',
+    tag: 'INDUSTRIAL',
+  },
+  ocean: {
+    id: 'ocean',
+    name: 'OCEAN RING',
+    jp: 'オーシャンリング',
+    desc: '海上の円形アリーナ。可動橋と浮遊足場、水しぶきの演出。',
+    gradient: 'linear-gradient(135deg,#03242e,#22c1c3 50%,#7fffd4)',
+    tag: 'OPEN',
+  },
+  plaza: {
+    id: 'plaza',
+    name: 'NEON PLAZA',
+    jp: 'ネオンプラザ',
+    desc: '多層構造の商業施設。吹き抜けと連絡通路が立体的な戦いを生む。',
+    gradient: 'linear-gradient(135deg,#1b0a33,#9b5cff 55%,#ff4d8d)',
+    tag: 'MULTI-LEVEL',
+  },
+  summit: {
+    id: 'summit',
+    name: 'AETHER SUMMIT',
+    jp: 'エーテルサミット',
+    desc: '雲海にそびえる天空の塔。何層もの浮遊足場と吹き抜けが、これまでにない高さの立体戦を生む。',
+    gradient: 'linear-gradient(135deg,#0a1030,#6f7dff 50%,#ffd27a)',
+    tag: 'EXTREME HEIGHT',
+  },
+  ironharbor: {
+    id: 'ironharbor',
+    name: 'IRONHARBOR',
+    jp: 'アイアンハーバー',
+    desc: '廃造船所の埠頭。潮流とコンテナの山が戦場を常に動かす。',
+    gradient: 'linear-gradient(135deg,#241108,#ff8a3c 55%,#ffe6b0)',
+    tag: 'CURRENT',
+  },
+  vanta: {
+    id: 'vanta',
+    name: 'VANTA ARCHIVE',
+    jp: 'ヴァンタアーカイブ',
+    desc: '闇に沈む記録庫。定期的に作動する防衛レーザーと多層の書架が潜伏戦を強いる。',
+    gradient: 'linear-gradient(135deg,#05060f,#6f5bff 55%,#bfe8ff)',
+    tag: 'STEALTH',
+  },
+  frostline: {
+    id: 'frostline',
+    name: 'FROSTLINE CORE',
+    jp: 'フロストラインコア',
+    desc: '極寒の冷却施設。クライオ噴気と氷の足場が縦の戦いを演出する。',
+    gradient: 'linear-gradient(135deg,#04121f,#9fd8ff 55%,#ffffff)',
+    tag: 'COLD',
+  },
+  foundry: {
+    id: 'foundry',
+    name: 'CROWN FOUNDRY',
+    jp: 'クラウンファウンドリ',
+    desc: '溶岩が流れる王冠の鋳造炉。熱チャネルとスラグ噴出が地形を脅かす。',
+    gradient: 'linear-gradient(135deg,#1c0505,#ff4a2e 55%,#ffd27a)',
+    tag: 'LAVA',
+  },
+  terraces: {
+    id: 'terraces',
+    name: 'TERRA TERRACES',
+    jp: 'テラテラス',
+    desc: '階段状に積み上がる緑の段々畑。緩やかな斜面と中央の頂上台地が回遊戦を生む。',
+    gradient: 'linear-gradient(135deg,#0d2410,#4dff7a 55%,#eaffb0)',
+    tag: 'TERRACES',
+  },
+  clockwork: {
+    id: 'clockwork',
+    name: 'CLOCKWORK SPIRE',
+    jp: 'クロックワークスパイア',
+    desc: '歯車と環が環状に並ぶ時計塔。放射状の橋と回転リングが立体的な縦戦を強いる。',
+    gradient: 'linear-gradient(135deg,#1c1408,#ffc94d 55%,#fff0c0)',
+    tag: 'GEARS',
+  },
+  glasshouse: {
+    id: 'glasshouse',
+    name: 'GLASSHOUSE',
+    jp: 'グラスハウス',
+    desc: '透明パネルで仕切られた温室格納庫。見通しは良いが、ガラス越しの索敵と反射が攪乱する。',
+    gradient: 'linear-gradient(135deg,#04222a,#7fffd4 55%,#e8ffff)',
+    tag: 'GLASS',
+  },
+  bazaar: {
+    id: 'bazaar',
+    name: 'NEON BAZAAR',
+    jp: 'ネオンバザール',
+    desc: '屋根付き市場の迷路。店の軒と通路が近接戦を連発させる。',
+    gradient: 'linear-gradient(135deg,#2a0a14,#ff6b8a 55%,#ffd27a)',
+    tag: 'MARKET',
+  },
+  reactor: {
+    id: 'reactor',
+    name: 'REACTOR RING',
+    jp: 'リアクターリング',
+    desc: '中央炉を囲む円形プラント。放射コンジットと炉心のパルスが常に戦場を揺らす。',
+    gradient: 'linear-gradient(135deg,#0a0a1c,#6fd8ff 55%,#ffffff)',
+    tag: 'REACTOR',
+  },
+  canyon: {
+    id: 'canyon',
+    name: 'SLOT CANYON',
+    jp: 'スロットキャニオン',
+    desc: '切り立った岩壁に挟まれた峡谷。高い壁沿いのウォールランと狭い通路が特徴。',
+    gradient: 'linear-gradient(135deg,#2a0e04,#ff9a4d 55%,#ffe6b0)',
+    tag: 'CANYON',
+  },
+  tidal: {
+    id: 'tidal',
+    name: 'TIDAL FLATS',
+    jp: 'タイダルフラッツ',
+    desc: '干潟に残る浅瀬と水たまり。水没エリアは移動を鈍らせ、干潮で姿を変える。',
+    gradient: 'linear-gradient(135deg,#03222e,#4dd8c8 55%,#e8fffa)',
+    tag: 'TIDE',
+  },
+  metro: {
+    id: 'metro',
+    name: 'UNDERLINE',
+    jp: 'アンダーライン',
+    desc: '地下鉄のホームとトンネル。線路沿いの長い直線視界と柱の迷路が交錯する。',
+    gradient: 'linear-gradient(135deg,#060a18,#54e0ff 55%,#ffe9a0)',
+    tag: 'TRANSIT',
+  },
+  monolith: {
+    id: 'monolith',
+    name: 'OBSIDIAN FIELD',
+    jp: 'オブシディアンフィールド',
+    desc: '黒曜石の巨石が点在する無機質な平原。遮蔽は少ないが、岩陰の索敵戦になる。',
+    gradient: 'linear-gradient(135deg,#05050a,#8f9bff 55%,#d8d8ff)',
+    tag: 'MINIMAL',
+  },
+  helios: {
+    id: 'helios',
+    name: 'HELIOS ARRAY',
+    jp: 'ヘリオスアレイ',
+    desc: '太陽光パネルが並ぶ発電所。反射鏡の光条と整然とした区画が静かな殺戮を生む。',
+    gradient: 'linear-gradient(135deg,#0a1404,#c8ff4d 55%,#fff8c0)',
+    tag: 'SOLAR',
+  },
+  abyss: {
+    id: 'abyss',
+    name: 'ABYSSAL TRENCH',
+    jp: 'アビサルトレンチ',
+    desc: '深海の海溝に架かる橋と観測プラットフォーム。落下は即死——橋伝いの慎重な進軍が求められる。',
+    gradient: 'linear-gradient(135deg,#010814,#1a5cff 55%,#6ff0ff)',
+    tag: 'VERTIGO',
+  },
+};
+
+export const MAP_ORDER: MapId[] = [
+  'skyline', 'factory', 'ocean', 'plaza', 'summit', 'ironharbor', 'vanta', 'frostline', 'foundry',
+  'terraces', 'clockwork', 'glasshouse', 'bazaar', 'reactor', 'canyon', 'tidal', 'metro', 'monolith', 'helios', 'abyss',
+];
+
+// ---------------------------------------------------------------------------
+// Cosmetics
+// ---------------------------------------------------------------------------
+
+export const COLOR_PRESETS = [
+  { name: 'CYAN', primary: 0x2fe6ff, secondary: 0x0a6d80 },
+  { name: 'AMBER', primary: 0xffa42e, secondary: 0x8a5310 },
+  { name: 'VIOLET', primary: 0x9b5cff, secondary: 0x3c1a7a },
+  { name: 'ROSE', primary: 0xff4d8d, secondary: 0x7a1436 },
+  { name: 'LIME', primary: 0x4dffa8, secondary: 0x0b6b43 },
+  { name: 'ICE', primary: 0xd8f6ff, secondary: 0x4f7f96 },
+] as const;
+
+export const EMBLEMS = ['◇', '△', '⬡', '✕', '◉', '⌗', '✦', '⟡'] as const;
+
+export const XP_TABLE = (level: number) => Math.round(900 + level * 320 + level * level * 45);
+
+export const TIPS = [
+  '磁力は物体だけでなく、自分自身も動かす。空中で Shift を使えばターゲットへ MAG DASH。',
+  'HEAVY オブジェクトは一人では動かしにくい。味方と同時に引くと大きく動く。',
+  'FLUX RELAY ではコアに磁力を当てて進路を変えられる。ゴール前の壁を動かそう。',
+  'アンカーで固定した物体は足場にも防御壁にもなる。エネルギー残量に注意。',
+  'SCRAP BURST は周囲の金属片が弾薬。工場マップでは特に強力。',
+  '斥力（REPEL）で地面を押すと高く跳べる。REPULSE JUMP で高所へ。',
+  'VECTOR DOME は飛来する弾を吸収する。味方を守ればアビリティゲージが溜まる。',
+  'RAIL SPEAR はチャージで2人貫通。一直線に並んだ敵を狙おう。',
+  'PRISM CARBINE は3連ビームを扇状に発射。接近戦では3発すべて当てやすい。',
+  'ARC MORTAR は放物線を描いて着弾地点を爆発させる。足元や通路の封鎖に使おう。',
+  'FLAK CANNON は敵に近づくと空中炸裂。広範囲の破片で複数の敵をまとめて削れる。',
+  'ORB CHASE では黄金のオーブが逃げ回る。チームで挟み込んで磁力で引き寄せよう。',
+  'AETHER SUMMIT は高低差が非常に大きい。REPULSE JUMP と MAG SLING で高所を制圧しよう。',
+];

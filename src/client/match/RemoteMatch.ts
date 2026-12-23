@@ -1,0 +1,1787 @@
+// ---------------------------------------------------------------------------
+// MAGNET BREAK — Guest-side online match viewer
+//
+// Does NOT simulate physics or gameplay twice.
+// Renders the real map, lighting, sky, player avatars, magnetic objects,
+// projectiles, ability fields and weapon viewmodel driven by the host's
+// authoritative NetSnapshot (~20 Hz) with smooth interpolation and zero-lag
+// local camera control. Sends NetInputMsg (~30 Hz) to the host.
+// ---------------------------------------------------------------------------
+
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import type {
+  AbilityId,
+  HudSnapshot,
+  KillEvent,
+  MagObjectType,
+  MagnetMode,
+  MapId,
+  MatchResult,
+  ModeId,
+  ScoreEntry,
+  Settings,
+  Team,
+  WeaponId,
+  WeightClass,
+} from '../../shared/types';
+import {
+  NET_EDGE,
+  type NetAbilityState,
+  type NetEvent,
+  type NetGadgetState,
+  type NetInputMsg,
+  type NetObjectState,
+  type NetPlayerState,
+  type NetResultInfo,
+  type NetSnapshot,
+  type OnlineStartMsg,
+} from '../../shared/net';
+import { ABILITIES, MAPS, MODES, WEAPONS } from '../../shared/gameData';
+import { isSubId, subDef, type SubId } from '../../shared/weapons';
+import { arsenalStatBlock, type ArsenalModel } from '../../shared/arsenal';
+import { PLAYER, TEAM_INFO } from '../../shared/constants';
+import type { PhysicsWorld } from '../physics/PhysicsWorld';
+import type { AudioManager } from '../audio/AudioManager';
+import type { InputManager } from '../input/InputManager';
+import type { ProfileStore } from '../core/Storage';
+import { buildMap, type BuiltMap } from '../maps/maps';
+import { createSky, createLighting, type SkyHandle, type LightingRig } from '../rendering/Lighting';
+import { Effects } from '../rendering/Effects';
+import { PlayerModel } from '../player/PlayerModel';
+import { WeaponViewmodel } from '../weapons/WeaponViewmodel';
+import type { DamageNumber, HudExtra, HudHost, NametagItem, RadarBlip } from './Match';
+import { computeChaseMorph } from '../modes/ModeLogic';
+import {
+  REVIVAL_PHASE,
+  revivalGlobalRail,
+  revivalRailDef,
+  revivalRailOf,
+  revivalSideOf,
+  type RevivalLayout,
+  type RevivalPhase,
+} from '../../shared/revival';
+import { RevivalRails } from '../rendering/RevivalRails';
+import { RevivalEnergy, type EnergyEntry } from '../rendering/RevivalEnergy';
+import { RevivalCamera, type RevivalCamInfo } from '../camera/RevivalCamera';
+
+interface RemotePlayerView {
+  key: string;
+  id: number;
+  team: Team;
+  color: number;
+  model: PlayerModel;
+  pos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  vel: THREE.Vector3;
+  yaw: number;
+  targetYaw: number;
+  pitch: number;
+  alive: boolean;
+  name: string;
+  hp: number;
+  maxHp: number;
+  firing: number;
+  aiming: boolean;
+  sliding: boolean;
+  grounded: boolean;
+  weapon: WeaponId;
+  /** JSON of the active slot's arsenal model — melee classes share the
+   *  'hammer' chassis, so the weapon id alone cannot detect model changes. */
+  modelKey: string;
+  invuln: number;
+  respawnFx: number;
+  /** REVIVAL RAIL: pipeline phase mirrored from the host snapshot. */
+  rv: number;
+  /** REVIVAL RAIL: confirmed global rail index 0..5. */
+  rr: number;
+  /** previous snapshot phase (for confirm-pulse / transition detection) */
+  prevRv: number;
+  /** local materialize grow-in timer while rv === 5 */
+  matT: number;
+}
+
+interface RemoteObjectView {
+  id: number;
+  type: MagObjectType;
+  weight: WeightClass;
+  mesh: THREE.Group;
+  bodyMesh: THREE.Mesh;
+  mat: THREE.MeshStandardMaterial;
+  edgeMat: THREE.LineBasicMaterial;
+  pos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  targetQuat: THREE.Quaternion;
+  anchored: boolean;
+  broken: boolean;
+  highlight: number;
+  hp: number;
+  maxHp: number;
+  label: string;
+}
+
+interface RemoteProjView {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  pos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  vel: THREE.Vector3;
+  seenSeq: number;
+}
+
+interface RemoteAbilityView {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  id: AbilityId;
+  ownerId: number;
+}
+
+const WEIGHT_EDGE_COLORS: Record<WeightClass, number> = {
+  light: 0x8fe9ff,
+  medium: 0x6fb6ff,
+  heavy: 0xb08cff,
+};
+
+const TYPE_COLOR: Record<MagObjectType, number> = {
+  crate: 0x6b8aa6,
+  plate: 0x9fb6c8,
+  platform: 0x51697e,
+  debris: 0x7c93a8,
+  panel: 0x8ad8e8,
+  core: 0xffd76a,
+  beam: 0x5d7288,
+  dome: 0x57708a,
+};
+
+const lerpAngle = (a: number, b: number, t: number): number => {
+  let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+};
+
+export interface RemoteMatchDeps {
+  physics: PhysicsWorld;
+  audio: AudioManager;
+  input: InputManager;
+  settings: Settings;
+  profile: ProfileStore;
+  camera: THREE.PerspectiveCamera;
+  myKey: string;
+  start: OnlineStartMsg;
+  sendInput: (msg: NetInputMsg) => void;
+  onFinished: (res: MatchResult) => void;
+  requestPause: () => void;
+  getPing: () => number;
+}
+
+const _v = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+
+export class RemoteMatch implements HudHost {
+  deps: RemoteMatchDeps;
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  settings: Settings;
+  effects: Effects;
+  sky: SkyHandle;
+  lighting: LightingRig;
+  built: BuiltMap;
+  viewmodel: WeaponViewmodel;
+
+  modeId: ModeId;
+  mapId: MapId;
+  myKey: string;
+  myTeam: Team = 0;
+  myAbilityId: AbilityId = 'overload';
+  /** Menu overlay is open (doesn't stop host simulation, only suppresses local input). */
+  paused = false;
+  finished = false;
+  fps = 60;
+  time = 0;
+  elapsed = 0;
+  damageNumbers: DamageNumber[] = [];
+  isOnline = true;
+  localMenuOpen = false;
+
+  /** Chassis weapons this guest brought into the match (for progression mastery). */
+  ownWeapons(): WeaponId[] {
+    const seat = this.deps.start.seats.find((s) => s.peerId === this.myKey);
+    if (seat) return [seat.weapon, seat.secondary];
+    const l = this.deps.profile.loadout;
+    return [l.primary, l.secondary];
+  }
+
+  // local view state (instant responsiveness)
+  yaw = 0;
+  pitch = 0;
+  view: 'third' | 'first';
+  private viewBlend = 0;
+  private fovCurrent = 78;
+  private zoomCurrent = 1;
+  private camPos = new THREE.Vector3();
+  private camInitialized = false;
+  private shake = 0;
+  private bobTime = 0;
+
+  // input sending
+  private inputAccum = 0;
+  private inputSeq = 0;
+  private edgeAccum = 0;
+  private wheelAccum = 0;
+
+  // world mirrors
+  private playerViews = new Map<string, RemotePlayerView>();
+  /** Resolved arsenal stat blocks per pick signature (item+skin ids). */
+  private arsenalCache = new Map<string, {
+    main: ReturnType<typeof arsenalStatBlock>;
+    sub: ReturnType<typeof arsenalStatBlock>;
+    subGear: SubId | null;
+  }>();
+
+  private arsenalFor(ps: NetPlayerState) {
+    const pick = ps.arsenal;
+    if (!pick) return null;
+    const ck = `${pick.main}|${pick.mainSkin ?? ''}|${pick.sub}|${pick.subSkin ?? ''}|${pick.subGear ?? ''}`;
+    let r = this.arsenalCache.get(ck);
+    if (!r) {
+      r = {
+        main: arsenalStatBlock(pick.main, pick.mainSkin ?? null),
+        sub: arsenalStatBlock(pick.sub, pick.subSkin ?? null),
+        subGear: pick.subGear && isSubId(pick.subGear) ? (pick.subGear as SubId) : null,
+      };
+      this.arsenalCache.set(ck, r);
+    }
+    return r;
+  }
+
+  /** Weapon id + arsenal accent/model for the player's ACTIVE slot. */
+  private weaponFor(ps: NetPlayerState): { id: WeaponId; accent?: number; model: ArsenalModel | null; label?: string } {
+    const av = this.arsenalFor(ps);
+    if (ps.slot !== 0 && av?.subGear) {
+      const sd = subDef(av.subGear);
+      return { id: ps.secondary, accent: sd.color, model: null, label: sd.name };
+    }
+    const r = ps.slot === 0 ? av?.main : av?.sub;
+    return {
+      id: ps.slot === 0 ? ps.weapon : ps.secondary,
+      accent: r?.color,
+      model: r?.model ?? null,
+      label: r?.name,
+    };
+  }
+  private playerById = new Map<number, RemotePlayerView>();
+  private objectViews = new Map<number, RemoteObjectView>();
+  private projViews = new Map<number, RemoteProjView>();
+  /** SUB gadget mirrors (mines/snares/beacons/shield/waves) — visual only. */
+  private gadgetViews = new Map<number, { kind: NetGadgetState['k']; ownerId: number; obj: THREE.Object3D; mats: THREE.Material[]; seenSeq: number; radius: number; color: number; left: number }>();
+  private gadSphere: THREE.SphereGeometry;
+  private gadCyl: THREE.CylinderGeometry;
+  private gadTorus: THREE.TorusGeometry;
+  private gadBox: THREE.BoxGeometry;
+  private gadRing: THREE.RingGeometry;
+  private abilityViews: RemoteAbilityView[] = [];
+  private projGeo: THREE.SphereGeometry;
+  private discGeo: THREE.TorusGeometry;
+  private abGeo: THREE.SphereGeometry;
+  // ORB CHASE visuals (guests mirror the host-driven orb + arena morph)
+  private orbGroup: THREE.Group | null = null;
+  private orbPos = new THREE.Vector3(0, 4.6, 0);
+  private orbTarget = new THREE.Vector3(0, 4.6, 0);
+  private orbVisible = false;
+  private orbActive = false;
+  private orbR = 0.95;
+  private morphMeshes: THREE.Mesh[] = [];
+  private morphMat: THREE.MeshStandardMaterial | null = null;
+  // FIELD DOMINION control-zone mirror + TITAN slam telegraph (host-driven via snapshot.ms)
+  private domZones: { g: THREE.Group; ringMat: THREE.MeshBasicMaterial; discMat: THREE.MeshBasicMaterial; progMat: THREE.MeshBasicMaterial }[] = [];
+  private titanWarn: THREE.Mesh | null = null;
+  private titanWarnMat: THREE.MeshBasicMaterial | null = null;
+  private titanWarnT = 0;
+  private titanWarnPos = new THREE.Vector3();
+
+  // snapshot state
+  private lastSnap: NetSnapshot | null = null;
+  private lastSnapSeq = -1;
+  private lastCountdownInt = 4;
+  private lastAlive = true;
+  private lastScore: [number, number] = [0, 0];
+  private killFeed: KillEvent[] = [];
+  private announcement: { text: string; css: string; until: number } | null = null;
+  private showScoreboard = false;
+  private hitMarker = 0;
+  private hitMarkerKill = false;
+  private damageFlash = 0;
+  private localSelf: NetPlayerState | null = null;
+  private hasInitialYaw = false;
+
+  // ---- REVIVAL RAIL SYSTEM (guest-side rendering; host stays authoritative)
+  private revivalLayout: RevivalLayout | null = null;
+  private revivalRails: RevivalRails | null = null;
+  private revivalEnergy: RevivalEnergy | null = null;
+  private readonly revivalCam = new RevivalCamera();
+  private readonly revivalCamInfo: RevivalCamInfo = {
+    phase: REVIVAL_PHASE.NONE,
+    side: 0,
+    rail: 0,
+    railA: new THREE.Vector3(),
+    railB: new THREE.Vector3(),
+    point: new THREE.Vector3(),
+    orb: new THREE.Vector3(),
+    mat: new THREE.Vector3(),
+    center: new THREE.Vector3(),
+    minX: 0,
+    maxX: 0,
+    minZ: 0,
+    maxZ: 0,
+  };
+  private readonly energyEntries: EnergyEntry[] = [];
+  /** my highlighted rail while I am in the select phase (sent to the host). */
+  private railSel = 1;
+  private railConfirmQueued = false;
+
+  constructor(deps: RemoteMatchDeps) {
+    this.deps = deps;
+    this.settings = deps.settings;
+    this.camera = deps.camera;
+    this.myKey = deps.myKey;
+    this.modeId = deps.start.config.mode;
+    this.mapId = deps.start.config.map;
+    const seat = deps.start.seats.find((s) => s.peerId === deps.myKey);
+    if (seat) {
+      this.myTeam = seat.team;
+      this.myAbilityId = seat.ability;
+    }
+    this.view = deps.settings.defaultView;
+    this.viewBlend = this.view === 'first' ? 1 : 0;
+    this.fovCurrent = deps.settings.fov;
+
+    // Build static level geometry + static colliders only (for camera clipping). No physics step()!
+    deps.physics.clearLevel();
+    this.scene = new THREE.Scene();
+    this.built = buildMap(this.mapId, this.scene, deps.physics);
+    const mr = this.built.result;
+    this.scene.fog = new THREE.FogExp2(mr.fogColor, mr.fogDensity);
+    const sunDir = new THREE.Vector3(mr.sunDir[0], mr.sunDir[1], mr.sunDir[2]);
+    this.sky = createSky(mr.skyTop, mr.skyBottom, sunDir, mr.accentColor);
+    this.scene.add(this.sky.mesh);
+    this.lighting = createLighting(
+      this.scene,
+      sunDir,
+      mr.sunColor,
+      mr.ambientColor,
+      mr.accentColor,
+      this.settings.quality,
+    );
+    this.effects = new Effects(this.scene, this.settings.quality, this.settings.particles * (this.settings.bloom ? 1 : 0.85));
+    this.effects.setEnabled(true);
+    this.scene.add(this.camera);
+    this.viewmodel = new WeaponViewmodel(this.camera);
+
+    // ---- REVIVAL RAIL SYSTEM: shared rail visuals + local energy renderer
+    this.revivalLayout = mr.revival ?? null;
+    if (this.revivalLayout) {
+      this.revivalRails = new RevivalRails(this.scene, this.revivalLayout, mr.accentColor, this.settings.quality);
+      this.revivalEnergy = new RevivalEnergy(this.scene, this.settings.quality);
+    }
+
+    this.projGeo = new THREE.SphereGeometry(1, 10, 8);
+    this.discGeo = new THREE.TorusGeometry(0.3, 0.075, 8, 20);
+    this.abGeo = new THREE.SphereGeometry(1, 20, 14);
+    this.gadSphere = new THREE.SphereGeometry(1, 10, 8);
+    this.gadCyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 10);
+    this.gadTorus = new THREE.TorusGeometry(0.5, 0.06, 8, 24);
+    this.gadBox = new THREE.BoxGeometry(1, 1, 1);
+    this.gadRing = new THREE.RingGeometry(0.75, 1, 28);
+    if (this.modeId === 'chase') this.initChaseVisuals();
+
+    // place camera nicely before the first snapshot arrives
+    const fallbackSpawn = mr.spawns.find((s) => s.team === this.myTeam) ?? mr.spawns[0];
+    if (fallbackSpawn) {
+      this.yaw = fallbackSpawn.yaw;
+      this.camPos.set(fallbackSpawn.pos[0], fallbackSpawn.pos[1] + 2.2, fallbackSpawn.pos[2] + 3.5);
+    }
+    this.announcement = { text: `${MAPS[this.mapId].name} — ${MODES[this.modeId].name}`, css: '#9bf6ff', until: 2.5 };
+  }
+
+  get local(): { abilityId: AbilityId; velocity: THREE.Vector3 } {
+    const p = this.localSelf;
+    return {
+      abilityId: p?.abilityId ?? this.myAbilityId,
+      velocity: _v2.set(p?.vx ?? 0, p?.vy ?? 0, p?.vz ?? 0),
+    };
+  }
+
+  private initChaseVisuals(): void {
+    this.orbGroup = new THREE.Group();
+    const core = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(this.orbR, 2),
+      new THREE.MeshStandardMaterial({ color: 0xffd35a, emissive: 0xffb020, emissiveIntensity: 1.35, metalness: 0.55, roughness: 0.2, toneMapped: false }),
+    );
+    const shell = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(this.orbR * 1.35, 1)),
+      new THREE.LineBasicMaterial({ color: 0xfff2b8, transparent: true, opacity: 0.85, toneMapped: false }),
+    );
+    const halo = new THREE.Mesh(
+      new THREE.TorusGeometry(this.orbR * 1.75, 0.06, 8, 44),
+      new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+    );
+    halo.rotation.x = Math.PI / 2;
+    core.name = 'orbCore';
+    shell.name = 'orbShell';
+    halo.name = 'orbHalo';
+    this.orbGroup.add(core, shell, halo);
+    this.orbGroup.visible = false;
+    this.scene.add(this.orbGroup);
+    this.morphMat = new THREE.MeshStandardMaterial({ color: 0x8f9bff, emissive: 0x3a46c8, emissiveIntensity: 0.55, metalness: 0.7, roughness: 0.32 });
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    for (let i = 0; i < 12; i++) {
+      const mesh = new THREE.Mesh(geo, this.morphMat);
+      mesh.scale.set(1.1, 2, 1.1);
+      this.morphMeshes.push(mesh);
+      this.scene.add(mesh);
+    }
+  }
+
+  applySettings(s: Settings): void {
+    this.settings = s;
+    this.effects.setViewport(window.innerHeight, s.fov);
+  }
+
+  applySnapshot(snap: NetSnapshot): void {
+    if (this.finished) return;
+    if (snap.seq <= this.lastSnapSeq) return;
+    this.lastSnapSeq = snap.seq;
+    this.lastSnap = snap;
+    this.time = snap.st;
+    this.elapsed = snap.el;
+
+    // countdown audio
+    const cdInt = Math.ceil(snap.cd);
+    if (snap.cd > 0 && cdInt !== this.lastCountdownInt && cdInt > 0 && cdInt <= 3) {
+      this.deps.audio.countdown(cdInt === 1);
+    } else if (snap.cd <= 0 && this.lastCountdownInt > 0) {
+      this.deps.audio.countdown(true);
+    }
+    this.lastCountdownInt = cdInt;
+
+    // score sound
+    if (snap.sc[0] !== this.lastScore[0] || snap.sc[1] !== this.lastScore[1]) {
+      if (snap.sc[0] > this.lastScore[0] || snap.sc[1] > this.lastScore[1]) {
+        if (this.modeId !== 'circuit' || Math.floor(snap.sc[0] / 25) !== Math.floor(this.lastScore[0] / 25) || Math.floor(snap.sc[1] / 25) !== Math.floor(this.lastScore[1] / 25)) {
+          this.deps.audio.score();
+        }
+      }
+      this.lastScore = [snap.sc[0], snap.sc[1]];
+    }
+
+    this.killFeed = snap.kf || [];
+    if (snap.ann) {
+      this.announcement = { text: snap.ann.text, css: snap.ann.css, until: this.time + snap.ann.left };
+    }
+
+    // ---- sync players
+    const seenKeys = new Set<string>();
+    this.playerById.clear();
+    for (const ps of snap.players) {
+      seenKeys.add(ps.key);
+      let pv = this.playerViews.get(ps.key);
+      if (!pv) {
+        const useCustom = this.modeId === 'free' && !ps.bot;
+        const model = new PlayerModel(ps.team, useCustom ? ps.color : TEAM_INFO[ps.team].color);
+        const wf = this.weaponFor(ps);
+        model.setWeapon(wf.id, wf.accent, wf.model);
+        this.scene.add(model.root);
+        pv = {
+          key: ps.key,
+          id: ps.id,
+          team: ps.team,
+          color: ps.color,
+          model,
+          pos: new THREE.Vector3(ps.x, ps.y, ps.z),
+          targetPos: new THREE.Vector3(ps.x, ps.y, ps.z),
+          vel: new THREE.Vector3(ps.vx, ps.vy, ps.vz),
+          yaw: ps.yaw,
+          targetYaw: ps.yaw,
+          pitch: ps.pitch,
+          alive: ps.alive,
+          name: ps.name,
+          hp: ps.hp,
+          maxHp: ps.maxHp,
+          firing: ps.firing,
+          aiming: ps.aiming,
+          sliding: ps.sliding,
+          grounded: ps.grounded,
+          weapon: wf.id,
+          modelKey: wf.model ? JSON.stringify(wf.model) : '',
+          invuln: ps.invuln ?? 0,
+          respawnFx: ps.alive ? 1 : 0,
+          rv: ps.rv ?? 0,
+          rr: ps.rr ?? -1,
+          prevRv: -1,
+          matT: 0,
+        };
+        pv.prevRv = pv.rv;
+        this.playerViews.set(ps.key, pv);
+      } else {
+        // snap large teleports (respawn/sling)
+        const distSq = pv.targetPos.distanceToSquared(_v.set(ps.x, ps.y, ps.z));
+        if (distSq > 36) pv.pos.set(ps.x, ps.y, ps.z);
+        pv.targetPos.set(ps.x, ps.y, ps.z);
+        pv.vel.set(ps.vx, ps.vy, ps.vz);
+        pv.targetYaw = ps.yaw;
+        pv.pitch = ps.pitch;
+        if (ps.alive && !pv.alive) pv.respawnFx = 1;
+        pv.alive = ps.alive;
+        pv.invuln = ps.invuln ?? 0;
+        pv.name = ps.name;
+        pv.hp = ps.hp;
+        pv.maxHp = ps.maxHp;
+        pv.firing = ps.firing;
+        pv.aiming = ps.aiming;
+        pv.sliding = ps.sliding;
+        pv.grounded = ps.grounded;
+        pv.team = ps.team;
+        pv.id = ps.id;
+        const wf = this.weaponFor(ps);
+        const mk = wf.model ? JSON.stringify(wf.model) : '';
+        if (pv.weapon !== wf.id || pv.modelKey !== mk) {
+          pv.weapon = wf.id;
+          pv.modelKey = mk;
+          pv.model.setWeapon(wf.id, wf.accent, wf.model);
+        }
+        // ---- REVIVAL RAIL: confirm pulse fires once per rail launch (shared event)
+        const rvNew = ps.rv ?? 0;
+        if (rvNew === REVIVAL_PHASE.RAIL && pv.prevRv === REVIVAL_PHASE.SELECT && pv.rr >= 0) {
+          this.revivalRails?.pulse(pv.rr);
+          if (ps.key === this.myKey) this.deps.audio.revivalLaunch();
+        }
+        if (rvNew === REVIVAL_PHASE.MATERIALIZE && pv.prevRv === REVIVAL_PHASE.EXIT) {
+          this.effects.burst(_v.set(ps.x, ps.y + 1, ps.z), TEAM_INFO[ps.team]?.color ?? 0x9bf6ff, {
+            count: 22, speed: 5, size: 0.12, life: 0.7,
+          });
+        }
+        pv.prevRv = rvNew;
+        pv.rv = rvNew;
+        pv.rr = ps.rr ?? pv.rr;
+      }
+      this.playerById.set(ps.id, pv);
+
+      if (ps.key === this.myKey) {
+        this.myTeam = ps.team;
+        this.myAbilityId = ps.abilityId;
+        if (!this.hasInitialYaw) {
+          this.yaw = ps.yaw;
+          this.pitch = ps.pitch;
+          this.hasInitialYaw = true;
+        }
+        if (ps.alive && !this.lastAlive) {
+          this.yaw = ps.yaw;
+          this.pitch = 0;
+          this.damageFlash = 0;
+          this.deps.audio.respawn();
+        }
+        if (ps.flash > this.damageFlash + 0.05) {
+          this.deps.audio.damage();
+          this.shake = Math.min(0.8, this.shake + 0.16);
+        }
+        if (ps.hit > 0.7 && this.hitMarker < 0.4) {
+          if (ps.hitKill) this.deps.audio.kill();
+          else this.deps.audio.hit();
+        }
+        this.damageFlash = Math.max(this.damageFlash, ps.flash);
+        this.hitMarker = Math.max(this.hitMarker, ps.hit);
+        if (ps.hitKill && ps.hit > 0.2) this.hitMarkerKill = true;
+        this.lastAlive = ps.alive;
+        this.localSelf = ps;
+      }
+    }
+    for (const [k, pv] of this.playerViews) {
+      if (!seenKeys.has(k)) {
+        this.scene.remove(pv.model.root);
+        pv.model.dispose();
+        this.playerViews.delete(k);
+      }
+    }
+
+    // ---- sync magnetic objects
+    const seenObj = new Set<number>();
+    for (const os of snap.objs) {
+      seenObj.add(os.id);
+      let ov = this.objectViews.get(os.id);
+      if (!ov) {
+        ov = this.createObjectView(os);
+        this.objectViews.set(os.id, ov);
+      }
+      if (ov.targetPos.distanceToSquared(_v.set(os.x, os.y, os.z)) > 36) {
+        ov.pos.set(os.x, os.y, os.z);
+      }
+      ov.targetPos.set(os.x, os.y, os.z);
+      ov.targetQuat.set(os.qx, os.qy, os.qz, os.qw);
+      ov.anchored = os.anchored;
+      ov.broken = os.broken;
+      ov.highlight = os.highlight;
+      ov.hp = os.hp ?? ov.hp;
+      ov.maxHp = os.maxHp ?? ov.maxHp;
+      ov.label = os.label || ov.label;
+      ov.mesh.visible = !os.broken;
+    }
+    for (const [id, ov] of this.objectViews) {
+      if (!seenObj.has(id)) {
+        this.scene.remove(ov.mesh);
+        ov.bodyMesh.geometry.dispose();
+        ov.mat.dispose();
+        ov.edgeMat.dispose();
+        this.objectViews.delete(id);
+      }
+    }
+
+    // ---- sync projectiles
+    for (const ps of snap.projs) {
+      let pv = this.projViews.get(ps.i);
+      if (!pv) {
+        const mat = new THREE.MeshBasicMaterial({ color: ps.color, toneMapped: false });
+        const geo = ps.kind === 'disc' ? this.discGeo : this.projGeo;
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.scale.setScalar(
+          ps.kind === 'disc'
+            ? 1
+            : ps.kind === 'pellet'
+              ? 0.08
+              : ps.kind === 'mortar'
+                ? 0.22
+                : ps.kind === 'flak'
+                  ? 0.16
+                  : ps.kind === 'thrum'
+                    ? 0.17
+                    : ps.kind === 'tag'
+                      ? 0.11
+                      : ps.kind === 'vortex'
+                        ? 0.24
+                        : ps.kind === 'charge'
+                          ? 0.1
+                          : 0.14,
+        );
+        this.scene.add(mesh);
+        pv = {
+          mesh,
+          mat,
+          pos: new THREE.Vector3(ps.x, ps.y, ps.z),
+          targetPos: new THREE.Vector3(ps.x, ps.y, ps.z),
+          vel: new THREE.Vector3(ps.vx, ps.vy, ps.vz),
+          seenSeq: snap.seq,
+        };
+        this.projViews.set(ps.i, pv);
+      } else {
+        if (pv.targetPos.distanceToSquared(_v.set(ps.x, ps.y, ps.z)) > 25) {
+          pv.pos.set(ps.x, ps.y, ps.z);
+        }
+        pv.targetPos.set(ps.x, ps.y, ps.z);
+        pv.vel.set(ps.vx, ps.vy, ps.vz);
+        pv.mat.color.setHex(ps.color);
+        pv.seenSeq = snap.seq;
+      }
+    }
+    for (const [idx, pv] of this.projViews) {
+      if (pv.seenSeq !== snap.seq) {
+        this.scene.remove(pv.mesh);
+        pv.mat.dispose();
+        this.projViews.delete(idx);
+      }
+    }
+
+    // ---- sync SUB gadget entities (visual mirrors only)
+    this.syncGadgets(snap.gads ?? [], snap.seq);
+
+    // ---- sync ability fields (dome, well, polarity, network)
+    this.syncAbilities(snap.abil);
+
+    // ---- replay one-shot FX & sounds
+    if (snap.ev && snap.ev.length) {
+      for (const ev of snap.ev) this.playEvent(ev);
+    }
+
+    // ---- golden orb (chase mode)
+    if (this.orbGroup) {
+      const o = snap.orb ?? null;
+      if (o) {
+        if (!this.orbVisible) this.orbPos.set(o.x, o.y, o.z);
+        this.orbTarget.set(o.x, o.y, o.z);
+        this.orbR = o.r || 0.95;
+        this.orbVisible = true;
+        this.orbActive = true;
+      } else {
+        this.orbVisible = false;
+      }
+      this.orbGroup.visible = this.orbVisible;
+    }
+
+    // ---- FIELD DOMINION control zone (ms = [x,y,z,r,owner,phaseIdx,phaseT])
+    if (this.modeId === 'dominion' && snap.ms && snap.ms.length >= 7) {
+      this.syncDominion(snap.ms);
+    }
+
+    // ---- TITAN SCRAMBLE telegraph (ms = [phase,warnT01,x,y,z])
+    if (this.modeId === 'titan' && snap.ms && snap.ms.length >= 5) {
+      const wt = snap.ms[1];
+      if (wt > 0.01) {
+        this.titanWarnT = wt;
+        this.titanWarnPos.set(snap.ms[2], snap.ms[3], snap.ms[4]);
+        this.ensureTitanWarn();
+      } else {
+        this.titanWarnT = 0;
+      }
+    } else {
+      this.titanWarnT = 0;
+    }
+
+    // ---- match finish
+    if (snap.fin && snap.res && !this.finished) {
+      this.finishFromHost(snap.res, snap);
+    }
+  }
+
+  private createObjectView(os: NetObjectState): RemoteObjectView {
+    const mesh = new THREE.Group();
+    mesh.position.set(os.x, os.y, os.z);
+    mesh.quaternion.set(os.qx, os.qy, os.qz, os.qw);
+    const mat = new THREE.MeshStandardMaterial({
+      color: os.color || TYPE_COLOR[os.type],
+      metalness: 0.84,
+      roughness: os.type === 'core' ? 0.22 : 0.34,
+      emissive: os.type === 'core' ? 0xffa42e : WEIGHT_EDGE_COLORS[os.weight],
+      emissiveIntensity: os.type === 'core' ? 0.9 : 0.16,
+    });
+    const geo =
+      os.type === 'core'
+        ? new THREE.IcosahedronGeometry(os.hx, 2)
+        : new RoundedBoxGeometry(os.hx * 2, os.hy * 2, os.hz * 2, 2, Math.min(0.08, Math.min(os.hx, os.hy, os.hz) * 0.4));
+    const bodyMesh = new THREE.Mesh(geo, mat);
+    bodyMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    mesh.add(bodyMesh);
+    const edgeMat = new THREE.LineBasicMaterial({ color: WEIGHT_EDGE_COLORS[os.weight], transparent: true, opacity: 0.55 });
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat);
+    mesh.add(edges);
+    // ZERO CURRENT bosses: guests get a recognisable silhouette (wireframe shell + halo ring)
+    // since the host-side decorative meshes are not networked.
+    if ((os.maxHp ?? 0) > 200 && os.label) {
+      const bossCol = os.color || 0xff5d8f;
+      const shell = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(Math.max(os.hx * 1.45, 1), 1),
+        new THREE.MeshBasicMaterial({ color: bossCol, wireframe: true, transparent: true, opacity: 0.45, toneMapped: false }),
+      );
+      mesh.add(shell);
+      const halo = new THREE.Mesh(
+        new THREE.TorusGeometry(Math.max(os.hx * 1.8, 1.6), 0.07, 8, 48),
+        new THREE.MeshBasicMaterial({ color: bossCol, transparent: true, opacity: 0.65, toneMapped: false }),
+      );
+      halo.rotation.x = Math.PI / 2;
+      mesh.add(halo);
+    }
+    this.scene.add(mesh);
+    return {
+      id: os.id,
+      type: os.type,
+      weight: os.weight,
+      mesh,
+      bodyMesh,
+      mat,
+      edgeMat,
+      pos: new THREE.Vector3(os.x, os.y, os.z),
+      targetPos: new THREE.Vector3(os.x, os.y, os.z),
+      quat: new THREE.Quaternion(os.qx, os.qy, os.qz, os.qw),
+      targetQuat: new THREE.Quaternion(os.qx, os.qy, os.qz, os.qw),
+      anchored: os.anchored,
+      broken: os.broken,
+      highlight: os.highlight,
+      hp: os.hp ?? 0,
+      maxHp: os.maxHp ?? 0,
+      label: os.label ?? '',
+    };
+  }
+
+  // ------------------------------------------------------------- SUB gadgets
+  private buildGadgetMesh(gs: NetGadgetState): { obj: THREE.Object3D; mats: THREE.Material[] } {
+    const c = gs.c;
+    const add = (color: number, opacity = 1): THREE.MeshBasicMaterial =>
+      new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+    switch (gs.k) {
+      case 'mine': {
+        const g = new THREE.Group();
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0x3a2c1c, metalness: 0.8, roughness: 0.4, emissive: c, emissiveIntensity: 0.7 });
+        const body = new THREE.Mesh(this.gadCyl, bodyMat);
+        body.scale.set(0.34, 0.16, 0.34);
+        body.position.y = 0.12;
+        g.add(body);
+        const lamp = new THREE.Mesh(this.gadSphere, add(0xff5030));
+        lamp.scale.setScalar(0.09);
+        lamp.position.y = 0.26;
+        g.add(lamp);
+        const legs = new THREE.Mesh(this.gadBox, bodyMat);
+        legs.scale.set(0.5, 0.05, 0.5);
+        legs.position.y = 0.03;
+        g.add(legs);
+        g.position.set(gs.x, gs.y, gs.z);
+        return { obj: g, mats: [bodyMat, lamp.material as THREE.Material] };
+      }
+      case 'snare': {
+        const g = new THREE.Group();
+        const ringMat = add(c, 0.5);
+        const ring = new THREE.Mesh(this.gadTorus, ringMat);
+        ring.rotation.x = Math.PI / 2;
+        ring.scale.setScalar(gs.r * 2);
+        ring.position.y = 0.15;
+        g.add(ring);
+        const core = new THREE.Mesh(this.gadSphere, add(0xffffff, 0.8));
+        core.scale.setScalar(0.3);
+        core.position.y = 0.5;
+        g.add(core);
+        g.position.set(gs.x, gs.y, gs.z);
+        return { obj: g, mats: [ringMat, core.material as THREE.Material] };
+      }
+      case 'beacon': {
+        const g = new THREE.Group();
+        const poleMat = new THREE.MeshStandardMaterial({ color: 0x2a3d52, metalness: 0.9, roughness: 0.3, emissive: c, emissiveIntensity: 0.6 });
+        const pole = new THREE.Mesh(this.gadCyl, poleMat);
+        pole.scale.set(0.16, 1.5, 0.16);
+        pole.position.y = 0.75;
+        g.add(pole);
+        const tip = new THREE.Mesh(this.gadSphere, add(0xbfeaff));
+        tip.scale.setScalar(0.14);
+        tip.position.y = 1.6;
+        g.add(tip);
+        const ringMat = add(c, 0.4);
+        const ring = new THREE.Mesh(this.gadTorus, ringMat);
+        ring.rotation.x = Math.PI / 2;
+        ring.scale.setScalar(gs.r * 2);
+        ring.position.y = 0.1;
+        g.add(ring);
+        g.position.set(gs.x, gs.y, gs.z);
+        return { obj: g, mats: [poleMat, tip.material as THREE.Material, ringMat] };
+      }
+      case 'shield': {
+        // follows the owner's interpolated position in update()
+        const mat = add(c, 0.2);
+        const mesh = new THREE.Mesh(this.gadSphere, mat);
+        mesh.scale.setScalar(gs.r * 2);
+        return { obj: mesh, mats: [mat] };
+      }
+      case 'wave': {
+        const mat = add(c, 0.7);
+        const mesh = new THREE.Mesh(this.gadRing, mat);
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.position.set(gs.x, gs.y + 0.15, gs.z);
+        return { obj: mesh, mats: [mat] };
+      }
+    }
+  }
+
+  private syncGadgets(list: NetGadgetState[], seq: number): void {
+    for (const gs of list) {
+      let v = this.gadgetViews.get(gs.i);
+      if (!v) {
+        const { obj, mats } = this.buildGadgetMesh(gs);
+        this.scene.add(obj);
+        v = { kind: gs.k, ownerId: gs.o, obj, mats, seenSeq: seq, radius: gs.r, color: gs.c, left: gs.left };
+        this.gadgetViews.set(gs.i, v);
+        if (gs.k === 'wave') this.effects.ring(_v.set(gs.x, gs.y + 0.2, gs.z), gs.c, gs.r, 0.4);
+      } else {
+        v.seenSeq = seq;
+        v.radius = gs.r;
+        v.color = gs.c;
+        v.left = gs.left;
+        if (gs.k !== 'shield') v.obj.position.set(gs.x, gs.y + (gs.k === 'wave' ? 0.15 : 0), gs.z);
+      }
+    }
+    for (const [id, v] of this.gadgetViews) {
+      if (v.seenSeq !== seq) {
+        this.scene.remove(v.obj);
+        for (const m of v.mats) m.dispose();
+        this.gadgetViews.delete(id);
+      }
+    }
+  }
+
+  private syncAbilities(list: NetAbilityState[]): void {
+    while (this.abilityViews.length > list.length) {
+      const av = this.abilityViews.pop()!;
+      this.scene.remove(av.mesh);
+      av.mat.dispose();
+    }
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      let av = this.abilityViews[i];
+      const col = a.team === 0 ? TEAM_INFO[0].color : TEAM_INFO[1].color;
+      if (!av) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: col,
+          transparent: true,
+          opacity: 0.18,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          wireframe: false,
+        });
+        const mesh = new THREE.Mesh(this.abGeo, mat);
+        this.scene.add(mesh);
+        av = { mesh, mat, id: a.id, ownerId: a.ownerId };
+        this.abilityViews.push(av);
+      }
+      av.id = a.id;
+      av.ownerId = a.ownerId;
+      av.mesh.position.set(a.x, a.y, a.z);
+      av.mesh.scale.setScalar(Math.max(0.5, a.radius));
+      av.mat.color.setHex(a.id === 'well' ? 0x9b5cff : a.id === 'polarity' ? 0x4dffa8 : col);
+      av.mat.wireframe = a.id === 'well' || a.id === 'polarity';
+      av.mat.opacity = a.id === 'dome' ? 0.2 : a.id === 'network' ? 0.12 : 0.28;
+      av.mesh.visible = a.id !== 'overdrive' && a.id !== 'armor' && a.id !== 'sling';
+    }
+  }
+
+  private playEvent(ev: NetEvent): void {
+    if (ev.k === 'shot') {
+      const shooter = this.playerById.get(ev.id);
+      const isMe = shooter?.key === this.myKey;
+      const def = WEAPONS[ev.w];
+      if (isMe || (shooter && this.camPos.distanceTo(shooter.pos) < 42)) {
+        this.deps.audio.shoot(ev.w);
+      }
+      if (isMe) {
+        this.viewmodel.kickNow(ev.c ? 1.4 : ev.w === 'pulse' ? 0.45 : 0.9);
+        this.shake = Math.min(0.8, this.shake + (ev.c ? 0.14 : 0.05));
+      }
+      const from = _v.set(ev.x, ev.y, ev.z);
+      const to = _v2.set(ev.x + ev.dx * (ev.w === 'rail' ? 48 : 22), ev.y + ev.dy * (ev.w === 'rail' ? 48 : 22), ev.z + ev.dz * (ev.w === 'rail' ? 48 : 22));
+      this.effects.beam(from, to, def?.color ?? 0x9bf6ff, ev.w === 'rail' ? 0.1 : 0.045, ev.w === 'rail' ? 0.22 : 0.08);
+    } else if (ev.k === 'boom') {
+      const p = _v.set(ev.x, ev.y, ev.z);
+      this.effects.burst(p, ev.color, { count: 24, speed: 8.5, size: 0.18, life: 0.65, gravity: -8 });
+      this.effects.ring(p, ev.color, Math.max(2.5, ev.r), 0.48);
+      if (this.camPos.distanceTo(p) < 55) this.deps.audio.explosion();
+    } else if (ev.k === 'hit') {
+      const p = _v.set(ev.x, ev.y, ev.z);
+      this.effects.burst(p, ev.crit ? 0xffd27a : ev.color, { count: ev.crit ? 12 : 6, speed: 5, size: 0.1, life: 0.3 });
+    }
+  }
+
+  private finishFromHost(info: NetResultInfo, snap: NetSnapshot): void {
+    this.finished = true;
+    const isFree = info.mode === 'free';
+    const me = this.localSelf;
+    const board: ScoreEntry[] = snap.board.map((b, idx) => ({
+      id: idx + 1,
+      name: b.name,
+      team: b.team,
+      isSelf: b.key === this.myKey,
+      kills: b.kills,
+      deaths: b.deaths,
+      assists: b.assists,
+      score: b.score,
+      weapon: b.weapon,
+      ability: b.ability,
+      alive: b.alive,
+      respawn: b.respawn,
+    }));
+
+    let win = false;
+    let draw = info.draw;
+    let score: [number, number] = info.score;
+    if (isFree) {
+      const myScore = me?.score ?? 0;
+      const rival = board.find((e) => !e.isSelf)?.score ?? 0;
+      score = [myScore, rival];
+      if (!draw) win = myScore > rival;
+    } else {
+      if (!draw && info.winTeam !== null) win = info.winTeam === this.myTeam;
+    }
+
+    const profile = this.deps.profile;
+    const levelBefore = profile.data.level;
+    const kills = me?.kills ?? 0;
+    const deaths = me?.deaths ?? 0;
+    const assists = me?.assists ?? 0;
+    const objective = Math.round(me?.objective ?? 0);
+    const xpGained = Math.max(0, Math.round(140 + (win ? 180 : 60) + kills * 36 + assists * 14 + objective * 40 + Math.min(120, info.duration / 3)));
+    const creditsGained = Math.round(xpGained * 0.5 + (win ? 60 : 20));
+    profile.data.matches += 1;
+    if (win) profile.data.wins += 1;
+    profile.data.kills += kills;
+    profile.data.deaths += deaths;
+    profile.data.assists += assists;
+    profile.data.objectiveScore += objective;
+    profile.data.credits += creditsGained;
+    const xpRes = profile.addXp(xpGained);
+    profile.save();
+
+    const result: MatchResult = {
+      mode: info.mode,
+      map: info.map,
+      win,
+      draw,
+      score,
+      duration: info.duration,
+      kills,
+      deaths,
+      assists,
+      objective,
+      magnetOps: 0,
+      xpGained,
+      creditsGained,
+      levelBefore,
+      levelAfter: profile.data.level,
+      scoreboard: board,
+      unlocked: xpRes.unlocked.map((u) => u.name),
+      mvp: info.mvp,
+    };
+    this.deps.onFinished(result);
+  }
+
+  update(dtRaw: number): void {
+    const dt = Math.min(0.1, Math.max(0.0005, dtRaw));
+    this.fps = this.fps * 0.92 + (1 / dt) * 0.08;
+    if (this.finished) return;
+
+    const input = this.deps.input;
+    const menuOpen = this.localMenuOpen || this.paused;
+
+    if (!menuOpen) {
+      if (input.wasKeyPressed('Escape') || input.wasPressed('pause')) {
+        this.deps.requestPause();
+      } else {
+        const look = input.update(dt);
+        if (this.localSelf?.alive !== false) {
+          const sens = 0.0022 * (this.zoomCurrent < 0.9 ? 0.55 : 1);
+          this.yaw -= look.lookX * sens;
+          this.pitch = THREE.MathUtils.clamp(this.pitch - look.lookY * sens, -1.32, 1.32);
+          if (this.yaw > Math.PI) this.yaw -= Math.PI * 2;
+          if (this.yaw < -Math.PI) this.yaw += Math.PI * 2;
+        }
+        if (input.wasPressed('view')) {
+          this.view = this.view === 'first' ? 'third' : 'first';
+          this.deps.audio.uiClick();
+          this.announcement = { text: this.view === 'first' ? 'FIRST-PERSON VIEW' : 'THIRD-PERSON VIEW', css: '#9bf6ff', until: this.time + 1.5 };
+        }
+        if (input.wasPressed('jump')) this.edgeAccum |= NET_EDGE.jump;
+        if (input.wasPressed('dash')) this.edgeAccum |= NET_EDGE.dash;
+        if (input.wasPressed('fire')) this.edgeAccum |= NET_EDGE.fire;
+        if (input.wasReleased('fire')) this.edgeAccum |= NET_EDGE.fireRel;
+        if (input.wasPressed('altFire')) this.edgeAccum |= NET_EDGE.alt;
+        if (input.wasPressed('reload')) this.edgeAccum |= NET_EDGE.reload;
+        if (input.wasPressed('ability')) this.edgeAccum |= NET_EDGE.ability;
+        if (input.wasPressed('interact')) this.edgeAccum |= NET_EDGE.interact;
+        if (input.wasPressed('magnetMode')) {
+          // during rail selection the mode key cycles the rail highlight instead
+          if (this.localSelf?.rv === REVIVAL_PHASE.SELECT) {
+            this.railSel = (this.railSel + 2) % 3;
+            this.deps.audio.uiClick();
+          } else {
+            this.edgeAccum |= NET_EDGE.modeCycle;
+          }
+        }
+        if (input.wasPressed('weapon1')) this.edgeAccum |= NET_EDGE.slot1;
+        if (input.wasPressed('weapon2')) this.edgeAccum |= NET_EDGE.slot2;
+        // REVIVAL RAIL: rail selection while my energy body waits at the revival point
+        if (this.localSelf?.rv === REVIVAL_PHASE.SELECT) {
+          if (input.wasKeyPressed('Digit1')) {
+            this.railSel = 0;
+            this.deps.audio.uiClick();
+          } else if (input.wasKeyPressed('Digit2')) {
+            this.railSel = 1;
+            this.deps.audio.uiClick();
+          } else if (input.wasKeyPressed('Digit3')) {
+            this.railSel = 2;
+            this.deps.audio.uiClick();
+          }
+          if (
+            input.wasPressed('jump') ||
+            input.wasPressed('interact') ||
+            input.wasPressed('fire') ||
+            input.wasKeyPressed('Enter')
+          ) {
+            this.railConfirmQueued = true;
+          }
+        }
+        this.wheelAccum += input.consumeWheel();
+      }
+      this.showScoreboard = input.isDown('scoreboard');
+    } else {
+      this.showScoreboard = false;
+    }
+
+    // ---- send input frames at ~30 Hz
+    this.inputAccum += dt;
+    if (this.inputAccum >= 1 / 30) {
+      this.inputAccum = 0;
+      const mv = menuOpen ? { x: 0, y: 0 } : input.moveVector();
+      const frame: NetInputMsg = {
+        t: 'in',
+        seq: ++this.inputSeq,
+        mx: mv.x,
+        my: mv.y,
+        yaw: this.yaw,
+        pitch: this.pitch,
+        jh: !menuOpen && input.isDown('jump'),
+        dh: !menuOpen && input.isDown('dash'),
+        sh: !menuOpen && input.isDown('slide'),
+        fh: !menuOpen && input.isDown('fire'),
+        ah: !menuOpen && input.isDown('altFire'),
+        mh: !menuOpen && input.isDown('magnet'),
+        e: menuOpen ? 0 : this.edgeAccum,
+        wheel: menuOpen ? 0 : this.wheelAccum,
+      };
+      // REVIVAL RAIL: selection state travels with the input stream
+      if (!menuOpen && this.localSelf?.rv === REVIVAL_PHASE.SELECT) {
+        frame.rs = this.railSel;
+      }
+      if (this.railConfirmQueued) {
+        frame.rc = true;
+        this.railConfirmQueued = false;
+      }
+      this.edgeAccum = 0;
+      this.wheelAccum = 0;
+      this.deps.sendInput(frame);
+    }
+
+    // ---- interpolate entities
+    const kP = Math.min(1, dt * 16);
+    const kO = Math.min(1, dt * 18);
+    for (const pv of this.playerViews.values()) {
+      pv.pos.lerp(pv.targetPos, kP);
+      pv.yaw = pv.key === this.myKey ? this.yaw : lerpAngle(pv.yaw, pv.targetYaw, kP);
+      pv.model.root.position.copy(pv.pos);
+      pv.model.root.rotation.y = pv.yaw + Math.PI;
+      const isMe = pv.key === this.myKey;
+      // ---- REVIVAL RAIL: humanoid hidden during the whole energy pipeline;
+      // it only exists (growing in) during MATERIALIZE — identical on every client.
+      const materializing = pv.rv === REVIVAL_PHASE.MATERIALIZE;
+      pv.model.root.visible = (pv.alive || materializing) && !(isMe && (this.view === 'first' || this.viewBlend > 0.72));
+      pv.matT = materializing ? pv.matT + dt : 0;
+      pv.respawnFx = Math.max(0, pv.respawnFx - dt * 1.5);
+      pv.model.update(dt, {
+        speed: Math.hypot(pv.vel.x, pv.vel.z),
+        grounded: pv.grounded,
+        vy: pv.vel.y,
+        sliding: pv.sliding,
+        aim: pv.aiming ? 1 : 0,
+        pitch: pv.pitch,
+        dead: !pv.alive && !materializing,
+        firing: pv.firing,
+        reloading: 0,
+        time: this.time,
+        invuln: pv.invuln,
+        spawnFlash: pv.respawnFx,
+      });
+      if (materializing) {
+        const k = 1 - Math.pow(1 - Math.min(1, pv.matT / 1.3), 3);
+        pv.model.root.scale.setScalar(0.55 + 0.45 * k);
+      } else if (pv.model.root.scale.x !== 1) {
+        pv.model.root.scale.setScalar(1);
+      }
+    }
+    for (const ov of this.objectViews.values()) {
+      ov.pos.lerp(ov.targetPos, kO);
+      ov.quat.slerp(ov.targetQuat, kO);
+      ov.mesh.position.copy(ov.pos);
+      ov.mesh.quaternion.copy(ov.quat);
+      ov.edgeMat.color.setHex(ov.anchored ? 0x4dffa8 : ov.highlight > 0.2 ? 0xffffff : WEIGHT_EDGE_COLORS[ov.weight]);
+      ov.edgeMat.opacity = ov.anchored ? 0.95 : 0.45 + ov.highlight * 0.5;
+    }
+    for (const pv of this.projViews.values()) {
+      pv.targetPos.addScaledVector(pv.vel, dt * 0.45);
+      pv.pos.lerp(pv.targetPos, Math.min(1, dt * 24));
+      pv.mesh.position.copy(pv.pos);
+    }
+
+    // ---- SUB gadget ambient animation (repulse waves expand, shield follows owner)
+    for (const v of this.gadgetViews.values()) {
+      if (v.kind === 'shield') {
+        const pv = this.playerById.get(v.ownerId);
+        if (pv) {
+          v.obj.position.set(pv.pos.x, pv.pos.y + 1.1, pv.pos.z);
+          v.obj.visible = true;
+        } else {
+          v.obj.visible = false;
+        }
+        continue;
+      }
+      if (v.kind === 'wave') {
+        // host wave lifetime is 0.9s; ring grows 0.3r → r and fades out
+        const p = 1 - THREE.MathUtils.clamp(v.left / 0.9, 0, 1);
+        v.obj.scale.setScalar(Math.max(0.01, v.radius * (0.3 + p) * 2));
+        const mat = v.mats[0] as THREE.MeshBasicMaterial;
+        mat.opacity = 0.7 * (1 - p);
+      }
+    }
+
+    // ---- golden orb + arena morph
+    if (this.orbGroup && this.orbVisible) {
+      this.orbPos.lerp(this.orbTarget, Math.min(1, dt * 14));
+      this.orbGroup.position.copy(this.orbPos);
+      const core = this.orbGroup.getObjectByName('orbCore');
+      const shell = this.orbGroup.getObjectByName('orbShell');
+      const halo = this.orbGroup.getObjectByName('orbHalo');
+      if (core) {
+        core.rotation.y = this.time * 1.4;
+        core.rotation.x = this.time * 0.7;
+      }
+      if (shell) {
+        shell.rotation.y = -this.time * 0.9;
+        shell.rotation.z = this.time * 0.5;
+      }
+      if (halo) halo.rotation.z = this.time * 1.1;
+      this.orbGroup.scale.setScalar(1 + Math.sin(this.time * 5.5) * 0.07);
+      if (this.orbActive && this.morphMeshes.length) {
+        const pieces = computeChaseMorph(this.time, this.orbPos, this.built.result.bounds, this.morphMeshes.length);
+        for (let i = 0; i < pieces.length; i++) {
+          const pc = pieces[i];
+          const mesh = this.morphMeshes[i];
+          mesh.position.set(pc.x, pc.y + pc.h / 2, pc.z);
+          mesh.scale.y = pc.h;
+          mesh.rotation.y = pc.rotY;
+        }
+      }
+    }
+
+    // ---- titan slam telegraph ring (shrinks as the slam charges)
+    if (this.titanWarn) {
+      if (this.titanWarnT > 0.01) {
+        this.titanWarn.visible = true;
+        this.titanWarn.position.set(this.titanWarnPos.x, 0.4, this.titanWarnPos.z);
+        const k = THREE.MathUtils.clamp(this.titanWarnT, 0, 1);
+        this.titanWarn.scale.setScalar(0.55 + k * 0.45);
+        if (this.titanWarnMat) this.titanWarnMat.opacity = 0.35 + k * 0.55;
+      } else {
+        this.titanWarn.visible = false;
+      }
+    }
+
+    // ---- REVIVAL RAIL: energy bodies, local rail highlight, occupied glow
+    this.updateRevivalVisuals(dt);
+
+    // ---- camera
+    this.updateCamera(dt);
+
+    // ---- viewmodel
+    if (this.localSelf) {
+      const wf = this.weaponFor(this.localSelf);
+      const wId = wf.id;
+      const wdef = WEAPONS[wId];
+      this.viewmodel.update(dt, {
+        weapon: wId,
+        accent: wf.accent,
+        model: wf.model,
+        viewBlend: this.viewBlend,
+        recoil: this.localSelf.firing,
+        reloading: this.localSelf.reload < 0.999 && this.localSelf.ammo < this.localSelf.maxAmmo && wdef.id !== 'tether',
+        reloadProgress: this.localSelf.reload,
+        charge: this.localSelf.charge,
+        aiming: this.localSelf.aiming,
+        speed: Math.hypot(this.localSelf.vx, this.localSelf.vz),
+        grounded: this.localSelf.grounded,
+        time: this.time,
+        overheated: this.localSelf.overheated && wdef.id === 'pulse',
+      });
+    }
+
+    // ---- world FX
+    this.effects.update(dt);
+    this.sky.material.uniforms.uTime.value = this.time;
+    this.sky.mesh.position.copy(this.camera.position);
+    this.lighting.update(dt, this.time);
+    this.built.result.update?.(dt, this.time);
+    this.hitMarker = Math.max(0, this.hitMarker - dt * 3.2);
+    if (this.hitMarker <= 0) this.hitMarkerKill = false;
+    this.damageFlash = Math.max(0, this.damageFlash - dt * 1.6);
+    if (this.announcement && this.time > this.announcement.until) this.announcement = null;
+  }
+
+  /** HUD rail-picker: highlight rail i while I am selecting (0..2). */
+  railSelect(i: number): void {
+    if (this.localSelf?.rv === REVIVAL_PHASE.SELECT && i >= 0 && i <= 2) {
+      this.railSel = i;
+      this.deps.audio.uiClick();
+    }
+  }
+
+  /** HUD rail-picker: queue rail confirmation for the next input frame. */
+  railConfirm(): void {
+    if (this.localSelf?.rv === REVIVAL_PHASE.SELECT) {
+      this.railConfirmQueued = true;
+      this.deps.audio.uiClick();
+    }
+  }
+
+  /** REVIVAL RAIL: render-rate sync of rails highlight / occupied glow / energy bodies. */
+  private updateRevivalVisuals(dt: number): void {
+    const rails = this.revivalRails;
+    const energy = this.revivalEnergy;
+    if (!rails || !energy) return;
+    const me = this.localSelf;
+    const mySide: 0 | 1 = this.myTeam === 1 ? 1 : 0;
+    // selection highlight is LOCAL ONLY — each guest lights its own chosen rail
+    rails.setLocalHighlight(me && me.rv === REVIVAL_PHASE.SELECT ? revivalGlobalRail(mySide, this.railSel) : -1);
+    rails.clearOccupied();
+    const entries = this.energyEntries;
+    entries.length = 0;
+    for (const pv of this.playerViews.values()) {
+      const rv = pv.rv;
+      if (rv <= 0) continue;
+      if (rv === REVIVAL_PHASE.RAIL && pv.rr >= 0) rails.setOccupied(pv.rr, true);
+      const yOff = rv === REVIVAL_PHASE.RAIL ? 0.75 : 1.15;
+      let intensity = 0.7;
+      let mode: EnergyEntry['mode'] = 0;
+      if (rv === REVIVAL_PHASE.PREP) intensity = 0.45;
+      else if (rv === REVIVAL_PHASE.SELECT) intensity = 0.85;
+      else if (rv === REVIVAL_PHASE.RAIL) {
+        intensity = 1;
+        mode = 1;
+      } else if (rv === REVIVAL_PHASE.EXIT) {
+        intensity = 0.9;
+        mode = 1;
+      } else if (rv === REVIVAL_PHASE.MATERIALIZE) {
+        intensity = 0.5 + Math.min(1, pv.matT / 1.3) * 0.7;
+        mode = 2;
+      }
+      entries.push({
+        key: pv.id,
+        x: pv.pos.x,
+        y: pv.pos.y + yOff,
+        z: pv.pos.z,
+        vx: pv.vel.x,
+        vy: pv.vel.y,
+        vz: pv.vel.z,
+        intensity,
+        color: TEAM_INFO[pv.team]?.color ?? 0x9bf6ff,
+        mode,
+      });
+    }
+    energy.sync(entries, dt, this.time, this.camera.position);
+    energy.update(dt);
+    rails.update(dt, this.time, this.camera.position);
+  }
+
+  /** Build the camera-director input for MY revival pipeline state. */
+  private buildRevivalCamInfo(meView: RemotePlayerView): RevivalCamInfo {
+    const info = this.revivalCamInfo;
+    const layout = this.revivalLayout;
+    const me = this.localSelf;
+    const side: 0 | 1 = this.myTeam === 1 ? 1 : 0;
+    info.phase = (me?.rv ?? 0) as RevivalPhase;
+    info.side = side;
+    if (layout) {
+      const sd = side === 0 ? layout.left : layout.right;
+      info.point.set(sd.point[0], sd.point[1], sd.point[2]);
+      const myRv = me?.rv ?? 0;
+      if (me && myRv < REVIVAL_PHASE.RAIL) {
+        const ri = myRv === REVIVAL_PHASE.SELECT ? this.railSel : 1;
+        const def = revivalRailDef(layout, side, ri);
+        info.railA.set(def.a[0], def.a[1], def.a[2]);
+        info.railB.set(def.b[0], def.b[1], def.b[2]);
+      } else if (me && me.rr != null && me.rr >= 0) {
+        const def = revivalRailDef(layout, revivalSideOf(me.rr), revivalRailOf(me.rr));
+        info.railA.set(def.a[0], def.a[1], def.a[2]);
+        info.railB.set(def.b[0], def.b[1], def.b[2]);
+      }
+    }
+    info.orb.set(meView.pos.x, meView.pos.y + 1.1, meView.pos.z);
+    info.mat.copy(meView.pos);
+    const b = this.built.result.bounds;
+    info.center.set((b.minX + b.maxX) / 2, 1, (b.minZ + b.maxZ) / 2);
+    info.minX = b.minX;
+    info.maxX = b.maxX;
+    info.minZ = b.minZ;
+    info.maxZ = b.maxZ;
+    return info;
+  }
+
+  private updateCamera(dt: number): void {
+    const meView = this.playerViews.get(this.myKey);
+    // ---- REVIVAL RAIL: cinematic camera while my energy body is in the pipeline
+    if (meView && this.localSelf && (this.localSelf.rv ?? 0) > 0 && this.revivalLayout) {
+      const out = this.revivalCam.update(dt, this.buildRevivalCamInfo(meView), this.settings.fov);
+      this.camPos.copy(out.pos);
+      this.camera.position.copy(out.pos);
+      this.camera.lookAt(out.look);
+      this.fovCurrent = out.fov;
+      if (Math.abs(this.camera.fov - out.fov) > 0.05) {
+        this.camera.fov = out.fov;
+        this.camera.updateProjectionMatrix();
+      }
+      return;
+    }
+    this.revivalCam.reset();
+    const targetBlend = this.view === 'first' ? 1 : 0;
+    this.viewBlend += (targetBlend - this.viewBlend) * Math.min(1, dt * 14);
+    const scoped = !!this.localSelf && (this.localSelf.slot === 0 ? this.localSelf.weapon : this.localSelf.secondary) === 'rail' && this.localSelf.aiming;
+    const zTarget = scoped ? 0.6 : this.localSelf?.aiming ? 0.86 : 1;
+    this.zoomCurrent += (zTarget - this.zoomCurrent) * Math.min(1, dt * 14);
+    const fovTarget = this.settings.fov * this.zoomCurrent;
+    this.fovCurrent += (fovTarget - this.fovCurrent) * Math.min(1, dt * 12);
+    if (Math.abs(this.camera.fov - this.fovCurrent) > 0.05) {
+      this.camera.fov = this.fovCurrent;
+      this.camera.updateProjectionMatrix();
+    }
+    this.shake = Math.max(0, this.shake - dt * 2.8);
+
+    if (meView) {
+      const eyeY = meView.sliding ? 0.92 : PLAYER.eyeHeight;
+      const eye = _v.set(meView.pos.x, meView.pos.y + eyeY, meView.pos.z);
+      const cp = Math.cos(this.pitch);
+      const sp = Math.sin(this.pitch);
+      const sy = Math.sin(this.yaw);
+      const cy = Math.cos(this.yaw);
+      const fwd = _v2.set(-sy * cp, sp, -cy * cp);
+      const rightX = cy;
+      const rightZ = -sy;
+      const dist = this.settings.cameraDistance;
+      const sh = this.settings.cameraShoulder;
+      const tp = new THREE.Vector3(eye.x + rightX * sh - fwd.x * dist, eye.y + 0.45 - fwd.y * dist, eye.z + rightZ * sh - fwd.z * dist);
+      // clip third-person camera against static level geometry
+      const dir = tp.clone().sub(eye);
+      const len = dir.length();
+      if (len > 0.2) {
+        dir.divideScalar(len);
+        const hit = this.deps.physics.raycast(eye, dir, len);
+        if (hit && hit.distance < len) tp.copy(eye).addScaledVector(dir, Math.max(0.4, hit.distance - 0.25));
+      }
+      const desired = tp.lerp(eye, this.viewBlend);
+      if (!this.camInitialized || this.camPos.distanceToSquared(desired) > 100) {
+        this.camPos.copy(desired);
+        this.camInitialized = true;
+      } else {
+        this.camPos.lerp(desired, Math.min(1, dt * 26));
+      }
+      const speed = Math.hypot(meView.vel.x, meView.vel.z);
+      if (meView.grounded && speed > 1.2) this.bobTime += dt * (6 + speed * 0.7);
+      const bob = this.view === 'first' && meView.grounded ? Math.sin(this.bobTime) * 0.02 * Math.min(1, speed / 9) : 0;
+      const shx = (Math.random() - 0.5) * this.shake * 0.14;
+      const shy = (Math.random() - 0.5) * this.shake * 0.14;
+      this.camera.position.set(this.camPos.x + shx, this.camPos.y + bob + shy, this.camPos.z);
+      this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    }
+  }
+
+  getHudSnapshot(): HudSnapshot {
+    const p = this.localSelf;
+    const s = this.lastSnap;
+    const wId = p ? (p.slot === 0 ? p.weapon : p.secondary) : 'coil';
+    const secId = p ? (p.slot === 0 ? p.secondary : p.weapon) : 'pulse';
+    return {
+      hp: p?.hp ?? 100,
+      maxHp: p?.maxHp ?? 100,
+      energy: p?.energy ?? 100,
+      ability: p?.ability ?? 0,
+      abilityActive: p?.abilityLeft ?? 0,
+      weapon: wId,
+      secondary: secId,
+      weaponLabel: p ? (p.slot === 0 ? this.arsenalFor(p)?.main?.name : this.arsenalFor(p)?.sub?.name) ?? undefined : undefined,
+      subLabel: p ? (p.slot === 0 ? this.arsenalFor(p)?.sub?.name : this.arsenalFor(p)?.main?.name) ?? undefined : undefined,
+      ammo: p?.ammo ?? WEAPONS[wId].magSize,
+      maxAmmo: p?.maxAmmo ?? WEAPONS[wId].magSize,
+      reloadProgress: p?.reload ?? 1,
+      heat: p?.heat ?? 0,
+      overheated: p?.overheated ?? false,
+      score: s?.sc ?? [0, 0],
+      myTeam: this.myTeam,
+      timeLeft: s?.tl ?? MODES[this.modeId].timeLimit,
+      overtime: s?.ov ?? false,
+      modeLabel: MODES[this.modeId].name,
+      objective: s?.obj ?? '',
+      alive: p?.alive ?? true,
+      respawn: p?.respawn ?? 0,
+      invuln: p?.invuln ?? 0,
+      view: this.view,
+      targetName: p?.targetName ?? null,
+      targetWeight: p?.targetWeight ?? null,
+      canCombine: p?.canCombine ?? false,
+      magnetMode: (p?.magnetMode ?? 'attract') as MagnetMode,
+      charge: p?.charge ?? 0,
+      fps: Math.round(this.fps),
+      ping: this.deps.getPing(),
+      targetDist: p?.targetDist ?? 0,
+      revival:
+        p && (p.rv ?? 0) > 0
+          ? { phase: p.rv ?? 0, side: this.myTeam === 1 ? 1 : 0, select: this.railSel, autoLeft: 0 }
+          : null,
+    };
+  }
+
+  getHudExtra(): HudExtra {
+    const s = this.lastSnap;
+    const board: ScoreEntry[] = (s?.board ?? []).map((b, i) => ({
+      id: i + 1,
+      name: b.name,
+      team: b.team,
+      isSelf: b.key === this.myKey,
+      kills: b.kills,
+      deaths: b.deaths,
+      assists: b.assists,
+      score: b.score,
+      weapon: b.weapon,
+      ability: b.ability,
+      alive: b.alive,
+      respawn: b.respawn,
+    }));
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const radar: RadarBlip[] = [];
+    const nametags: NametagItem[] = [];
+    const mePos = this.localSelf ? _v.set(this.localSelf.x, this.localSelf.y, this.localSelf.z) : null;
+    if (mePos) {
+      for (const pv of this.playerViews.values()) {
+        if (pv.key === this.myKey) continue;
+        const inRevival = pv.rv > 0;
+        if (!pv.alive && !inRevival) continue;
+        const isEnemy = this.modeId === 'free' || pv.team !== this.myTeam;
+        const dx = pv.pos.x - mePos.x;
+        const dz = pv.pos.z - mePos.z;
+        const dist = Math.hypot(dx, dz);
+        if (!isEnemy || dist < 34 || pv.firing > 0.15) {
+          radar.push({ dx, dz, kind: isEnemy ? 'enemy' : 'ally', team: pv.team });
+        }
+        const tagOk = pv.alive || pv.rv === REVIVAL_PHASE.MATERIALIZE;
+        if (tagOk && dist < 42 && (!isEnemy || dist < 24 || pv.hp < pv.maxHp)) {
+          const sp = this.projectToScreen(_v2.set(pv.pos.x, pv.pos.y + 2.25, pv.pos.z), w, h);
+          if (sp.visible) {
+            nametags.push({
+              x: sp.x,
+              y: sp.y,
+              name: pv.name,
+              team: pv.team,
+              hpPct: Math.max(0, Math.min(1, pv.hp / Math.max(1, pv.maxHp))),
+              isEnemy,
+              isCore: false,
+            });
+          }
+        }
+      }
+      if (this.orbGroup && this.orbVisible) {
+        radar.push({ dx: this.orbPos.x - mePos.x, dz: this.orbPos.z - mePos.z, kind: 'core' });
+        const sp = this.projectToScreen(_v2.set(this.orbPos.x, this.orbPos.y + this.orbR + 0.4, this.orbPos.z), w, h);
+        if (sp.visible) {
+          nametags.push({ x: sp.x, y: sp.y, name: 'GOLDEN ORB', team: 0, hpPct: 1, isEnemy: false, isCore: true });
+        }
+      }
+      for (const ov of this.objectViews.values()) {
+        if (ov.type !== 'core' || ov.broken) continue;
+        const isBoss = ov.maxHp > 200 && !!ov.label;
+        const dx = ov.pos.x - mePos.x;
+        const dz = ov.pos.z - mePos.z;
+        const dist = Math.hypot(dx, dz);
+        if (!isBoss || dist < 55) {
+          radar.push({ dx, dz, kind: 'core' });
+        }
+        const sp = this.projectToScreen(_v2.set(ov.pos.x, ov.pos.y + (isBoss ? 2.2 : 1.6), ov.pos.z), w, h);
+        if (sp.visible) {
+          nametags.push({
+            x: sp.x,
+            y: sp.y,
+            name: isBoss ? ov.label : 'FLUX CORE',
+            team: isBoss ? 1 : 0,
+            hpPct: isBoss ? Math.max(0, Math.min(1, ov.hp / Math.max(1, ov.maxHp))) : 1,
+            isEnemy: isBoss,
+            isCore: !isBoss,
+          });
+        }
+      }
+    }
+    return {
+      hitMarker: this.hitMarker,
+      hitMarkerKill: this.hitMarkerKill,
+      damageFlash: this.damageFlash,
+      killFeed: this.killFeed,
+      scoreboard: board,
+      announcement: this.announcement,
+      countdown: s?.cd ?? 0,
+      hudNote: s?.note ?? '',
+      matchElapsed: this.elapsed,
+      showScoreboard: this.showScoreboard,
+      simTime: this.time,
+      fps: Math.round(this.fps),
+      localModeName: MODES[this.modeId].name,
+      sandboxCount: 0,
+      respawnEnabled: true,
+      arenaEvent: s?.ae ? { name: s.ae.n, css: s.ae.c, left: Math.max(0, s.ae.l) } : null,
+      isOnline: true,
+      ping: this.deps.getPing(),
+      streak: this.localSelf?.streak ?? 0,
+      radar,
+      nametags,
+    };
+  }
+
+  projectToScreen(pos: THREE.Vector3, width: number, height: number): { x: number; y: number; visible: boolean } {
+    _q.setFromEuler(this.camera.rotation);
+    const p = pos.clone().project(this.camera);
+    const visible = p.z > -1 && p.z < 1 && Math.abs(p.x) < 1.15 && Math.abs(p.y) < 1.15;
+    return { x: (p.x * 0.5 + 0.5) * width, y: (-p.y * 0.5 + 0.5) * height, visible };
+  }
+
+  /** Mirror the host's FIELD DOMINION control zone: ms = [x,y,z,r,owner,phaseIdx,phaseT01]. */
+  private syncDominion(ms: number[]): void {
+    const sc = this.built.result.scale ?? 1;
+    const PHASE_COLORS = [0x9bf6ff, 0xff6ad5, 0xffb054];
+    const NEUTRAL = 0x8fa6b8;
+    while (this.domZones.length < 1) {
+      const ringMat = new THREE.MeshBasicMaterial({ color: NEUTRAL, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const discMat = new THREE.MeshBasicMaterial({ color: NEUTRAL, transparent: true, opacity: 0.08, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const progMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const g = new THREE.Group();
+      g.scale.setScalar(sc);
+      const mkRing = (ri: number, ro: number, y: number) => {
+        const m = new THREE.Mesh(new THREE.RingGeometry(ri, ro, 64), ringMat);
+        m.rotation.x = -Math.PI / 2;
+        m.position.y = y;
+        g.add(m);
+        return m;
+      };
+      // geometry authored in pre-scale units (group.scale = map scale), matching the host mode
+      mkRing(4.6 - 0.3, 4.6, 0.5);
+      mkRing(4.6 * 0.5, 4.6 * 0.5 + 0.12, 0.51);
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(4.6 - 0.32, 48), discMat);
+      disc.rotation.x = -Math.PI / 2;
+      disc.position.y = 0.48;
+      g.add(disc);
+      const prog = new THREE.Mesh(new THREE.RingGeometry(4.6 + 0.25, 4.6 + 0.55, 64), progMat);
+      prog.rotation.x = -Math.PI / 2;
+      prog.position.y = 0.52;
+      g.add(prog);
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.4, 0.65, 4.4, 14, 1, true),
+        new THREE.MeshBasicMaterial({ color: NEUTRAL, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+      );
+      beam.position.y = 2.3;
+      g.add(beam);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.2, 14), new THREE.MeshStandardMaterial({ color: 0x2c3a4a, metalness: 0.85, roughness: 0.3 }));
+      cap.position.y = 0.1;
+      g.add(cap);
+      g.visible = false;
+      this.scene.add(g);
+      this.domZones.push({ g, ringMat, discMat, progMat });
+    }
+    const dz = this.domZones[0];
+    const x = ms[0];
+    const z = ms[2];
+    const owner = ms[4];
+    const phaseIdx = Math.round(ms[5]) % PHASE_COLORS.length;
+    const phaseT = ms[6];
+    dz.g.visible = true;
+    dz.g.position.set(x, 0, z);
+    const col = owner !== -1 ? (owner === 0 ? 0x2fe6ff : 0xffa42e) : PHASE_COLORS[phaseIdx] ?? NEUTRAL;
+    dz.ringMat.color.setHex(col);
+    dz.discMat.color.setHex(col);
+    dz.progMat.color.setHex(PHASE_COLORS[phaseIdx] ?? NEUTRAL);
+    dz.progMat.opacity = 0.15 + phaseT * 0.5;
+    dz.ringMat.opacity = owner !== -1 ? 0.7 + Math.sin(this.time * 4) * 0.18 : 0.5 + Math.sin(this.time * 2.2) * 0.15 + phaseT * 0.2;
+    dz.discMat.opacity = owner !== -1 ? 0.12 : 0.07;
+    dz.g.rotation.y = this.time * 0.12;
+    void sc;
+  }
+
+  /** Lazily create the TITAN slam telegraph ring (guests mirror the host warning). */
+  private ensureTitanWarn(): void {
+    if (this.titanWarn) return;
+    this.titanWarnMat = new THREE.MeshBasicMaterial({
+      color: 0xff5f5f,
+      transparent: true,
+      opacity: 0.8,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.titanWarn = new THREE.Mesh(new THREE.RingGeometry(6.1, 6.9, 48), this.titanWarnMat);
+    this.titanWarn.rotation.x = -Math.PI / 2;
+    this.titanWarn.position.y = 0.4;
+    this.scene.add(this.titanWarn);
+  }
+
+  dispose(): void {
+    this.revivalRails?.dispose();
+    this.revivalEnergy?.dispose();
+    this.revivalRails = null;
+    this.revivalEnergy = null;
+    this.viewmodel.dispose();
+    for (const pv of this.playerViews.values()) {
+      this.scene.remove(pv.model.root);
+      pv.model.dispose();
+    }
+    this.playerViews.clear();
+    this.playerById.clear();
+    for (const ov of this.objectViews.values()) {
+      this.scene.remove(ov.mesh);
+      ov.bodyMesh.geometry.dispose();
+      ov.mat.dispose();
+      ov.edgeMat.dispose();
+    }
+    this.objectViews.clear();
+    for (const pv of this.projViews.values()) {
+      this.scene.remove(pv.mesh);
+      pv.mat.dispose();
+    }
+    this.projViews.clear();
+    for (const v of this.gadgetViews.values()) {
+      this.scene.remove(v.obj);
+      for (const m of v.mats) m.dispose();
+    }
+    this.gadgetViews.clear();
+    for (const av of this.abilityViews) {
+      this.scene.remove(av.mesh);
+      av.mat.dispose();
+    }
+    this.abilityViews = [];
+    if (this.orbGroup) {
+      this.orbGroup.traverse((o) => {
+        if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) {
+          o.geometry.dispose();
+          const mm = o.material as THREE.Material | THREE.Material[];
+          if (Array.isArray(mm)) mm.forEach((x) => x.dispose());
+          else mm.dispose();
+        }
+      });
+      this.orbGroup.removeFromParent();
+      this.orbGroup = null;
+    }
+    for (const m of this.morphMeshes) m.removeFromParent();
+    if (this.morphMeshes.length) this.morphMeshes[0].geometry.dispose();
+    this.morphMeshes = [];
+    this.morphMat?.dispose();
+    for (const dz of this.domZones) {
+      dz.g.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          const mm = o.material as THREE.Material | THREE.Material[];
+          if (Array.isArray(mm)) mm.forEach((x) => x.dispose());
+          else mm.dispose();
+        }
+      });
+      dz.g.removeFromParent();
+    }
+    this.domZones = [];
+    this.gadSphere.dispose();
+    this.gadCyl.dispose();
+    this.gadTorus.dispose();
+    this.gadBox.dispose();
+    this.gadRing.dispose();
+    if (this.titanWarn) {
+      this.titanWarn.geometry.dispose();
+      this.titanWarnMat?.dispose();
+      this.titanWarn.removeFromParent();
+      this.titanWarn = null;
+      this.titanWarnMat = null;
+    }
+    this.projGeo.dispose();
+    this.discGeo.dispose();
+    this.abGeo.dispose();
+    this.effects.dispose();
+    this.lighting.dispose();
+    this.scene.remove(this.sky.mesh);
+    this.sky.mesh.geometry.dispose();
+    this.sky.material.dispose();
+    this.built.dispose();
+    this.scene.remove(this.camera);
+    this.scene.fog = null;
+    this.scene.clear();
+  }
+}

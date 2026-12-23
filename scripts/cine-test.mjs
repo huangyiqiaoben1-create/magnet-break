@@ -1,0 +1,34 @@
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import puppeteer from 'puppeteer-core';
+const ROOT = path.resolve(import.meta.dirname, '..');
+const PORT = 4311;
+const server = spawn(process.execPath, [path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--port', String(PORT), '--strictPort'], { cwd: ROOT, stdio: 'ignore' });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+for (let i = 0; i < 80; i++) { try { const r = await fetch(`http://localhost:${PORT}/`); if (r.ok) break; } catch {} await sleep(250); }
+await sleep(800);
+const exe = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+const browser = await puppeteer.launch({ executablePath: exe, headless: 'new', args: ['--autoplay-policy=no-user-gesture-required'] });
+const page = await browser.newPage();
+const errors = [];
+page.on('pageerror', (e) => errors.push(String(e)));
+await page.goto(`http://localhost:${PORT}/`, { waitUntil: 'networkidle0' });
+await sleep(2000);
+const r = await page.evaluate(async () => {
+  const res = await fetch('/assets/cinematics/manifest.json');
+  const manifest = await res.json();
+  const clip = manifest.clips.find((c) => c.id === 'forge-complete');
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto';
+  v.src = '/assets/cinematics/' + clip.file;
+  await new Promise((res2, rej) => { v.onloadedmetadata = res2; v.onerror = () => rej(new Error('video load fail')); setTimeout(() => rej(new Error('timeout')), 20000); });
+  await v.play();
+  await new Promise((r2) => setTimeout(r2, 1200));
+  const t1 = v.currentTime;
+  v.playbackRate = 2;
+  await new Promise((r2) => setTimeout(r2, 800));
+  return { clips: manifest.clips.length, dur: v.duration, w: v.videoWidth, h: v.videoHeight, t1: +t1.toFixed(2), t2: +v.currentTime.toFixed(2), rate: v.playbackRate };
+});
+console.log(JSON.stringify(r));
+console.log('pageerrors:', errors.length ? errors : 'none');
+await browser.close(); server.kill();

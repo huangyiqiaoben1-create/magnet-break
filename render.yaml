@@ -1,0 +1,10 @@
+# Render Blueprint — deploys the game client (dist/) + online room server.
+# Dashboard: New → Blueprint → connect this repo. Render injects PORT automatically.
+services:
+  - type: web
+    name: magnet-break
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: node server/online-server.mjs
+    healthCheckPath: /

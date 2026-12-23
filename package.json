@@ -1,0 +1,29 @@
+{
+  "name": "magnet-break",
+  "private": true,
+  "version": "1.0.0",
+  "description": "MAGNET BREAK - 3D magnetic team arena shooter",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "online": "node server/online-server.mjs",
+    "play": "npm run build && npm run online",
+    "tunnel": "cloudflared tunnel --url http://localhost:8787 --no-autoupdate",
+    "tunnel:cf": "cloudflared tunnel run magnet-break",
+    "tunnel:pinggy": "ssh -p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:localhost:8787 a.pinggy.io"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.187.0",
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "puppeteer-core": "^26.2.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.4"
+  }
+}
