@@ -372,6 +372,16 @@ Share `https://play.example.com` (or the room invite link) with friends — they
 
 Temporary alternatives (random URL each run): `npm run tunnel` (Cloudflare quick tunnel — trycloudflare.com, no account needed) or `npm run tunnel:pinggy` (Pinggy via SSH — use the `*.free.pinggy.net` URL it prints).
 
+### Always-on hosting — Render (no PC required)
+
+The repo includes `render.yaml`, so deploying is a one-click Blueprint:
+
+1. Push this repo to GitHub.
+2. In the [Render dashboard](https://dashboard.render.com) choose **New → Blueprint** and connect the repo.
+3. Render runs `npm ci && npm run build` then `node server/online-server.mjs` (it injects `PORT` automatically). You get a permanent `https://<service>.onrender.com` URL that serves the game **and** the `/ws` room server — share it like any tunnel URL.
+
+Note: the free plan sleeps after ~15 min idle, so the first visit after idle takes ~30–60 s to wake. For always-on, pick a paid instance or keep the PC+tunnel setup above.
+
 ### How it works
 
 - `server/online-server.mjs`: Node + `ws` room server handling room codes, public room browser, quick join, team assignment, ready state, ping display, chat, rematch flow, and message relay.
