@@ -572,7 +572,7 @@ export class PlayerModel {
     // aiming blends to the full stance on top.
     const st = this.weaponStance;
     const aimK = THREE.MathUtils.clamp(s.aim, 0, 1);
-    const holdK = Math.max(aimK, this.weaponIsMelee ? 0.75 : 0.45);
+    const holdK = Math.max(aimK, this.weaponIsMelee ? 0.65 : 0.4);
     if (holdK > 0.01) {
       // left arm support grip — reaches toward the weapon's fore grip
       this.armL.rotation.x += st.armL.dx * holdK;
