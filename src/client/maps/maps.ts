@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { MapId, MapBuildResult, Team } from '../../shared/types';
 import { TEAM_INFO } from '../../shared/constants';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
@@ -3470,8 +3471,502 @@ const buildKitMap = (id: string, b: MapBuilder, disposables: (THREE.Material | T
 
 
 // ===========================================================================
+// BATTLE ROYALE — vast island: rolling terrain, dense city district, wilderness
+// ===========================================================================
 
-export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld): BuiltMap => {
+const BR_HALF = 300;
+const BR_TERRAIN_CELLS = 96;
+
+/** Smooth rolling height function shared by the visual mesh, physics heightfield and prop placement. */
+const brHeight = (x: number, z: number): number =>
+  5.2 * Math.sin(x * 0.008 + 1.3) * Math.cos(z * 0.009 - 0.4) +
+  3.1 * Math.sin(x * 0.021 - 0.7) * Math.sin(z * 0.017 + 0.5) +
+  1.6 * Math.sin(x * 0.043 + z * 0.031 + 2.1) +
+  0.8 * Math.sin(x * 0.09 - z * 0.07);
+
+const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[], dropCount: number): void => {
+  let seed = 1234567;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  const randRange = (lo: number, hi: number) => lo + rand() * (hi - lo);
+
+  // ---- terrain: visual grid + matching Rapier heightfield -------------------
+  const n = BR_TERRAIN_CELLS;
+  const cv = n + 1;
+  const span = BR_HALF * 2;
+  const heights = new Float32Array(cv * cv); // row-major [z][x]
+  for (let j = 0; j < cv; j++) {
+    for (let i = 0; i < cv; i++) {
+      const x = -BR_HALF + (i / n) * span;
+      const z = -BR_HALF + (j / n) * span;
+      heights[j * cv + i] = brHeight(x, z);
+    }
+  }
+  const geo = new THREE.PlaneGeometry(span, span, n, n);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const col = new THREE.Color();
+  const cGrass = new THREE.Color(0x3f7a3a);
+  const cGrass2 = new THREE.Color(0x5d9a4a);
+  const cDirt = new THREE.Color(0x8a6a42);
+  const cRock = new THREE.Color(0x6a6a72);
+  const cSand = new THREE.Color(0xc2b078);
+  // city district occupies the north-east quadrant — tint its ground darker asphalt
+  const inCity = (x: number, z: number) => x > 10 && x < 230 && z > -60 && z < 190;
+  for (let i = 0; i < pos.count; i++) {
+    const lx = pos.getX(i);
+    const lz = pos.getZ(i);
+    const gx = lx;
+    const gz = lz;
+    const gi = Math.min(n, Math.max(0, Math.round(((gx + BR_HALF) / span) * n)));
+    const gj = Math.min(n, Math.max(0, Math.round(((gz + BR_HALF) / span) * n)));
+    const h = heights[gj * cv + gi];
+    pos.setY(i, h);
+    const hl = heights[gj * cv + Math.max(0, gi - 1)];
+    const hr = heights[gj * cv + Math.min(n, gi + 1)];
+    const hd = heights[Math.max(0, gj - 1) * cv + gi];
+    const hu = heights[Math.min(n, gj + 1) * cv + gi];
+    const slope = Math.sqrt((hr - hl) * (hr - hl) + (hu - hd) * (hu - hd)) / ((span / n) * 2);
+    const patch = Math.sin(gx * 0.05 + gz * 0.043) * Math.cos(gx * 0.031 - gz * 0.06);
+    if (inCity(gx, gz)) {
+      col.setHex(0x3c4048).offsetHSL(0, 0, patch * 0.02);
+    } else if (slope > 0.55) {
+      col.copy(cRock).offsetHSL(0, 0, patch * 0.03);
+    } else if (h < -2.5) {
+      col.copy(cSand);
+    } else {
+      col.copy(patch > 0.15 ? cGrass2 : cGrass).offsetHSL(0, 0, patch * 0.04);
+      if (patch < -0.55) col.lerp(cDirt, 0.55);
+    }
+    colors[i * 3] = col.r;
+    colors[i * 3 + 1] = col.g;
+    colors[i * 3 + 2] = col.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0.02 });
+  disposables.push(terrainMat);
+  const terrain = new THREE.Mesh(geo, terrainMat);
+  terrain.receiveShadow = true;
+  terrain.userData.mbStatic = true;
+  b.root.add(terrain);
+  // Rapier heightfield wants column-major heights (transpose of row-major grid)
+  const pheights = new Float32Array(cv * cv);
+  for (let j = 0; j < cv; j++) for (let i = 0; i < cv; i++) pheights[i * cv + j] = heights[j * cv + i];
+  b.physics.addHeightfield(0, 0, 0, n, n, pheights, span, 1, span);
+  b.setBounds(BR_HALF, BR_HALF);
+  b.result.killY = -22;
+
+  // invisible boundary walls so nobody leaves the island
+  const wallH = 30;
+  const mkWall = (cx: number, cz: number, hx: number, hz: number) => {
+    b.staticBox(cx, wallH / 2 - 4, cz, hx, wallH / 2 + 4, hz);
+    const m = new THREE.Mesh(new THREE.BoxGeometry(hx * 2, wallH, hz * 2), b.mats.darkMetal);
+    m.position.set(cx, wallH / 2 - 4, cz);
+    m.visible = false;
+    b.root.add(m);
+  };
+  mkWall(0, -BR_HALF - 1, BR_HALF + 2, 1);
+  mkWall(0, BR_HALF + 1, BR_HALF + 2, 1);
+  mkWall(-BR_HALF - 1, 0, 1, BR_HALF + 2);
+  mkWall(BR_HALF + 1, 0, 1, BR_HALF + 2);
+
+  // distant mountain silhouettes (visual only, outside the playfield)
+  const mtnMat = new THREE.MeshStandardMaterial({ color: 0x2c3a4a, roughness: 1, flatShading: true });
+  disposables.push(mtnMat);
+  for (let i = 0; i < 26; i++) {
+    const a = (i / 26) * Math.PI * 2 + rand() * 0.2;
+    const r = BR_HALF + randRange(40, 160);
+    const h = randRange(60, 190);
+    const rad = randRange(50, 110);
+    const m = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 7), mtnMat);
+    m.position.set(Math.cos(a) * r, h / 2 - 30, Math.sin(a) * r);
+    m.rotation.y = rand() * Math.PI;
+    b.root.add(m);
+  }
+
+  // ---- CITY DISTRICT: street grid of buildings ------------------------------
+  // district rect: x 10..230, z -60..190 ; blocks 26m, streets 8m
+  const cityBuildings: { x: number; z: number; w: number; d: number; h: number; tower: boolean }[] = [];
+  const bx0 = 22;
+  const bz0 = -48;
+  const cell = 34;
+  for (let gx = 0; gx < 6; gx++) {
+    for (let gz = 0; gz < 7; gz++) {
+      const cx = bx0 + gx * cell + randRange(-3, 3);
+      const cz = bz0 + gz * cell + randRange(-3, 3);
+      const w = randRange(13, 21);
+      const d = randRange(13, 21);
+      const dcx = cx - 120;
+      const dcz = cz + 20;
+      const tower = Math.hypot(dcx, dcz) < 70 && rand() < 0.6;
+      const h = tower ? randRange(34, 58) : randRange(9, 26);
+      cityBuildings.push({ x: cx, z: cz, w, d, h, tower });
+      // occasionally a second smaller annex
+      if (!tower && rand() < 0.3) {
+        cityBuildings.push({
+          x: cx + randRange(-8, 8),
+          z: cz + randRange(-8, 8),
+          w: randRange(7, 11),
+          d: randRange(7, 11),
+          h: randRange(5, 12),
+          tower: false,
+        });
+      }
+    }
+  }
+  const winMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false });
+  disposables.push(winMat);
+  for (const bd of cityBuildings) {
+    const gy = brHeight(bd.x, bd.z);
+    const mat = bd.tower ? b.mats.darkMetal : rand() < 0.5 ? b.mats.panelDark : b.mats.panelLight;
+    b.box(bd.w, bd.h, bd.d, bd.x, gy + bd.h / 2, bd.z, mat, { rounded: 0.15, collide: true });
+    // roof cap + antenna on towers
+    b.box(bd.w + 0.5, 0.5, bd.d + 0.5, bd.x, gy + bd.h + 0.2, bd.z, b.mats.steel, { rounded: 0.08, collide: false });
+    if (bd.tower) {
+      b.cyl(0.12, 0.2, randRange(4, 9), bd.x + bd.w * 0.2, gy + bd.h + 3, bd.z - bd.d * 0.15, b.mats.steel, 6);
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), winMat);
+      beacon.position.set(bd.x + bd.w * 0.2, gy + bd.h + randRange(6, 10), bd.z - bd.d * 0.15);
+      beacon.userData.mbDynamic = true;
+      b.root.add(beacon);
+    }
+    // emissive window strips on two faces (visual only, merged by bake)
+    const rows = Math.max(2, Math.floor(bd.h / 4));
+    for (let r = 0; r < rows; r++) {
+      if (rand() < 0.35) continue;
+      const wy = gy + 2.4 + r * 3.6;
+      if (wy > gy + bd.h - 1.4) break;
+      const stripW = bd.w * randRange(0.45, 0.8);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(stripW, 0.5, 0.12), winMat);
+      strip.position.set(bd.x + randRange(-bd.w * 0.15, bd.w * 0.15), wy, bd.z + bd.d / 2 + 0.08);
+      strip.userData.mbStatic = true;
+      strip.castShadow = false;
+      b.root.add(strip);
+      if (rand() < 0.5) {
+        const strip2 = strip.clone();
+        strip2.position.z = bd.z - bd.d / 2 - 0.08;
+        b.root.add(strip2);
+      }
+    }
+    // street-level awning / crate clutter
+    if (rand() < 0.6) {
+      b.box(randRange(1.4, 2.6), randRange(0.8, 1.6), randRange(1.4, 2.6),
+        bd.x + randRange(-bd.w * 0.4, bd.w * 0.4), gy + 0.6, bd.z + bd.d / 2 + randRange(2, 5),
+        b.mats.hazard, { rounded: 0.08 });
+    }
+  }
+  // a few destroyed/half buildings for cover variety
+  for (let i = 0; i < 14; i++) {
+    const x = randRange(0, 230);
+    const z = randRange(-50, 180);
+    const gy = brHeight(x, z);
+    const w = randRange(8, 14);
+    const h = randRange(3, 8);
+    b.box(w, h, randRange(8, 14), x, gy + h / 2, z, b.mats.panelDark, { rounded: 0.1, rotY: rand() * Math.PI, collide: true });
+  }
+
+  // ---- WILDERNESS: forests, rocks, cliffs -----------------------------------
+  const treeTrunkGeo = new THREE.CylinderGeometry(0.28, 0.42, 3.4, 7);
+  const treeTopGeo = new THREE.ConeGeometry(2.1, 5.4, 8);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5a4028, roughness: 1 });
+  const leafMat = new THREE.MeshStandardMaterial({ color: 0x2e6b34, roughness: 0.9, flatShading: true });
+  const leafMat2 = new THREE.MeshStandardMaterial({ color: 0x3f8a44, roughness: 0.9, flatShading: true });
+  disposables.push(trunkMat, leafMat, leafMat2);
+  const treePts: { x: number; y: number; z: number; s: number; m: THREE.Material }[] = [];
+  let guard = 0;
+  while (treePts.length < 420 && guard++ < 4000) {
+    const x = randRange(-BR_HALF + 12, BR_HALF - 12);
+    const z = randRange(-BR_HALF + 12, BR_HALF - 12);
+    if (inCity(x, z)) continue;
+    if (Math.hypot(x - 120, z + 20) < 46) continue; // keep city clear
+    const h = brHeight(x, z);
+    if (h < -2) continue;
+    treePts.push({ x, y: h, z, s: randRange(0.8, 1.9), m: rand() < 0.5 ? leafMat : leafMat2 });
+    // trunk collider (thin)
+    b.staticCyl(x, h + 1.7 * 1.0, z, 1.7, 0.42);
+  }
+  // instanced trees
+  const trunks = new THREE.InstancedMesh(treeTrunkGeo, trunkMat, treePts.length);
+  const tops = new THREE.InstancedMesh(treeTopGeo, leafMat, treePts.length);
+  const _m = new THREE.Matrix4();
+  const _q = new THREE.Quaternion();
+  const _e = new THREE.Euler();
+  const _s = new THREE.Vector3();
+  const _p = new THREE.Vector3();
+  const _c = new THREE.Color();
+  treePts.forEach((t, i) => {
+    _e.set(0, rand() * Math.PI * 2, 0);
+    _q.setFromEuler(_e);
+    _s.setScalar(t.s);
+    _p.set(t.x, t.y + 1.7 * t.s, t.z);
+    _m.compose(_p, _q, _s);
+    trunks.setMatrixAt(i, _m);
+    _p.set(t.x, t.y + (3.4 + 2.2) * t.s, t.z);
+    _m.compose(_p, _q, _s);
+    tops.setMatrixAt(i, _m);
+    tops.setColorAt(i, _c.set(t.m === leafMat ? 0x2e6b34 : 0x3f8a44).offsetHSL(0, 0, (rand() - 0.5) * 0.08));
+  });
+  trunks.castShadow = tops.castShadow = true;
+  trunks.receiveShadow = tops.receiveShadow = true;
+  trunks.userData.mbDynamic = true;
+  tops.userData.mbDynamic = true;
+  b.root.add(trunks, tops);
+
+  // rocks / boulders
+  const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x77777f, roughness: 0.95, flatShading: true });
+  disposables.push(rockMat);
+  const rockPts: { x: number; y: number; z: number; s: number }[] = [];
+  guard = 0;
+  while (rockPts.length < 140 && guard++ < 2000) {
+    const x = randRange(-BR_HALF + 10, BR_HALF - 10);
+    const z = randRange(-BR_HALF + 10, BR_HALF - 10);
+    if (Math.hypot(x - 120, z + 20) < 40) continue;
+    const h = brHeight(x, z);
+    if (h < -2.5) continue;
+    rockPts.push({ x, y: h, z, s: randRange(0.7, 3.4) });
+    b.staticBox(x, h + 0.5, z, 1.1 * rockPts[rockPts.length - 1].s * 0.5 + 0.4, 0.8, 1.1 * rockPts[rockPts.length - 1].s * 0.5 + 0.4);
+  }
+  const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPts.length);
+  rockPts.forEach((t, i) => {
+    _e.set(rand() * 0.6, rand() * Math.PI * 2, rand() * 0.6);
+    _q.setFromEuler(_e);
+    _s.set(t.s, t.s * randRange(0.6, 1), t.s);
+    _p.set(t.x, t.y + t.s * 0.25, t.z);
+    _m.compose(_p, _q, _s);
+    rocks.setMatrixAt(i, _m);
+    _c.setHSL(0.6, 0.04, 0.42 + rand() * 0.18);
+    rocks.setColorAt(i, _c);
+  });
+  rocks.castShadow = rocks.receiveShadow = true;
+  rocks.userData.mbDynamic = true;
+  b.root.add(rocks);
+
+  // ---- LOOT CHESTS -----------------------------------------------------------
+  const chestSpots: [number, number, number][] = [];
+  guard = 0;
+  const wantChests = 56;
+  while (chestSpots.length < wantChests && guard++ < 4000) {
+    let x: number, z: number;
+    if (rand() < 0.62) {
+      x = randRange(15, 225);
+      z = randRange(-55, 185);
+    } else {
+      x = randRange(-BR_HALF + 15, BR_HALF - 15);
+      z = randRange(-BR_HALF + 15, BR_HALF - 15);
+      if (Math.hypot(x - 120, z + 20) < 45) continue;
+    }
+    const h = brHeight(x, z);
+    if (h < -2) continue;
+    if (chestSpots.some((c) => Math.hypot(c[0] - x, c[2] - z) < 9)) continue;
+    chestSpots.push([x, h, z]);
+  }
+  // instanced chest: body + lid + glow core (opened → scaled to 0 by the mode)
+  const chestGroup = new THREE.Group();
+  chestGroup.name = 'brChests';
+  const bodyGeo = new THREE.BoxGeometry(1.1, 0.7, 0.75);
+  const lidGeo = new THREE.BoxGeometry(1.14, 0.3, 0.78);
+  const glowGeo = new THREE.OctahedronGeometry(0.3, 0);
+  const chestBodyMat = new THREE.MeshStandardMaterial({ color: 0x6a4a20, metalness: 0.55, roughness: 0.5, emissive: 0xff9a2e, emissiveIntensity: 0.22 });
+  const chestLidMat = new THREE.MeshStandardMaterial({ color: 0x8a5a28, metalness: 0.6, roughness: 0.45, emissive: 0xff9a2e, emissiveIntensity: 0.3 });
+  const chestGlowMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false });
+  disposables.push(chestBodyMat, chestLidMat, chestGlowMat);
+  const nCh = chestSpots.length;
+  const chestBody = new THREE.InstancedMesh(bodyGeo, chestBodyMat, nCh);
+  const chestLid = new THREE.InstancedMesh(lidGeo, chestLidMat, nCh);
+  const chestGlow = new THREE.InstancedMesh(glowGeo, chestGlowMat, nCh);
+  chestSpots.forEach((c, i) => {
+    _e.set(0, rand() * Math.PI * 2, 0);
+    _q.setFromEuler(_e);
+    _s.setScalar(1);
+    _p.set(c[0], c[1] + 0.42, c[2]);
+    _m.compose(_p, _q, _s);
+    chestBody.setMatrixAt(i, _m);
+    _p.set(c[0], c[1] + 0.92, c[2]);
+    _m.compose(_p, _q, _s);
+    chestLid.setMatrixAt(i, _m);
+    _p.set(c[0], c[1] + 1.5 + Math.sin(i) * 0.15, c[2]);
+    _s.setScalar(1);
+    _m.compose(_p, _q, _s);
+    chestGlow.setMatrixAt(i, _m);
+  });
+  chestBody.castShadow = chestLid.castShadow = true;
+  chestBody.receiveShadow = true;
+  chestBody.userData.mbDynamic = true;
+  chestLid.userData.mbDynamic = true;
+  chestGlow.userData.mbDynamic = true;
+  chestGroup.add(chestBody, chestLid, chestGlow);
+  chestGroup.userData.brChests = { body: chestBody, lid: chestLid, glow: chestGlow, count: nCh };
+  b.root.add(chestGroup);
+  b.result.chests = chestSpots.map((c) => [c[0], c[1] + 0.6, c[2]] as [number, number, number]);
+  for (const c of chestSpots) b.spawn(c[0], c[1] + 0.1, c[2], rand() * Math.PI * 2, 'any');
+
+  // ---- RESOURCE SHARDS (magnet-gathered building materials) ------------------
+  const shardSpots: [number, number, number][] = [];
+  guard = 0;
+  const wantShards = 280;
+  while (shardSpots.length < wantShards && guard++ < 6000) {
+    const x = randRange(-BR_HALF + 10, BR_HALF - 10);
+    const z = randRange(-BR_HALF + 10, BR_HALF - 10);
+    const h = brHeight(x, z);
+    if (h < -2) continue;
+    shardSpots.push([x, h + randRange(0.7, 1.6), z]);
+  }
+  const shardGeo = new THREE.OctahedronGeometry(0.32, 0);
+  const shardMat = new THREE.MeshStandardMaterial({ color: 0x9be8ff, emissive: 0x2fb8e8, emissiveIntensity: 0.9, metalness: 0.4, roughness: 0.3, toneMapped: false });
+  disposables.push(shardMat);
+  const shards = new THREE.InstancedMesh(shardGeo, shardMat, shardSpots.length);
+  shardSpots.forEach((s, i) => {
+    _e.set(rand() * 0.8, rand() * Math.PI * 2, rand() * 0.8);
+    _q.setFromEuler(_e);
+    _s.setScalar(randRange(0.7, 1.3));
+    _p.set(s[0], s[1], s[2]);
+    _m.compose(_p, _q, _s);
+    shards.setMatrixAt(i, _m);
+  });
+  shards.userData.mbDynamic = true;
+  const shardGroup = new THREE.Group();
+  shardGroup.name = 'brShards';
+  shardGroup.add(shards);
+  shardGroup.userData.brShards = { mesh: shards, count: shardSpots.length };
+  b.root.add(shardGroup);
+  b.result.magnetSpecs.push(
+    ...shardSpots.slice(0, 60).map((s) => ({
+      type: 'debris' as const,
+      weight: 'light' as const,
+      position: s,
+      half: [0.3, 0.3, 0.3] as [number, number, number],
+      fixed: true,
+      color: 0x9be8ff,
+      label: 'RESOURCE',
+    })),
+  );
+
+  // ---- MAGNET CRATES (physics toys) ------------------------------------------
+  const crateSpots: [number, number, number][] = [];
+  guard = 0;
+  while (crateSpots.length < 36 && guard++ < 2000) {
+    const x = randRange(-BR_HALF + 20, BR_HALF - 20);
+    const z = randRange(-BR_HALF + 20, BR_HALF - 20);
+    const h = brHeight(x, z);
+    if (h < -2 || inCity(x, z)) continue;
+    crateSpots.push([x, h + 0.8, z]);
+  }
+  for (const c of crateSpots) {
+    b.mag({
+      type: 'crate',
+      weight: rand() < 0.7 ? 'light' : 'medium',
+      position: c,
+      half: [0.7, 0.7, 0.7],
+      fixed: false,
+      color: rand() < 0.5 ? 0x9be8ff : 0xffa42e,
+      label: 'SUPPLY CRATE',
+    });
+  }
+
+  // ---- DROP POINTS + SKY BUNDLE RAILS ----------------------------------------
+  const dropPts: { pos: [number, number, number]; a: [number, number, number]; b: [number, number, number] }[] = [];
+  const bundle = { x: 0, y: 165, z: 0 };
+  guard = 0;
+  const minSep = 13;
+  while (dropPts.length < dropCount && guard++ < dropCount * 40) {
+    const x = randRange(-BR_HALF + 24, BR_HALF - 24);
+    const z = randRange(-BR_HALF + 24, BR_HALF - 24);
+    const h = brHeight(x, z);
+    if (h < -2) continue;
+    if (dropPts.some((d) => Math.hypot(d.pos[0] - x, d.pos[2] - z) < minSep)) continue;
+    // sky end: tight cluster around the bundle point so all rails share one trunk
+    const a: [number, number, number] = [
+      bundle.x + randRange(-7, 7),
+      bundle.y + randRange(-5, 7),
+      bundle.z + randRange(-7, 7),
+    ];
+    dropPts.push({ pos: [x, h + 0.15, z], a, b: [x, h + 0.4, z] });
+  }
+  // merged rail visuals: one draw call for cores, one for halos
+  const railCoreGeos: THREE.BufferGeometry[] = [];
+  const railHaloGeos: THREE.BufferGeometry[] = [];
+  const UP = new THREE.Vector3(0, 1, 0);
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  for (const d of dropPts) {
+    va.set(d.a[0], d.a[1], d.a[2]);
+    vb.set(d.b[0], d.b[1] + 30, d.b[2]); // rails visibly overshoot the ground then players drop off
+    const len = va.distanceTo(vb);
+    const mid = va.clone().add(vb).multiplyScalar(0.5);
+    const dir = vb.clone().sub(va).normalize();
+    const core = new THREE.CylinderGeometry(0.07, 0.07, len, 6);
+    core.translate(0, len / 2, 0);
+    const q = new THREE.Quaternion().setFromUnitVectors(UP, dir);
+    const m = new THREE.Matrix4().compose(mid.clone().sub(dir.clone().multiplyScalar(len / 2)), q, new THREE.Vector3(1, 1, 1));
+    core.applyMatrix4(m);
+    railCoreGeos.push(core);
+    const halo = new THREE.CylinderGeometry(0.16, 0.16, len, 6, 1, true);
+    halo.translate(0, len / 2, 0);
+    halo.applyMatrix4(m);
+    railHaloGeos.push(halo);
+  }
+  const mergedCore = mergeGeometries(railCoreGeos, false);
+  const mergedHalo = mergeGeometries(railHaloGeos, false);
+  for (const g of railCoreGeos) g.dispose();
+  for (const g of railHaloGeos) g.dispose();
+  if (mergedCore && mergedHalo) {
+    const coreMesh = new THREE.Mesh(mergedCore, b.mats.accent);
+    coreMesh.userData.mbStatic = true;
+    b.root.add(coreMesh);
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0x2fe6ff, transparent: true, opacity: 0.14, blending: THREE.AdditiveBlending,
+      depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
+    });
+    disposables.push(haloMat);
+    const haloMesh = new THREE.Mesh(mergedHalo, haloMat);
+    haloMesh.userData.mbStatic = true;
+    b.root.add(haloMesh);
+  } else {
+    mergedCore?.dispose();
+    mergedHalo?.dispose();
+  }
+
+  // sky bundle anchor: glowing platform + slowly rotating rings at the rail origin
+  const anchor = new THREE.Group();
+  anchor.position.set(bundle.x, bundle.y, bundle.z);
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(9, 11, 1.6, 24), b.mats.darkMetal);
+  disc.position.y = -2;
+  anchor.add(disc);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x2fe6ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+  disposables.push(ringMat);
+  const ring1 = new THREE.Mesh(new THREE.TorusGeometry(10, 0.35, 8, 48), ringMat);
+  ring1.rotation.x = Math.PI / 2;
+  anchor.add(ring1);
+  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(6.5, 0.22, 8, 40), ringMat);
+  ring2.rotation.x = Math.PI / 2;
+  ring2.position.y = -4;
+  anchor.add(ring2);
+  const beamMat = new THREE.MeshBasicMaterial({ color: 0x2fe6ff, transparent: true, opacity: 0.1, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+  disposables.push(beamMat);
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 4.5, 60, 16, 1, true), beamMat);
+  beam.position.y = -30;
+  anchor.add(beam);
+  anchor.userData.mbDynamic = true;
+  b.root.add(anchor);
+  const prevUpdate = b.result.update;
+  b.result.update = (dt, elapsed) => {
+    prevUpdate?.(dt, elapsed);
+    ring1.rotation.z = elapsed * 0.35;
+    ring2.rotation.z = -elapsed * 0.5;
+    beam.rotation.y = elapsed * 0.2;
+    ringMat.opacity = 0.4 + Math.sin(elapsed * 2.2) * 0.15;
+  };
+
+  b.result.dropPoints = dropPts;
+};
+
+// ===========================================================================
+
+export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, opts?: { dropCount?: number }): BuiltMap => {
   let result: MapBuildResult;
   let b: MapBuilder;
   const disposables: (THREE.Material | THREE.Texture)[] = [];
@@ -3632,6 +4127,22 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld): 
       const t = kitThemes[id];
       b = new MapBuilder(scene, physics, t, t.scale);
       buildKitMap(id, b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'battleroyale': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0x54e0a0,
+        sunDir: [0.4, 0.8, 0.35],
+        ambientColor: 0x7a9a6a,
+        sunColor: 0xfff0d0,
+        fogColor: 0x9ac8a0,
+        fogDensity: 0.0016,
+        skyTop: 0x0a2418,
+        skyBottom: 0xcfe8b0,
+        killY: -22,
+      }, 1);
+      buildBattleRoyale(b, disposables, opts?.dropCount ?? 120);
       result = b.finish();
       break;
     }

@@ -7,6 +7,7 @@ import type {
   NetLoadout,
   NetPracticeMsg,
   NetPracticePose,
+  NetSeatInfo,
   NetSnapshot,
   OnlineChatMsg,
   OnlineConfig,
@@ -35,6 +36,8 @@ export interface NetCallbacks {
   onError?(msg: string, code?: string): void;
   onPracticePose?(peerId: string, pose: NetPracticePose): void;
   onPractice?(msg: NetPracticeMsg, from: string): void;
+  /** BATTLE ROYALE: a guest dropped into a running match (host spawns their avatar). */
+  onSeatJoin?(seat: NetSeatInfo): void;
 }
 
 export class NetClient {
@@ -297,6 +300,9 @@ export class NetClient {
           this.cb.onPracticePose?.(from, data as unknown as NetPracticePose);
         } else if (data.t === 'practice') {
           this.cb.onPractice?.(data as unknown as NetPracticeMsg, from);
+        } else if (data.t === 'seatJoin') {
+          const seat = data.seat as NetSeatInfo | undefined;
+          if (seat && typeof seat.peerId === 'string') this.cb.onSeatJoin?.(seat);
         }
         return;
       }
@@ -339,8 +345,8 @@ export class NetClient {
     this.sendRaw({ t: 'join', code: clean, name, loadout });
   }
 
-  quickJoin(name: string, loadout: NetLoadout): void {
-    this.sendRaw({ t: 'quickJoin', name, loadout });
+  quickJoin(name: string, loadout: NetLoadout, mode?: string): void {
+    this.sendRaw(mode ? { t: 'quickJoin', name, loadout, mode } : { t: 'quickJoin', name, loadout });
   }
 
   leaveRoom(): void {

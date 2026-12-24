@@ -48,6 +48,8 @@ export interface ModeHost {
   storyCourse?: import('../story/StageCourse').StageCourse | null;
   /** UI language ('ja' | 'en') for localized mode text. */
   lang?: string;
+  /** BATTLE ROYALE: grant a weapon id into a slot (chest loot). Implemented by Match. */
+  grantWeapon?(p: Player, weaponId: import('../../shared/types').WeaponId, slot: 0 | 1): void;
 }
 
 /** Host-side bot context for CORE CONVOY (next objective + pushable core). */
@@ -94,6 +96,16 @@ export interface ModeRuntime {
   onSlabEnter?(index: number, enemyCount: number): void;
   /** Challenge modes: numeric result for MatchResult.challenge (waves cleared / bosses downed). */
   getChallengeResult?(): number;
+  /** BATTLE ROYALE: true while the player is still on the descent rail (input ignored). */
+  blocksControl?(p: Player): boolean;
+  /** BATTLE ROYALE: context interact — open a loot chest or place a build piece. Returns true when consumed. */
+  tryInteract?(p: Player): boolean;
+  /** BATTLE ROYALE: cycle the local player's build piece (wall/floor/block). */
+  cycleBuild?(p: Player): void;
+  /** BATTLE ROYALE: a human joined mid-match — give them a drop-in descent. */
+  onLateJoin?(p: Player): void;
+  /** BATTLE ROYALE: assign final placements before the result is built. */
+  finalizePlaces?(): void;
   dispose(): void;
 }
 
@@ -1977,6 +1989,503 @@ class DominionMode implements ModeRuntime {
 
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// BATTLE ROYALE — drop-in royale: bundled-rail descent, loot, resources, build
+// ---------------------------------------------------------------------------
+
+interface BrDrop {
+  t: number;
+  dur: number;
+  ax: number; ay: number; az: number;
+  bx: number; by: number; bz: number;
+  sway: number;
+  landed: boolean;
+}
+
+interface BrChestView {
+  body: THREE.InstancedMesh;
+  lid: THREE.InstancedMesh;
+  glow: THREE.InstancedMesh;
+  count: number;
+}
+
+interface BrShardView {
+  mesh: THREE.InstancedMesh;
+  count: number;
+}
+
+interface BrStruct {
+  owner: number;
+  x: number; y: number; z: number;
+  rotY: number;
+  kind: 0 | 1 | 2; // 0 wall, 1 floor, 2 block
+}
+
+const BR_BUILD_DEFS = [
+  { kind: 0 as const, label: 'WALL', cost: 8, w: 4, h: 3, d: 0.4 },
+  { kind: 1 as const, label: 'FLOOR', cost: 10, w: 4, h: 0.3, d: 4 },
+  { kind: 2 as const, label: 'BLOCK', cost: 4, w: 1.5, h: 1.5, d: 1.5 },
+];
+const BR_CHEST_WEAPONS = ['vector', 'smg', 'carbine', 'scatter', 'disc', 'lobber', 'flak', 'resonance', 'reclaimer', 'spear', 'hammer', 'scythe', 'axe', 'blade', 'gauntlets'] as const;
+
+class BattleroyaleMode implements ModeRuntime {
+  readonly id: ModeId = 'battleroyale';
+  objective = 'LAST ONE STANDING — drop in, loot chests, gather resources, build cover.';
+  hudNote = '';
+  private host: ModeHost;
+  private drops = new Map<number, BrDrop>();
+  private chestView: BrChestView | null = null;
+  private shardView: BrShardView | null = null;
+  private opened = new Set<number>();
+  private shardPos: THREE.Vector3[] = [];
+  private shardVel: THREE.Vector3[] = [];
+  private shardTaken: boolean[] = [];
+  private structs: BrStruct[] = [];
+  private structMeshes: THREE.Mesh[] = [];
+  private zoneMeshes: THREE.Object3D[] = [];
+  private zone = { cx: 0, cz: 0, r: 9999, ncx: 0, ncz: 0, nr: 9999, phase: 0, t: 0, shrinkAt: 30 };
+  private placeCounter = 0;
+  private totalPlayers = 0;
+  private zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+  private _m = new THREE.Matrix4();
+  private _q = new THREE.Quaternion();
+  private _e = new THREE.Euler();
+  private _s = new THREE.Vector3(1, 1, 1);
+  private _p = new THREE.Vector3();
+  private _v = new THREE.Vector3();
+  private rayOrigin = new THREE.Vector3();
+  private rayDir = new THREE.Vector3();
+
+  constructor(host: ModeHost) {
+    this.host = host;
+    const pts = host.mapResult.dropPoints ?? [];
+    // human drop indices mirror the seat order every client sees (host=0, guests=seat idx,
+    // bots trail behind all humans)
+    let humanIdx = 0;
+    let botIdx = 0;
+    const humans = host.players.filter((p) => !p.isBot).length;
+    this.totalPlayers = host.players.length;
+    this.placeCounter = host.players.length;
+    const bounds = host.mapResult.bounds;
+    this.zone.cx = (bounds.minX + bounds.maxX) / 2;
+    this.zone.cz = (bounds.minZ + bounds.maxZ) / 2;
+    this.zone.r = Math.max(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ) * 0.72;
+    this.zone.ncx = this.zone.cx;
+    this.zone.ncz = this.zone.cz;
+    this.zone.nr = this.zone.r;
+
+    for (const p of host.players) {
+      let idx: number;
+      if (p.isBot) idx = humans + botIdx++;
+      else idx = humanIdx++;
+      const pt = pts[idx % Math.max(1, pts.length)];
+      if (!pt) continue;
+      p.battleDrop = idx % Math.max(1, pts.length);
+      const dur = 11 + ((idx * 37) % 7); // staggered descent times 11..17s
+      this.drops.set(p.id, {
+        t: 0, dur,
+        ax: pt.a[0], ay: pt.a[1], az: pt.a[2],
+        bx: pt.b[0], by: pt.b[1], bz: pt.b[2],
+        sway: idx * 1.7, landed: false,
+      });
+      p.position.set(pt.a[0], pt.a[1], pt.a[2]);
+      p.prevPosition.copy(p.position);
+      p.velocity.set(0, -6, 0);
+      p.grounded = false;
+      p.yaw = Math.atan2(-(pt.b[0] - pt.a[0]), -(pt.b[2] - pt.a[2]));
+      p.modelYaw = p.yaw + Math.PI;
+    }
+
+    // locate the chest + shard instanced views built by the map
+    host.scene.traverse((o) => {
+      if (o.name === 'brChests') this.chestView = o.userData.brChests as BrChestView;
+      if (o.name === 'brShards') {
+        this.shardView = o.userData.brShards as BrShardView;
+        // shard world positions are recovered from the instanced matrices
+        const im = this.shardView.mesh;
+        for (let i = 0; i < this.shardView.count; i++) {
+          im.getMatrixAt(i, this._m);
+          this._p.setFromMatrixPosition(this._m);
+          this.shardPos.push(this._p.clone());
+          this.shardVel.push(new THREE.Vector3());
+          this.shardTaken.push(false);
+        }
+      }
+    });
+
+    this.buildZoneVisual();
+    host.announce('BATTLE ROYALE — DEPLOYING FROM SKY BUNDLE', '#54e0a0');
+  }
+
+  /** Late joiner (mid-match drop-in): fast descent onto a free-ish drop point. */
+  onLateJoin(p: Player): void {
+    const pts = this.host.mapResult.dropPoints ?? [];
+    if (!pts.length) return;
+    const idx = Math.floor(Math.random() * pts.length);
+    const pt = pts[idx];
+    p.battleDrop = idx;
+    p.battleRes = 10;
+    this.drops.set(p.id, {
+      t: 0, dur: 7,
+      ax: pt.a[0], ay: pt.a[1], az: pt.a[2],
+      bx: pt.b[0], by: pt.b[1], bz: pt.b[2],
+      sway: Math.random() * 6, landed: false,
+    });
+    p.position.set(pt.a[0], pt.a[1], pt.a[2]);
+    p.prevPosition.copy(p.position);
+    p.velocity.set(0, -8, 0);
+    p.grounded = false;
+    p.noRespawn = true;
+    this.totalPlayers++;
+    this.host.announce(`${p.name} dropped in`, '#ffd27a');
+  }
+
+  blocksControl(p: Player): boolean {
+    const d = this.drops.get(p.id);
+    return !!d && !d.landed;
+  }
+
+  private buildZoneVisual(): void {
+    const sc = this.host.mapResult.scale || 1;
+    const r0 = this.zone.nr * sc;
+    const mk = (radius: number, color: number, opacity: number, tag: string) => {
+      const m = new THREE.Mesh(
+        new THREE.RingGeometry(radius * 0.985, radius, 64),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }),
+      );
+      m.rotation.x = -Math.PI / 2;
+      m.position.y = 0.6;
+      m.userData.brZone = tag;
+      m.userData.brBase = radius;
+      this.host.scene.add(m);
+      this.zoneMeshes.push(m);
+      return m;
+    };
+    mk(r0 * 1.22, 0xff5f5f, 0.14, 'outer'); // danger rim just outside the safe circle
+    mk(r0, 0x54e0a0, 0.24, 'inner'); // safe circle edge
+    const wall = new THREE.Mesh(
+      new THREE.CylinderGeometry(r0, r0, 140, 48, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x54e0a0, transparent: true, opacity: 0.06, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+    );
+    wall.position.y = 70;
+    wall.userData.brZone = 'wall';
+    wall.userData.brBase = r0;
+    this.host.scene.add(wall);
+    this.zoneMeshes.push(wall);
+  }
+
+  private syncZoneMeshes(): void {
+    const sc = this.host.mapResult.scale || 1;
+    const r = this.zone.nr * sc;
+    for (const m of this.zoneMeshes) {
+      const base = (m.userData.brBase as number) || 1;
+      const k = r / base;
+      m.scale.set(k, 1, k);
+      m.position.x = this.zone.cx * sc;
+      m.position.z = this.zone.cz * sc;
+    }
+  }
+
+  update(dt: number, time: number): void {
+    const host = this.host;
+    // ---- descent rails
+    for (const [id, d] of this.drops) {
+      if (d.landed) continue;
+      const p = host.players.find((pl) => pl.id === id);
+      if (!p || !p.alive) continue;
+      d.t += dt / d.dur;
+      const t = Math.min(1, d.t);
+      const e = t * t * (3 - 2 * t); // smoothstep easing
+      const swayAmp = 3.2 * (1 - t);
+      const px = d.ax + (d.bx - d.ax) * e + Math.sin(time * 1.3 + d.sway) * swayAmp;
+      const pz = d.az + (d.bz - d.az) * e + Math.cos(time * 1.1 + d.sway * 1.3) * swayAmp * 0.7;
+      const py = d.ay + (d.by - d.ay) * e + Math.sin(t * Math.PI) * -8; // dip mid-flight
+      const speed = 14;
+      p.velocity.set((px - p.prevPosition.x) / Math.max(dt, 0.001), (py - p.prevPosition.y) / Math.max(dt, 0.001), (pz - p.prevPosition.z) / Math.max(dt, 0.001));
+      if (p.velocity.length() > speed * 1.6) p.velocity.setLength(speed * 1.6);
+      p.prevPosition.copy(p.position);
+      p.position.set(px, py, pz);
+      p.modelYaw = Math.atan2(-(d.bx - px), -(d.bz - pz)) + Math.PI;
+      p.grounded = false;
+      if (t >= 1) {
+        d.landed = true;
+        p.position.set(d.bx, d.by + 0.9, d.bz);
+        p.prevPosition.copy(p.position);
+        p.velocity.set(0, 0, 0);
+        p.grounded = true;
+        host.effects.burst(p.position, 0xcfe8b0, { count: 16, speed: 3, size: 0.1, life: 0.5 });
+        host.audio.respawn();
+        if (p.isLocal) host.announce('DEPLOYED — FIND A CHEST', '#54e0a0');
+      }
+    }
+
+    // ---- resource shards: magnet gather + walk-over pickup
+    if (this.shardView) {
+      const im = this.shardView.mesh;
+      let dirty = false;
+      for (const p of host.players) {
+        if (!p.alive) continue;
+        const chest = p.getChestPosition(this._v);
+        const gatherR = p.isBot ? 10 : 30;
+        const magnetOn = p.isBot ? true : true; // bots auto-scoop nearby shards
+        for (let i = 0; i < this.shardPos.length; i++) {
+          if (this.shardTaken[i]) continue;
+          const s = this.shardPos[i];
+          const dx = chest.x - s.x;
+          const dy = chest.y - s.y;
+          const dz = chest.z - s.z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < 2.6) {
+            this.collectShard(i, p);
+            dirty = true;
+            continue;
+          }
+          if (magnetOn && d2 < gatherR * gatherR) {
+            const d = Math.sqrt(d2) || 0.001;
+            const pull = p.isBot ? 26 : 34;
+            this.shardVel[i].set((dx / d) * pull, (dy / d) * pull + 2, (dz / d) * pull);
+            s.addScaledVector(this.shardVel[i], dt);
+            this._e.set(time * 2 + i, i, 0);
+            this._q.setFromEuler(this._e);
+            const sc = 1 + Math.sin(time * 3 + i) * 0.15;
+            this._s.setScalar(sc);
+            this._p.copy(s);
+            this._m.compose(this._p, this._q, this._s);
+            im.setMatrixAt(i, this._m);
+            dirty = true;
+          }
+        }
+      }
+      if (dirty) im.instanceMatrix.needsUpdate = true;
+    }
+
+    // ---- bots crack open supply caches they bump into (humans use interact)
+    for (const p of host.players) {
+      if (!p.isBot || !p.alive || this.blocksControl(p)) continue;
+      const ci = this.nearestChest(p, 2.4);
+      if (ci >= 0) this.openChest(ci, p);
+    }
+
+    // ---- zone shrink: 45s cycles, first 7s of each cycle lerps to the next circle
+    this.zone.t += dt;
+    const CYCLE = 45;
+    const SHRINK = 7;
+    const bounds = host.mapResult.bounds;
+    const mapCX = (bounds.minX + bounds.maxX) / 2;
+    const mapCZ = (bounds.minZ + bounds.maxZ) / 2;
+    const cycle = Math.floor(this.zone.t / CYCLE);
+    const ct = this.zone.t % CYCLE;
+    const targetR = Math.max(14, this.zone.r * Math.pow(0.68, cycle));
+    const targetCX = mapCX + Math.sin(cycle * 2.4) * 55;
+    const targetCZ = mapCZ + Math.cos(cycle * 1.9) * 55;
+    if (ct < SHRINK && (this.zone.nr > targetR + 0.5 || Math.hypot(this.zone.cx - targetCX, this.zone.cz - targetCZ) > 0.5)) {
+      const k = Math.min(1, dt / SHRINK * 1.4);
+      this.zone.cx += (targetCX - this.zone.cx) * k;
+      this.zone.cz += (targetCZ - this.zone.cz) * k;
+      this.zone.nr += (targetR - this.zone.nr) * k;
+      if (ct + dt >= SHRINK && this.zone.phase !== cycle) {
+        this.zone.phase = cycle;
+        host.announce('ZONE SHRINKING', '#ff8a7a');
+        host.audio.countdown(true);
+      }
+    }
+    this.syncZoneMeshes();
+
+    // zone damage: outside the circle takes escalating damage
+    const sc = host.mapResult.scale || 1;
+    const dmgR = this.zone.nr * sc;
+    const dmg = 2.5 + cycle * 1.5;
+    for (const p of host.players) {
+      if (!p.alive || this.blocksControl(p)) continue;
+      const dx = p.position.x - this.zone.cx * (this.host.mapResult.scale || 1);
+      const dz = p.position.z - this.zone.cz * (this.host.mapResult.scale || 1);
+      if (Math.hypot(dx, dz) > dmgR) {
+        host.damagePlayer?.(p, dmg * dt, 'ZONE', p.position);
+      }
+    }
+
+    // alive count → hudNote + early win is handled by Match.checkVictory
+    let alive = 0;
+    for (const p of host.players) if (p.alive) alive++;
+    const local = host.local;
+    this.hudNote = `ALIVE ${alive}  ·  RES ${Math.floor(local.battleRes)}  ·  [${BR_BUILD_DEFS[local.battleBuild % 3].label} ${BR_BUILD_DEFS[local.battleBuild % 3].cost}]`;
+    host.score[0] = local.battleRes;
+    host.score[1] = alive;
+  }
+
+  private collectShard(i: number, p: Player): void {
+    if (this.shardTaken[i]) return;
+    this.shardTaken[i] = true;
+    p.battleRes += 1;
+    p.stats.magnetOps += 0.2;
+    if (this.shardView) {
+      this.shardView.mesh.setMatrixAt(i, this.zeroMat);
+      this.shardView.mesh.instanceMatrix.needsUpdate = true;
+    }
+    if (p.isLocal && p.battleRes % 25 === 0) {
+      this.host.announce(`RESOURCES ${Math.floor(p.battleRes)}`, '#9be8ff');
+    }
+  }
+
+  /** Context interact: loot chest first, then place a build piece. */
+  tryInteract(p: Player): boolean {
+    if (!p.alive || this.blocksControl(p)) return false;
+    const host = this.host;
+    const chest = this.nearestChest(p, 2.6);
+    if (chest >= 0) {
+      this.openChest(chest, p);
+      return true;
+    }
+    return this.tryBuild(p);
+  }
+
+  cycleBuild(p: Player): void {
+    p.battleBuild = (p.battleBuild + 1) % 3;
+    const def = BR_BUILD_DEFS[p.battleBuild];
+    if (p.isLocal) this.host.announce(`BUILD — ${def.label} (${def.cost} RES)`, '#9be8ff');
+  }
+
+  private nearestChest(p: Player, maxDist: number): number {
+    const chests = this.host.mapResult.chests ?? [];
+    const c = p.getChestPosition(this._v);
+    let best = -1;
+    let bestD = maxDist;
+    for (let i = 0; i < chests.length; i++) {
+      if (this.opened.has(i)) continue;
+      const ch = chests[i];
+      const d = Math.hypot(ch[0] - c.x, ch[1] - c.y, ch[2] - c.z);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  private openChest(idx: number, p: Player): void {
+    this.opened.add(idx);
+    const chests = this.host.mapResult.chests ?? [];
+    const pos = chests[idx];
+    if (pos && this.chestView) {
+      const { body, lid, glow } = this.chestView;
+      body.setMatrixAt(idx, this.zeroMat);
+      lid.setMatrixAt(idx, this.zeroMat);
+      glow.setMatrixAt(idx, this.zeroMat);
+      body.instanceMatrix.needsUpdate = true;
+      lid.instanceMatrix.needsUpdate = true;
+      glow.instanceMatrix.needsUpdate = true;
+    }
+    const host = this.host;
+    host.effects.burst(new THREE.Vector3(pos?.[0] ?? 0, (pos?.[1] ?? 0) + 0.8, pos?.[2] ?? 0), 0xffd27a, { count: 26, speed: 5, size: 0.12, life: 0.7 });
+    host.audio.land();
+    // loot: a main weapon into the weakest slot + resource cache
+    const roll = Math.random();
+    const wid = BR_CHEST_WEAPONS[Math.floor(Math.random() * BR_CHEST_WEAPONS.length)];
+    const slot: 0 | 1 = p.weapon === 'blade' || p.weapon === 'gauntlets' ? 0 : p.secondary === 'blade' || p.secondary === 'gauntlets' ? 1 : roll < 0.5 ? 0 : 1;
+    host.grantWeapon?.(p, wid as import('../../shared/types').WeaponId, slot);
+    p.battleRes += 15;
+    p.addAbility(35);
+    host.announce(`${p.name} opened a supply cache`, p.isLocal ? '#ffd27a' : '#9bf6ff');
+  }
+
+  private tryBuild(p: Player): boolean {
+    const def = BR_BUILD_DEFS[p.battleBuild % 3];
+    if (p.battleRes < def.cost || p.battleBuilt >= 30 || this.structs.length >= 240) return false;
+    const host = this.host;
+    const eye = p.getEyePosition(this.rayOrigin);
+    const dir = p.forward;
+    const hit = host.physics.raycast(eye, dir, 7.5, p.collider);
+    if (!hit) return false;
+    const pt = hit.point;
+    const sc = host.mapResult.scale || 1;
+    let cx = pt.x;
+    let cy = pt.y;
+    let cz = pt.z;
+    let rotY = 0;
+    if (def.kind === 0) {
+      // wall: stand it on the hit face, snapped to 90°
+      rotY = Math.round(p.yaw / (Math.PI / 2)) * (Math.PI / 2);
+      const n = hit.normal;
+      const flat = Math.abs(n.y) < 0.6;
+      if (!flat) {
+        cx += n.x * (def.d / 2 + 0.05);
+        cz += n.z * (def.d / 2 + 0.05);
+      }
+      cy += def.h / 2 - 0.15;
+    } else if (def.kind === 1) {
+      cy += def.h / 2 + 0.02;
+      rotY = Math.round(p.yaw / (Math.PI / 4)) * (Math.PI / 4);
+    } else {
+      cy += def.h / 2;
+    }
+    // don't build inside the player
+    if (Math.hypot(cx - p.position.x, cz - p.position.z) < 1.4 && Math.abs(cy - (p.position.y + 1)) < 2.2) return false;
+    const hx = (def.w / 2) * sc;
+    const hy = (def.h / 2) * sc;
+    const hz = (def.d / 2) * sc;
+    host.physics.addStaticBox(cx, cy, cz, hx, hy, hz, rotY);
+    const mat = new THREE.MeshStandardMaterial({
+      color: p.team === 0 ? 0x2fe6ff : 0xffa42e,
+      metalness: 0.5, roughness: 0.5, emissive: p.team === 0 ? 0x0a3a44 : 0x3a220a, emissiveIntensity: 0.6,
+    });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(def.w * sc, def.h * sc, def.d * sc), mat);
+    mesh.position.set(cx, cy, cz);
+    mesh.rotation.y = rotY;
+    mesh.castShadow = mesh.receiveShadow = true;
+    host.scene.add(mesh);
+    this.structMeshes.push(mesh);
+    this.structs.push({ owner: p.id, x: cx, y: cy, z: cz, rotY, kind: def.kind });
+    p.battleRes -= def.cost;
+    p.battleBuilt++;
+    host.effects.burst(new THREE.Vector3(cx, cy, cz), p.team === 0 ? 0x2fe6ff : 0xffa42e, { count: 12, speed: 3, size: 0.09, life: 0.4 });
+    if (p.isLocal) host.announce(`${def.label} BUILT — ${Math.floor(p.battleRes)} RES LEFT`, '#9be8ff');
+    return true;
+  }
+
+  onKill(_killer: Player | null, victim: Player): void {
+    if (victim.battlePlace !== 0) return;
+    victim.battlePlace = this.placeCounter--;
+    if (victim.isLocal) this.host.announce(`#${victim.battlePlace} PLACE`, '#ff8a7a');
+  }
+
+  /** Last survivor gets place 1 (called by Match when the match ends). */
+  finalizePlaces(): void {
+    for (const p of this.host.players) {
+      if (p.battlePlace === 0) p.battlePlace = 1;
+    }
+  }
+
+  getNetState(): number[] | null {
+    const sc = this.host.mapResult.scale || 1;
+    const out: number[] = [
+      1, // BR marker
+      this.zone.cx * sc, this.zone.cz * sc, this.zone.nr * sc,
+      this.zone.phase,
+      this.opened.size,
+      this.structs.length,
+      ...[...this.opened],
+    ];
+    for (const s of this.structs) out.push(s.x, s.y, s.z, s.rotY, s.kind);
+    return out;
+  }
+
+  dispose(): void {
+    for (const m of this.zoneMeshes) {
+      m.removeFromParent();
+      (m as THREE.Mesh).geometry?.dispose();
+      ((m as THREE.Mesh).material as THREE.Material)?.dispose();
+    }
+    this.zoneMeshes = [];
+    for (const m of this.structMeshes) {
+      m.removeFromParent();
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    this.structMeshes = [];
+    this.drops.clear();
+  }
+}
+
 export const createMode = (id: ModeId, host: ModeHost): ModeRuntime => {
   switch (id) {
     case 'chase':
@@ -2005,6 +2514,8 @@ export const createMode = (id: ModeId, host: ModeHost): ModeRuntime => {
       return new TrialMode(host);
     case 'base':
       return new BaseHubMode(host);
+    case 'battleroyale':
+      return new BattleroyaleMode(host);
     case 'relay':
     case 'duel':
     case 'mega':

@@ -26,8 +26,8 @@ import type {
 /** Modes playable online (training / sandbox / story / base stay local-only). */
 export type OnlineModeId =
   | 'relay' | 'chase' | 'duel' | 'circuit' | 'mega' | 'free' | 'convoy' | 'titan' | 'dominion'
-  | 'survival' | 'rush';
-export const ONLINE_MODE_ORDER: OnlineModeId[] = ['relay', 'chase', 'duel', 'circuit', 'mega', 'convoy', 'titan', 'dominion', 'survival', 'rush', 'free'];
+  | 'survival' | 'rush' | 'battleroyale';
+export const ONLINE_MODE_ORDER: OnlineModeId[] = ['relay', 'chase', 'duel', 'circuit', 'mega', 'convoy', 'titan', 'dominion', 'survival', 'rush', 'free', 'battleroyale'];
 
 /** Co-op modes: every human shares team 0 and fights the mode's AI enemies.
  *  (TIME TRIAL stays local — its checkpoint markers are not networked.) */
@@ -82,6 +82,8 @@ export interface OnlineConfig {
   public?: boolean;
   /** Fill unoccupied seats with AI bots (default true). */
   fillBots?: boolean;
+  /** BATTLE ROYALE: human seat capacity (29..99, default 29). */
+  maxPlayers?: number;
 }
 
 export interface OnlineMemberView {
@@ -106,6 +108,10 @@ export interface OnlineRoomView {
   capacity: number;
   /** Seats per team (team modes only). */
   teamCapacity: number;
+  /** BATTLE ROYALE: configured human capacity (mirrors config.maxPlayers). */
+  maxPlayers?: number;
+  /** BATTLE ROYALE: lobby auto-start timestamp (server clock, ms). */
+  lobbyEndsAt?: number;
   error: string | null;
 }
 
@@ -232,6 +238,10 @@ export interface NetPlayerState {
   rr?: number;
   /** REVIVAL RAIL: progress along the rail 0..1 (phase 3). */
   rt?: number;
+  /** BATTLE ROYALE: resource count / final placement / build piece index. */
+  brRes?: number;
+  brPlace?: number;
+  brBuild?: number;
 }
 
 export interface NetObjectState {
@@ -327,6 +337,8 @@ export interface NetBoardEntry {
   ability: AbilityId;
   alive: boolean;
   respawn: number;
+  /** BATTLE ROYALE final placement (1 = winner). */
+  place?: number;
 }
 
 export interface NetAnnounce {
@@ -345,6 +357,8 @@ export interface NetResultInfo {
   /** Team modes: winning team, or null when drawn. */
   winTeam: Team | null;
   draw: boolean;
+  /** BATTLE ROYALE: net key of the last survivor (guests derive their own win). */
+  winnerKey?: string;
 }
 
 /** Lobby practice-range pose relay (hologram of another room member). */

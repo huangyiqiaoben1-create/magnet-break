@@ -30,6 +30,8 @@ export interface OnlineLobbyState {
   error: string;
   createPublic: boolean;
   createFillBots: boolean;
+  /** BATTLE ROYALE entry: pre-select this mode for the next created room. */
+  presetMode?: OnlineModeId;
 }
 
 const CHAT_DRAFT_PREFIX = 'mb_chat_draft_';
@@ -101,6 +103,12 @@ interface RoomRefs {
   fillBotsBtn: HTMLButtonElement;
   practiceBtn: HTMLButtonElement;
   practiceGuessHint: HTMLDivElement;
+  /** BATTLE ROYALE: host-only max-players slider + auto-start countdown label. */
+  sizeRow: HTMLElement;
+  sizeInput: HTMLInputElement;
+  sizeLabel: HTMLSpanElement;
+  autoStart: HTMLDivElement;
+  brTimer: number | null;
   loadoutPrimary: HTMLSpanElement;
   loadoutSecondary: HTMLSpanElement;
   loadoutAbility: HTMLSpanElement;
@@ -177,6 +185,7 @@ export class OnlineLobbyView {
   }
 
   dispose(): void {
+    if (this.room?.brTimer != null) window.clearTimeout(this.room.brTimer);
     if (this.room) this.saveChatScroll(this.room);
     this.entry = null;
     this.room = null;
@@ -386,7 +395,9 @@ export class OnlineLobbyView {
           net.createRoom(a.onlineName(), a.onlineLoadout(), {
             public: this.state.createPublic,
             fillBots: this.state.createFillBots,
+            ...(this.state.presetMode ? { mode: this.state.presetMode } : {}),
           });
+          this.state.presetMode = undefined;
         },
       },
       'CREATE ROOM',
@@ -807,7 +818,10 @@ export class OnlineLobbyView {
     const modeBtns = new Map<string, HTMLButtonElement>();
     const modeRow = el('div', { class: 'ol-chip-grid' });
     for (const m of ONLINE_MODE_ORDER) {
-      const b = makeOpt(MODES[m].name, () => pushCfg({ mode: m as OnlineModeId }));
+      const b = makeOpt(MODES[m].name, () => {
+        this.state.presetMode = undefined;
+        pushCfg({ mode: m as OnlineModeId });
+      });
       modeBtns.set(m, b);
       modeRow.appendChild(b);
     }
@@ -834,6 +848,34 @@ export class OnlineLobbyView {
       if (r) pushCfg({ fillBots: r.config.fillBots === false });
     });
 
+    // BATTLE ROYALE: host picks the human seat count (29..99); CPU always fills maxPlayers-9
+    const sizeLabel = el('span', { class: 'ol-size-val' }, '29') as HTMLSpanElement;
+    const sizeInput = el('input', {
+      class: 'ol-size-range ui-interactive',
+      type: 'range',
+      min: '29',
+      max: '99',
+      step: '1',
+      value: '29',
+      'aria-label': 'Max players',
+    }) as HTMLInputElement;
+    sizeInput.addEventListener('input', () => {
+      sizeLabel.textContent = sizeInput.value;
+    });
+    sizeInput.addEventListener('change', () => {
+      const v = Math.min(99, Math.max(29, Math.round(Number(sizeInput.value) || 29)));
+      pushCfg({ maxPlayers: v });
+    });
+    const sizeRow = el(
+      'div',
+      { class: 'ol-size-row', hidden: true },
+      el('div', { class: 'ol-mini-label' }, 'BATTLE ROYALE — MAX PLAYERS (29–99)'),
+      el('div', { class: 'ol-row' }, sizeInput, sizeLabel),
+      el('div', { class: 'ol-hint' }, 'CPU は常に 最大人数−9 枠で参加。残り9枠は途中参加用に空けます。'),
+    ) as HTMLElement;
+
+    const autoStart = el('div', { class: 'ol-autostart', hidden: true }, '') as HTMLDivElement;
+
     const configCard = el(
       'div',
       { class: 'ol-card' },
@@ -844,6 +886,7 @@ export class OnlineLobbyView {
       mapRow,
       el('div', { class: 'ol-mini-label' }, 'BOT DIFFICULTY'),
       diffRow,
+      sizeRow,
       el('div', { class: 'ol-toggles' }, publicBtn, fillBotsBtn),
     );
 
@@ -933,6 +976,7 @@ export class OnlineLobbyView {
         ),
       ),
       actionBtn,
+      autoStart,
       actionHint,
     );
 
@@ -971,6 +1015,11 @@ export class OnlineLobbyView {
       loadoutAbility,
       actionBtn,
       actionHint,
+      sizeRow,
+      sizeInput,
+      sizeLabel,
+      autoStart,
+      brTimer: null,
       tabPanes,
       tabBtns,
       chatActive: false,
@@ -1030,14 +1079,29 @@ export class OnlineLobbyView {
     const isFree = room.config.mode === 'free';
     const isCoop = ONLINE_COOP_MODES.has(room.config.mode);
     const me = room.members.find((m) => m.id === net.peerId) ?? null;
+    const isBR = room.config.mode === 'battleroyale';
+
+    // BATTLE ROYALE preset: host auto-switches a fresh room into BR mode once
+    if (isHost && this.state.presetMode === 'battleroyale' && !isBR && room.state === 'lobby') {
+      this.state.presetMode = undefined;
+      net.updateConfig({ ...room.config, mode: 'battleroyale' });
+      return;
+    }
 
     refs.codeBig.textContent = room.code;
-    refs.membersLabel.textContent = `PLAYERS (${room.members.length} / ${room.capacity})`;
-    refs.botsChip.textContent = room.config.fillBots !== false ? 'BOTS FILL EMPTY' : 'HUMANS ONLY';
+    refs.membersLabel.textContent = isBR
+      ? `PILOTS (${room.members.length} / ${room.maxPlayers ?? room.capacity})`
+      : `PLAYERS (${room.members.length} / ${room.capacity})`;
+    refs.botsChip.textContent = isBR
+      ? `CPU ${(room.maxPlayers ?? 29) - 9} · 9 DROP-IN SEATS`
+      : room.config.fillBots !== false
+        ? 'BOTS FILL EMPTY'
+        : 'HUMANS ONLY';
 
     // team buttons
-    const teamBar = this.root.querySelector('.ol-team-bar');
+    const teamBar = this.root.querySelector<HTMLElement>('.ol-team-bar');
     if (teamBar) {
+      teamBar.hidden = isBR;
       for (const b of [...teamBar.querySelectorAll<HTMLButtonElement>('.ol-team-btn')]) {
         const t = b.dataset.team ?? 'auto';
         const cur = String(me?.teamPref ?? 'auto');
@@ -1070,9 +1134,10 @@ export class OnlineLobbyView {
         refs.memberRows.set(m.id, row);
       }
       const you = m.id === net.peerId;
-      const tcls = isFree ? 'ffa' : isCoop ? 'coop' : m.team === 0 ? 't0' : m.team === 1 ? 't1' : '';
+      const isFfa = isFree || isBR;
+      const tcls = isFfa ? 'ffa' : isCoop ? 'coop' : m.team === 0 ? 't0' : m.team === 1 ? 't1' : '';
       row.root.className = `ol-member ${tcls}${you ? ' you' : ''}`;
-      row.team.textContent = isFree ? 'FFA' : isCoop ? 'CO-OP' : m.team === 0 ? 'CYAN' : m.team === 1 ? 'AMBER' : '—';
+      row.team.textContent = isFfa ? 'FFA' : isCoop ? 'CO-OP' : m.team === 0 ? 'CYAN' : m.team === 1 ? 'AMBER' : '—';
       row.nameText.textContent = m.name;
       row.hostBadge.hidden = !m.isHost;
       row.youBadge.hidden = !you;
@@ -1104,11 +1169,46 @@ export class OnlineLobbyView {
     }
     for (const [mp, b] of refs.mapBtns) {
       b.classList.toggle('active', room.config.map === mp);
-      b.disabled = !isHost;
+      b.disabled = !isHost || isBR; // BR arena is fixed
     }
     for (const [d, b] of refs.diffBtns) {
       b.classList.toggle('active', room.config.difficulty === d);
-      b.disabled = !isHost;
+      b.disabled = !isHost || isBR;
+    }
+
+    // BATTLE ROYALE size slider + lobby auto-start countdown
+    refs.sizeRow.hidden = !isBR;
+    if (isBR) {
+      const mp = room.maxPlayers ?? room.config.maxPlayers ?? 29;
+      if (document.activeElement !== refs.sizeInput) {
+        refs.sizeInput.value = String(mp);
+        refs.sizeLabel.textContent = String(mp);
+      }
+      refs.sizeInput.disabled = !isHost;
+      const endsAt = room.lobbyEndsAt;
+      if (room.state === 'lobby' && typeof endsAt === 'number' && endsAt > 0) {
+        const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+        refs.autoStart.hidden = false;
+        refs.autoStart.textContent = `AUTO-START IN ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+        if (refs.brTimer == null) {
+          refs.brTimer = window.setTimeout(() => {
+            refs.brTimer = null;
+            this.update();
+          }, 1000);
+        }
+      } else {
+        refs.autoStart.hidden = true;
+        if (refs.brTimer != null) {
+          window.clearTimeout(refs.brTimer);
+          refs.brTimer = null;
+        }
+      }
+    } else {
+      refs.autoStart.hidden = true;
+      if (refs.brTimer != null) {
+        window.clearTimeout(refs.brTimer);
+        refs.brTimer = null;
+      }
     }
     const isPublic = room.config.public !== false;
     refs.publicBtn.textContent = isPublic ? 'PUBLIC ROOM' : 'PRIVATE ROOM';
@@ -1121,7 +1221,7 @@ export class OnlineLobbyView {
 
     // practice
     if (isHost) {
-      refs.practiceBtn.hidden = false;
+      refs.practiceBtn.hidden = isBR;
       refs.practiceGuessHint.hidden = true;
       refs.practiceBtn.textContent = a.isPracticing() ? 'EXIT PRACTICE RANGE' : 'START PRACTICE RANGE';
     } else {
@@ -1136,13 +1236,14 @@ export class OnlineLobbyView {
     refs.loadoutAbility.textContent = ABILITIES[l.ability]?.name ?? l.ability;
 
     // start / ready
-    const waiting = fill === false && room.members.length < 2;
+    const waiting = !isBR && fill === false && room.members.length < 2;
     if (isHost) {
       refs.actionBtn.className = 'btn ui-interactive btn-primary btn-xl btn-wide';
       refs.actionBtn.textContent = waiting ? 'WAITING FOR OPPONENT…' : 'START ONLINE MATCH';
       refs.actionBtn.disabled = !!room.error || waiting;
-      refs.actionHint.textContent =
-        'ホストのブラウザが物理演算を実行し、ゲストへスナップショットを配信します。';
+      refs.actionHint.textContent = isBR
+        ? 'START で即開始。押さなくてもロビー終了時に自動開始します。'
+        : 'ホストのブラウザが物理演算を実行し、ゲストへスナップショットを配信します。';
     } else {
       refs.actionBtn.className = `btn ui-interactive btn-xl btn-wide ${me?.ready ? 'btn-secondary' : 'btn-primary'}`;
       refs.actionBtn.textContent = me?.ready ? 'READY ✓ (CANCEL)' : 'READY UP';

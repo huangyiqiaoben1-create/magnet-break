@@ -385,6 +385,7 @@ export class Match {
   private localAim: AimInfo = { dir: this.aimDirV, aimPoint: this.aimPointV, hasAimPoint: false, aiming: false, scoped: false };
   /** Forced winning team, e.g. ORB CHASE capture ends the match instantly. */
   private winnerOverride: Team | null = null;
+  private brWinnerId: number | null = null;
 
   // ---- REVIVAL RAIL SYSTEM: energy-form respawn pipeline (all battle modes + story)
   private revivalLayout: RevivalLayout | null = null;
@@ -428,7 +429,10 @@ export class Match {
       config.mode !== 'survival' &&
       config.mode !== 'trial' &&
       config.mode !== 'base' &&
+      config.mode !== 'battleroyale' &&
       this.settings.arenaEvents;
+    // BATTLE ROYALE is last-one-standing: no respawns at all.
+    this.respawnEnabled = config.mode !== 'battleroyale';
 
     const def = MODES[config.mode];
     this.timeLimit = config.timeLimit ?? def.timeLimit;
@@ -439,7 +443,9 @@ export class Match {
     this.physics.clearLevel();
     // ---------- scene, map, atmosphere ----------
     this.scene = new THREE.Scene();
-    const built = buildMap(config.map, this.scene, this.physics);
+    const brMax = config.battle?.maxPlayers ?? 29;
+    const dropCount = config.mode === 'battleroyale' ? Math.min(220, Math.max(120, 2 * brMax - 9)) : undefined;
+    const built = buildMap(config.map, this.scene, this.physics, dropCount ? { dropCount } : undefined);
     this.built = built;
     const mr = built.result;
     const at = config.atmo;
@@ -570,6 +576,9 @@ export class Match {
 
     // ---------- players ----------
     this.spawnPlayers(def.teamSize);
+    if (config.mode === 'battleroyale') {
+      for (const p of this.players) p.noRespawn = true;
+    }
 
     // ---------- mode ----------
     this.modeHost = {
@@ -595,6 +604,7 @@ export class Match {
       clearCore: () => this.clearCore(),
       finishWithWinner: (team) => this.finishWithWinner(team),
       damagePlayer: (target, amount, label, point) => this.damagePlayer(target, null, amount, label, point),
+      grantWeapon: (p, weaponId, slot) => this.grantBattleWeapon(p, weaponId, slot),
       say: (who, text) => this.deps.onStorySay?.(who, text),
       storyStage: config.story?.stage,
       storyNg: config.story?.ng === true,
@@ -751,6 +761,7 @@ export class Match {
 
   private spawnPlayers(teamSize: number): void {
     const cfg = this.config;
+    const isBR = cfg.mode === 'battleroyale';
     const localName = (cfg.name ?? 'YOU').slice(0, 14);
     const primaryColor = cfg.primaryColor;
     const used = new Set<string>();
@@ -767,10 +778,11 @@ export class Match {
       this.scene,
       this.physics,
       localSpawn,
-      migrateMainId(cfg.weapon),
+      // BATTLE ROYALE: everyone drops in armed with melee only — chests hold the real loot.
+      isBR ? 'blade' : migrateMainId(cfg.weapon),
       // SUB is a second normal weapon: MAIN ids pass through, only legacy
       // gadget/chassis ids go through migrateSubId.
-      isMainId(cfg.secondary) ? cfg.secondary : migrateSubId(cfg.secondary),
+      isBR ? 'gauntlets' : isMainId(cfg.secondary) ? cfg.secondary : migrateSubId(cfg.secondary),
       cfg.ability,
       primaryColor ?? TEAM_INFO[localTeam].color,
     );
@@ -780,7 +792,7 @@ export class Match {
     this.local.weaponAccents = cfg.weaponAccents;
     // BATTLE EVOLUTION arsenal: the picked item's chassis becomes the slot's
     // WeaponId so chassis-keyed behaviours (heat, charge, arcs) stay correct.
-    if (cfg.arsenal) this.applyArsenal(this.local, cfg.arsenal);
+    if (cfg.arsenal && !isBR) this.applyArsenal(this.local, cfg.arsenal);
     this.local.gearSpeedMult = cfg.gearSpeedMult ?? 1;
     this.local.syncWeaponModel();
     if (cfg.characterStyle) this.local.model.setCharacterStyle(cfg.characterStyle);
@@ -804,13 +816,13 @@ export class Match {
         this.scene,
         this.physics,
         spawn,
-        migrateMainId(seat.weapon),
-        isMainId(seat.secondary) ? seat.secondary : migrateSubId(seat.secondary),
+        isBR ? 'blade' : migrateMainId(seat.weapon),
+        isBR ? 'gauntlets' : isMainId(seat.secondary) ? seat.secondary : migrateSubId(seat.secondary),
         seat.ability,
         seat.primaryColor ?? TEAM_INFO[seat.team].color,
       );
       rp.netKey = seat.peerId;
-      if (seat.arsenal) this.applyArsenal(rp, seat.arsenal);
+      if (seat.arsenal && !isBR) this.applyArsenal(rp, seat.arsenal);
       this.players.push(rp);
       const rt: RemoteRuntime = {
         player: rp,
@@ -903,7 +915,7 @@ export class Match {
     }
 
     const fillBots = cfg.online ? cfg.online.fillBots !== false : true;
-    if (!fillBots) {
+    if (!fillBots && cfg.mode !== 'battleroyale') {
       return;
     }
 
@@ -992,6 +1004,22 @@ export class Match {
         const [w1, w2] = pickWeapons(i, 1);
         // alternate pseudo-teams for visual variety only; FFA treats everyone as enemies
         addBot(i % 2 === 0 ? 0 : 1, spawn, w1, w2, pickAbility(i, 2), { passive: false, mover: false, seat: i });
+      }
+      return;
+    }
+
+    if (cfg.mode === 'battleroyale') {
+      // BATTLE ROYALE: CPU count is ALWAYS maxPlayers - 9 regardless of how many
+      // humans showed up — the 9 spare seats stay open for mid-match drop-ins.
+      const maxP = cfg.battle?.maxPlayers ?? 29;
+      const botCount = Math.max(0, maxP - 9);
+      const sp = this.spawnsFor(0);
+      const allSpawns = this.built.result.spawns;
+      for (let i = 0; i < botCount; i++) {
+        const spawn = allSpawns.length ? allSpawns[(i * 7) % allSpawns.length] : (sp[i % Math.max(1, sp.length)] ?? this.randomSpawn());
+        const [w1, w2] = pickWeapons(i * 5 + 2, i);
+        // bots are armed from the start — they don't loot chests
+        addBot((i % 2) as Team, spawn, w1, w2, pickAbility(i, 1), { passive: false, mover: true, seat: i });
       }
       return;
     }
@@ -1132,7 +1160,7 @@ export class Match {
 
   isEnemy(a: Player, b: Player): boolean {
     if (a.id === b.id) return false;
-    if (this.modeId === 'free') return true;
+    if (this.modeId === 'free' || this.modeId === 'battleroyale') return true;
     return a.team !== b.team;
   }
 
@@ -1857,6 +1885,62 @@ export class Match {
     if (msg.rc) rt.railConfirm = true;
   }
 
+  /** BATTLE ROYALE: a guest dropped into a running match — spawn their avatar mid-fight. */
+  addRemoteSeat(seat: NetSeatInfo): void {
+    if (this.modeId !== 'battleroyale' || this.finished) return;
+    if (this.remoteByKey.has(seat.peerId)) return;
+    const cfg = this.config;
+    const spawn = this.randomSpawn();
+    const rp = new Player(
+      Math.max(0, ...this.players.map((p) => p.id)) + 1,
+      (seat.name || 'GUEST').slice(0, 14),
+      seat.team,
+      false,
+      false,
+      this.scene,
+      this.physics,
+      spawn,
+      'blade',
+      'gauntlets',
+      seat.ability,
+      seat.primaryColor ?? TEAM_INFO[seat.team].color,
+    );
+    rp.netKey = seat.peerId;
+    rp.noRespawn = true;
+    this.players.push(rp);
+    const rt: RemoteRuntime = {
+      player: rp,
+      key: seat.peerId,
+      moveX: 0, moveY: 0,
+      yaw: rp.yaw, pitch: 0,
+      jumpHeld: false, dashHeld: false, slideHeld: false,
+      fireHeld: false, altHeld: false, magnetHeld: false,
+      edgeMask: 0, wheel: 0, lastSeq: -1,
+      magnetMode: 'attract', rotateDir: 1,
+      magnetTarget: null, flash: 0, hit: 0, hitKill: false,
+      aiming: false, idle: 0, railSel: -1, railConfirm: false,
+      dir: new THREE.Vector3(),
+      move: { x: 0, y: 0, jumpPressed: false, jumpHeld: false, dashPressed: false, dashHeld: false, slideHeld: false, magnetHeld: false, swingPressed: false, aim: false },
+      aim: { dir: new THREE.Vector3(), aimPoint: new THREE.Vector3(), hasAimPoint: false, aiming: false, scoped: false },
+      intent: { fireHeld: false, firePressed: false, fireReleased: false, altHeld: false, altPressed: false, reloadPressed: false },
+    };
+    this.remotes.set(rp.id, rt);
+    this.remoteByKey.set(seat.peerId, rt);
+    this.mode.onLateJoin?.(rp);
+    this.announce(`${rp.name} dropped in`, '#ffd27a');
+    this.effects.burst(rp.position, 0xffd27a, { count: 24, speed: 5, size: 0.12, life: 0.6 });
+  }
+
+  /** BATTLE ROYALE chest loot: put a weapon id into a slot and reset its runtime. */
+  private grantBattleWeapon(p: Player, weaponId: WeaponId, slot: 0 | 1): void {
+    if (slot === 0) p.weapon = weaponId;
+    else p.secondary = weaponId;
+    this.weapons.resetPlayer(p);
+    p.syncWeaponModel();
+    p.setWeaponSlot(slot);
+    if (p.isLocal) this.announce(`PICKED UP — ${WEAPONS[weaponId]?.name ?? weaponId}`, '#ffd27a');
+  }
+
   /** A guest left mid-match: hand its Player over to a BotController so the match stays populated. */
   convertRemoteToBot(key: string): void {
     const rt = this.remoteByKey.get(key);
@@ -1899,7 +1983,14 @@ export class Match {
     const board = this.buildScoreboard();
     let winTeam: Team | null = null;
     let draw = false;
-    if (isFree) {
+    let winnerKey: string | undefined;
+    if (this.modeId === 'battleroyale') {
+      draw = this.brWinnerId === null;
+      if (this.brWinnerId !== null) {
+        const w = this.players.find((p) => p.id === this.brWinnerId);
+        if (w) winnerKey = this.netKeyOf(w);
+      }
+    } else if (isFree) {
       const sorted = board.map((b) => b.score).sort((a, b) => b - a);
       draw = sorted.length > 1 && sorted[0] === sorted[1];
     } else if (this.winnerOverride !== null) {
@@ -1920,6 +2011,7 @@ export class Match {
       mvp: r.mvp,
       winTeam,
       draw,
+      winnerKey,
     };
   }
 
@@ -1994,6 +2086,9 @@ export class Match {
         rv: p.revivalPhase,
         rr: p.revivalRailGlobal,
         rt: p.revivalPhase === REVIVAL_PHASE.RAIL ? p.revivalT : 0,
+        ...(this.modeId === 'battleroyale'
+          ? { brRes: Math.floor(p.battleRes), brPlace: p.battlePlace, brBuild: p.battleBuild }
+          : {}),
       });
       board.push({
         key,
@@ -2007,6 +2102,7 @@ export class Match {
         ability: p.abilityId,
         alive: p.alive,
         respawn: p.alive ? 0 : Math.ceil(p.respawnTimer),
+        ...(this.modeId === 'battleroyale' ? { place: p.battlePlace || undefined } : {}),
       });
     }
 
@@ -2441,6 +2537,9 @@ export class Match {
       if (this.local.revivalPhase === REVIVAL_PHASE.SELECT) {
         this.local.revivalRail = (this.local.revivalRail + 2) % 3;
         this.audio.uiClick();
+      } else if (this.modeId === 'battleroyale') {
+        this.mode.cycleBuild?.(this.local);
+        this.audio.uiClick();
       } else {
         this.magnetMode = this.magnetMode === 'attract' ? 'repel' : this.magnetMode === 'repel' ? 'rotate' : 'attract';
         this.audio.uiClick();
@@ -2624,19 +2723,23 @@ export class Match {
     this.magnetTarget = target;
     this.focus = target;
 
-    // ---- interact (anchor / combine)
-    if (actions?.interactPressed && local.alive && target && !target.spec.fixed) {
-      if (target.isAnchored) {
-        if (this.magnets.anchor(local, target, this.time)) {
-          this.audio.anchor();
-          this.announce('ANCHOR RELEASED', '#9bf6ff');
+    // ---- interact (anchor / combine / BATTLE ROYALE chest+build)
+    if (actions?.interactPressed && local.alive) {
+      if (target && !target.spec.fixed) {
+        if (target.isAnchored) {
+          if (this.magnets.anchor(local, target, this.time)) {
+            this.audio.anchor();
+            this.announce('ANCHOR RELEASED', '#9bf6ff');
+          }
+        } else if (nearbyAnchor) {
+          if (this.magnets.combine(local, target, nearbyAnchor, this.time)) {
+            this.announce('COMBINED — ANCHOR LOCKED', '#4dffa8');
+          }
+        } else if (this.magnets.anchor(local, target, this.time)) {
+          this.announce('ANCHOR SET — 6s', '#9bf6ff');
         }
-      } else if (nearbyAnchor) {
-        if (this.magnets.combine(local, target, nearbyAnchor, this.time)) {
-          this.announce('COMBINED — ANCHOR LOCKED', '#4dffa8');
-        }
-      } else if (this.magnets.anchor(local, target, this.time)) {
-        this.announce('ANCHOR SET — 6s', '#9bf6ff');
+      } else if (this.modeId === 'battleroyale') {
+        this.mode.tryInteract?.(local);
       }
     }
 
@@ -2674,11 +2777,13 @@ export class Match {
     moveIntent.swingPressed = !!actions?.swingPressed;
     moveIntent.aim = !this.localMenuOpen && local.alive && input.isDown('altFire');
     this.moveDeps.magDashTarget = target ? target.position : null;
-    stepMovement(local, moveIntent, this.moveDeps, dt);
+    // BATTLE ROYALE: players on the descent rail ignore all input until they land
+    const brBlocked = this.modeId === 'battleroyale' && this.mode.blocksControl?.(local) === true;
+    if (!brBlocked) stepMovement(local, moveIntent, this.moveDeps, dt);
 
     // ---- local magnet
     const handPos = local.getChestPosition(this.handV).addScaledVector(aimDir, 0.32);
-    if (local.alive) {
+    if (local.alive && !brBlocked) {
       this.magnets.act(
         local,
         target,
@@ -2713,7 +2818,7 @@ export class Match {
     intent.altHeld = altHeld;
     intent.altPressed = !!actions?.altPressed && local.alive;
     intent.reloadPressed = !!actions?.reloadPressed && local.alive;
-    this.weapons.tick(local, intent, aimInfo, dt);
+    if (!brBlocked) this.weapons.tick(local, intent, aimInfo, dt);
     const lh = this.weapons.getHud(local);
     this.localCharging = lh.charge;
     this.localAiming = altHeld || scoped || lh.charge > 0.08;
@@ -2738,6 +2843,7 @@ export class Match {
         b.respawnTimer = Math.max(0, b.respawnTimer - dt);
         continue;
       }
+      if (this.mode.blocksControl?.(b)) continue; // BR descent rail: hover until landed
       const out = bot.ctrl.update(dt, bctx);
       this.botOutMap.set(b.id, out);
       const bdir = bot.dir
@@ -2810,6 +2916,7 @@ export class Match {
         rp.respawnTimer = Math.max(0, rp.respawnTimer - dt);
         continue;
       }
+      const rpBlocked = this.mode.blocksControl?.(rp) === true; // BR descent rail (look still works)
       rp.yaw = rt.yaw;
       rp.pitch = rt.pitch;
       const rdir = rt.dir
@@ -2824,17 +2931,22 @@ export class Match {
         rAnchor = this.magnets.findNearbyAnchor(rtarget, this.built.result.anchors, 2.8);
       }
       if (mask & NET_EDGE.modeCycle) {
-        rt.magnetMode = rt.magnetMode === 'attract' ? 'repel' : rt.magnetMode === 'repel' ? 'rotate' : 'attract';
+        if (this.modeId === 'battleroyale') this.mode.cycleBuild?.(rp);
+        else rt.magnetMode = rt.magnetMode === 'attract' ? 'repel' : rt.magnetMode === 'repel' ? 'rotate' : 'attract';
       }
       if (mask & NET_EDGE.slot1) this.weapons.switchSlot(rp, 0);
       if (mask & NET_EDGE.slot2) this.weapons.switchSlot(rp, 1);
-      if (mask & NET_EDGE.interact && rtarget && !rtarget.spec.fixed) {
-        if (rtarget.isAnchored) {
-          if (this.magnets.anchor(rp, rtarget, this.time)) this.audio.anchor();
-        } else if (rAnchor) {
-          this.magnets.combine(rp, rtarget, rAnchor, this.time);
-        } else {
-          this.magnets.anchor(rp, rtarget, this.time);
+      if (mask & NET_EDGE.interact) {
+        if (this.modeId === 'battleroyale' && !(rtarget && !rtarget.spec.fixed)) {
+          this.mode.tryInteract?.(rp);
+        } else if (rtarget && !rtarget.spec.fixed) {
+          if (rtarget.isAnchored) {
+            if (this.magnets.anchor(rp, rtarget, this.time)) this.audio.anchor();
+          } else if (rAnchor) {
+            this.magnets.combine(rp, rtarget, rAnchor, this.time);
+          } else {
+            this.magnets.anchor(rp, rtarget, this.time);
+          }
         }
       }
       if (mask & NET_EDGE.ability && rp.abilityCharge >= 100) {
@@ -2857,9 +2969,9 @@ export class Match {
       rmove.magnetHeld = rt.magnetHeld;
       rmove.swingPressed = false;
       rmove.aim = rt.altHeld;
-      stepMovement(rp, rmove, this.moveDeps, dt);
+      if (!rpBlocked) stepMovement(rp, rmove, this.moveDeps, dt);
       const rhand = rp.getChestPosition(this.remoteHandV).addScaledVector(rdir, 0.32);
-      this.magnets.act(rp, rtarget, rt.magnetMode, rt.magnetHeld && !!rtarget, rt.rotateDir, dt, this.time, rhand, this.allyBoost(rp));
+      if (!rpBlocked) this.magnets.act(rp, rtarget, rt.magnetMode, rt.magnetHeld && !!rtarget, rt.rotateDir, dt, this.time, rhand, this.allyBoost(rp));
       const rwdef = WEAPONS[rp.activeWeapon];
       const rscoped = rwdef.id === 'rail' && rt.altHeld;
       const raimHit = this.physics.raycast(rey, rdir, 120, rp.collider);
@@ -2877,7 +2989,7 @@ export class Match {
       rintent.altHeld = rt.altHeld;
       rintent.altPressed = !!(mask & NET_EDGE.alt);
       rintent.reloadPressed = !!(mask & NET_EDGE.reload);
-      this.weapons.tick(rp, rintent, raim, dt);
+      if (!rpBlocked) this.weapons.tick(rp, rintent, raim, dt);
       rt.aiming = rt.altHeld || rscoped;
       rt.idle += dt;
       this.botAim.set(rp.id, rt.aiming);
@@ -3119,6 +3231,22 @@ export class Match {
 
   private checkVictory(): void {
     if (this.finished) return;
+    if (this.modeId === 'battleroyale') {
+      // last-one-standing: the sole survivor wins; placements were stamped on death
+      let alive = 0;
+      let last: Player | null = null;
+      for (const p of this.players) {
+        if (p.alive) {
+          alive++;
+          last = p;
+        }
+      }
+      if (alive <= 1 && this.time > 8) {
+        this.brWinnerId = last && alive === 1 ? last.id : null;
+        this.finishWithWinner(0);
+      }
+      return;
+    }
     if (this.modeId === 'free') {
       let best = 0;
       for (const p of this.players) best = Math.max(best, p.stats.score);
@@ -3157,6 +3285,7 @@ export class Match {
     this.magnets.silent();
     this.localAiming = false;
     this.showScoreboard = false;
+    this.mode.finalizePlaces?.();
     const result = this.buildResult(forced);
     this.result = result;
     this.deps.onFinished(result);
@@ -3176,9 +3305,12 @@ export class Match {
       ability: p.abilityId,
       alive: p.alive,
       respawn: p.alive ? 0 : Math.ceil(p.respawnTimer),
+      ...(this.modeId === 'battleroyale' ? { place: p.battlePlace || undefined } : {}),
     }));
     if (this.modeId === 'free') {
       entries.sort((a, b) => b.score - a.score || b.kills - a.kills || a.deaths - b.deaths);
+    } else if (this.modeId === 'battleroyale') {
+      entries.sort((a, b) => (a.place ?? 999) - (b.place ?? 999) || b.kills - a.kills);
     } else {
       entries.sort((a, b) => a.team - b.team || b.score - a.score || b.kills - a.kills);
     }
@@ -3224,6 +3356,12 @@ export class Match {
       score = [mine, rival];
       if (mine > rival) win = true;
       else if (mine === rival) draw = true;
+    } else if (this.modeId === 'battleroyale') {
+      const rival = board.find((e) => !e.isSelf)?.score ?? 0;
+      const mine = Math.round(local.stats.score);
+      score = [mine, rival];
+      win = this.brWinnerId !== null && local.id === this.brWinnerId;
+      draw = this.brWinnerId === null;
     } else {
       score = [Math.round(this.score[0] * 10) / 10, Math.round(this.score[1] * 10) / 10];
       const myScore = this.score[local.team];

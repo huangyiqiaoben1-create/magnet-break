@@ -338,6 +338,16 @@ export class RemoteMatch implements HudHost {
   private titanWarnMat: THREE.MeshBasicMaterial | null = null;
   private titanWarnT = 0;
   private titanWarnPos = new THREE.Vector3();
+  // BATTLE ROYALE mirror (zone ring, player-built structures, opened chests — host-driven via snapshot.ms)
+  private brZoneMeshes: THREE.Object3D[] = [];
+  private brZoneBaseR = 0;
+  private brStructMeshes: THREE.Mesh[] = [];
+  private brStructGeo: Record<number, THREE.BoxGeometry> = {};
+  private brStructMat: THREE.MeshStandardMaterial | null = null;
+  private brChests: { body: THREE.InstancedMesh; lid: THREE.InstancedMesh; glow: THREE.InstancedMesh } | null = null;
+  private brOpened = new Set<number>();
+  private brZero = new THREE.Matrix4().makeScale(0, 0, 0);
+  private brMsSeen = false;
 
   // snapshot state
   private lastSnap: NetSnapshot | null = null;
@@ -433,6 +443,7 @@ export class RemoteMatch implements HudHost {
     this.gadBox = new THREE.BoxGeometry(1, 1, 1);
     this.gadRing = new THREE.RingGeometry(0.75, 1, 28);
     if (this.modeId === 'chase') this.initChaseVisuals();
+    if (this.modeId === 'battleroyale') this.captureBrChests();
 
     // place camera nicely before the first snapshot arrives
     const fallbackSpawn = mr.spawns.find((s) => s.team === this.myTeam) ?? mr.spawns[0];
@@ -774,6 +785,11 @@ export class RemoteMatch implements HudHost {
       this.titanWarnT = 0;
     }
 
+    // ---- BATTLE ROYALE zone / builds / chests (ms = [1,cx,cz,r,phase,openedN,structN,...opened,...structs])
+    if (this.modeId === 'battleroyale' && snap.ms && snap.ms.length >= 7 && snap.ms[0] === 1) {
+      this.syncBr(snap.ms);
+    }
+
     // ---- match finish
     if (snap.fin && snap.res && !this.finished) {
       this.finishFromHost(snap.res, snap);
@@ -1007,6 +1023,7 @@ export class RemoteMatch implements HudHost {
     this.finished = true;
     const isFree = info.mode === 'free';
     const me = this.localSelf;
+    const isBr = info.mode === 'battleroyale';
     const board: ScoreEntry[] = snap.board.map((b, idx) => ({
       id: idx + 1,
       name: b.name,
@@ -1020,12 +1037,19 @@ export class RemoteMatch implements HudHost {
       ability: b.ability,
       alive: b.alive,
       respawn: b.respawn,
+      place: b.place,
     }));
+    if (isBr) board.sort((a, b) => (a.place ?? 999) - (b.place ?? 999) || b.kills - a.kills);
 
     let win = false;
     let draw = info.draw;
     let score: [number, number] = info.score;
-    if (isFree) {
+    if (isBr) {
+      // last-one-standing: the host names the survivor; everyone else places by death order
+      win = info.winnerKey != null && info.winnerKey === this.myKey;
+      const aliveN = snap.players.reduce((n, p) => n + (p.alive ? 1 : 0), 0);
+      score = [me?.brRes ?? 0, aliveN];
+    } else if (isFree) {
       const myScore = me?.score ?? 0;
       const rival = board.find((e) => !e.isSelf)?.score ?? 0;
       score = [myScore, rival];
@@ -1552,7 +1576,7 @@ export class RemoteMatch implements HudHost {
 
   getHudExtra(): HudExtra {
     const s = this.lastSnap;
-    const board: ScoreEntry[] = (s?.board ?? []).map((b, i) => ({
+    let board: ScoreEntry[] = (s?.board ?? []).map((b, i) => ({
       id: i + 1,
       name: b.name,
       team: b.team,
@@ -1565,7 +1589,11 @@ export class RemoteMatch implements HudHost {
       ability: b.ability,
       alive: b.alive,
       respawn: b.respawn,
+      place: b.place,
     }));
+    if (this.modeId === 'battleroyale') {
+      board = board.slice().sort((a, b) => (a.place ?? 999) - (b.place ?? 999) || b.kills - a.kills);
+    }
     const w = window.innerWidth;
     const h = window.innerHeight;
     const radar: RadarBlip[] = [];
@@ -1576,7 +1604,7 @@ export class RemoteMatch implements HudHost {
         if (pv.key === this.myKey) continue;
         const inRevival = pv.rv > 0;
         if (!pv.alive && !inRevival) continue;
-        const isEnemy = this.modeId === 'free' || pv.team !== this.myTeam;
+        const isEnemy = this.modeId === 'free' || this.modeId === 'battleroyale' || pv.team !== this.myTeam;
         const dx = pv.pos.x - mePos.x;
         const dz = pv.pos.z - mePos.z;
         const dist = Math.hypot(dx, dz);
@@ -1637,14 +1665,14 @@ export class RemoteMatch implements HudHost {
       scoreboard: board,
       announcement: this.announcement,
       countdown: s?.cd ?? 0,
-      hudNote: s?.note ?? '',
+      hudNote: this.brHudNote(s),
       matchElapsed: this.elapsed,
       showScoreboard: this.showScoreboard,
       simTime: this.time,
       fps: Math.round(this.fps),
       localModeName: MODES[this.modeId].name,
       sandboxCount: 0,
-      respawnEnabled: true,
+      respawnEnabled: this.modeId !== 'battleroyale',
       arenaEvent: s?.ae ? { name: s.ae.n, css: s.ae.c, left: Math.max(0, s.ae.l) } : null,
       isOnline: true,
       ping: this.deps.getPing(),
@@ -1652,6 +1680,19 @@ export class RemoteMatch implements HudHost {
       radar,
       nametags,
     };
+  }
+
+  /** BATTLE ROYALE per-player HUD line (alive count is global; res/build are mine). */
+  private brHudNote(s: NetSnapshot | null): string {
+    if (this.modeId !== 'battleroyale' || !s) return s?.note ?? '';
+    const alive = s.players.reduce((n, p) => n + (p.alive ? 1 : 0), 0);
+    const me = this.localSelf;
+    const defs = ['WALL', 'FLOOR', 'BLOCK'];
+    const costs = [8, 10, 4];
+    const bi = (me?.brBuild ?? 0) % 3;
+    const res = me ? Math.floor(me.brRes ?? 0) : 0;
+    const place = me?.brPlace ? `  ·  #${me.brPlace} PLACE` : '';
+    return `ALIVE ${alive}  ·  RES ${res}  ·  [${defs[bi]} ${costs[bi]}]${place}`;
   }
 
   projectToScreen(pos: THREE.Vector3, width: number, height: number): { x: number; y: number; visible: boolean } {
@@ -1720,6 +1761,107 @@ export class RemoteMatch implements HudHost {
     dz.discMat.opacity = owner !== -1 ? 0.12 : 0.07;
     dz.g.rotation.y = this.time * 0.12;
     void sc;
+  }
+
+  /** Grab the instanced chest views the BR map builder left in the scene. */
+  private captureBrChests(): void {
+    this.scene.traverse((o) => {
+      if (o.name === 'brChests') {
+        const ud = o.userData.brChests as { body: THREE.InstancedMesh; lid: THREE.InstancedMesh; glow: THREE.InstancedMesh } | undefined;
+        if (ud) this.brChests = ud;
+      }
+    });
+  }
+
+  /** Mirror the host's BATTLE ROYALE state: safe-zone rings, player builds, opened chests.
+   *  ms = [1, cx, cz, r, phase, openedCount, structCount, ...openedIdx, ...structs(x,y,z,rotY,kind)*5] */
+  private syncBr(ms: number[]): void {
+    const cx = ms[1];
+    const cz = ms[2];
+    const r = ms[3];
+    const openedCount = Math.max(0, Math.min(400, Math.round(ms[5] ?? 0)));
+    const structCount = Math.max(0, Math.min(400, Math.round(ms[6] ?? 0)));
+    const sc = this.built.result.scale || 1;
+
+    // ---- zone rings (create once, rescale absolutely each snapshot)
+    if (!this.brZoneMeshes.length) {
+      const mk = (radius: number, color: number, opacity: number) => {
+        const m = new THREE.Mesh(
+          new THREE.RingGeometry(radius * 0.985, radius, 64),
+          new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }),
+        );
+        m.rotation.x = -Math.PI / 2;
+        m.position.y = 0.6;
+        this.scene.add(m);
+        this.brZoneMeshes.push(m);
+      };
+      mk(1, 0xff5f5f, 0.14); // outer danger rim (scaled to 1.22r below)
+      mk(1, 0x54e0a0, 0.24); // safe edge
+      const wall = new THREE.Mesh(
+        new THREE.CylinderGeometry(1, 1, 140, 48, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0x54e0a0, transparent: true, opacity: 0.06, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+      );
+      wall.position.y = 70;
+      this.scene.add(wall);
+      this.brZoneMeshes.push(wall);
+      this.brZoneBaseR = Math.max(1, r);
+    }
+    const outer = this.brZoneMeshes[0];
+    const inner = this.brZoneMeshes[1];
+    const wall = this.brZoneMeshes[2];
+    outer.scale.set((r * 1.22) / this.brZoneBaseR, 1, (r * 1.22) / this.brZoneBaseR);
+    inner.scale.set(r / this.brZoneBaseR, 1, r / this.brZoneBaseR);
+    wall.scale.set(r / this.brZoneBaseR, 1, r / this.brZoneBaseR);
+    for (const m of this.brZoneMeshes) {
+      m.position.x = cx;
+      m.position.z = cz;
+    }
+    void sc;
+
+    // ---- opened chests (zero their instanced transforms, once each)
+    if (this.brChests) {
+      const { body, lid, glow } = this.brChests;
+      let dirty = false;
+      for (let i = 0; i < openedCount; i++) {
+        const idx = Math.round(ms[7 + i] ?? -1);
+        if (idx < 0 || this.brOpened.has(idx)) continue;
+        this.brOpened.add(idx);
+        body.setMatrixAt(idx, this.brZero);
+        lid.setMatrixAt(idx, this.brZero);
+        glow.setMatrixAt(idx, this.brZero);
+        dirty = true;
+      }
+      if (dirty) {
+        body.instanceMatrix.needsUpdate = true;
+        lid.instanceMatrix.needsUpdate = true;
+        glow.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    // ---- player-built structures (append-only on the host)
+    const DIMS: [number, number, number][] = [[4, 3, 0.4], [4, 0.3, 4], [1.5, 1.5, 1.5]];
+    if (!this.brStructMat) {
+      this.brStructMat = new THREE.MeshStandardMaterial({ color: 0x9be8ff, metalness: 0.5, roughness: 0.5, emissive: 0x0a3a44, emissiveIntensity: 0.6 });
+    }
+    const base = 7 + openedCount;
+    for (let i = this.brStructMeshes.length; i < structCount; i++) {
+      const kind = Math.max(0, Math.min(2, Math.round(ms[base + i * 5 + 4] ?? 0))) as 0 | 1 | 2;
+      const d = DIMS[kind];
+      const geo = (this.brStructGeo[kind] ??= new THREE.BoxGeometry(d[0] * sc, d[1] * sc, d[2] * sc));
+      const mesh = new THREE.Mesh(geo, this.brStructMat);
+      mesh.castShadow = mesh.receiveShadow = true;
+      this.scene.add(mesh);
+      this.brStructMeshes.push(mesh);
+    }
+    for (let i = 0; i < this.brStructMeshes.length; i++) {
+      const mesh = this.brStructMeshes[i];
+      mesh.visible = i < structCount;
+      if (i >= structCount) continue;
+      const o = base + i * 5;
+      mesh.position.set(ms[o], ms[o + 1], ms[o + 2]);
+      mesh.rotation.y = ms[o + 3];
+    }
+    this.brMsSeen = true;
   }
 
   /** Lazily create the TITAN slam telegraph ring (guests mirror the host warning). */
@@ -1814,6 +1956,23 @@ export class RemoteMatch implements HudHost {
       this.titanWarn = null;
       this.titanWarnMat = null;
     }
+    for (const m of this.brZoneMeshes) {
+      if (m instanceof THREE.Mesh) {
+        m.geometry.dispose();
+        (m.material as THREE.Material).dispose();
+      }
+      m.removeFromParent();
+    }
+    this.brZoneMeshes = [];
+    this.brZoneBaseR = 0;
+    for (const m of this.brStructMeshes) m.removeFromParent();
+    this.brStructMeshes = [];
+    for (const g of Object.values(this.brStructGeo)) g.dispose();
+    this.brStructGeo = {};
+    this.brStructMat?.dispose();
+    this.brStructMat = null;
+    this.brOpened.clear();
+    this.brMsSeen = false;
     this.projGeo.dispose();
     this.discGeo.dispose();
     this.abGeo.dispose();

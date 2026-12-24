@@ -470,6 +470,10 @@ export class Game implements UIActions {
       onRemoteInput: (peerId, msg) => {
         this.match?.applyRemoteInput(peerId, msg);
       },
+      onSeatJoin: (seat) => {
+        // BATTLE ROYALE drop-in: host spawns the guest's avatar mid-match
+        this.match?.addRemoteSeat(seat);
+      },
       onPeerLeft: (peerId, name) => {
         this.removePracticeHologram(peerId);
         this.practicePendingPoses.delete(peerId);
@@ -905,6 +909,13 @@ export class Game implements UIActions {
     const isHost = start.seats.length > 0 && start.seats[0].peerId === start.you;
     this.hud.clearChat();
     this.snapAccum = 0;
+    if (start.config.mode === 'battleroyale') {
+      playArrivalCard({
+        kicker: 'ONLINE PROTOCOL // 29–99 COMBATANTS',
+        title: 'BATTLE ROYALE',
+        sub: 'LAST ONE STANDING — THE ZONE IS CLOSING',
+      }, () => {}, this.audio, motionReduced(this.settings.data));
+    }
     if (isHost) {
       this.onlineRole = 'host';
       const others = start.seats.filter((s) => s.peerId !== start.you);
@@ -930,6 +941,9 @@ export class Game implements UIActions {
           seats: others,
           fillBots: start.config.fillBots !== false,
         },
+        ...(start.config.mode === 'battleroyale'
+          ? { battle: { maxPlayers: Math.min(99, Math.max(29, Math.round(start.config.maxPlayers ?? 29))) } }
+          : {}),
       };
       this.startMatch(cfg);
       if (this.match) {

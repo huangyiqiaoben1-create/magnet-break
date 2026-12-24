@@ -525,6 +525,7 @@ export class UIManager {
       this.btn(this.uiT('nav.play'), 'btn-primary btn-xl', () => this.show('play'), '対戦・ゲームプレイ'),
       this.btn('ZERO CURRENT', 'btn-secondary btn-story', () => this.enterStoryHub(), 'STORY — ' + STORY_STAGES.length + ' STAGES · MAGNET BREAK: ZERO CURRENT'),
       this.btn('WILDSHIFT', 'btn-secondary btn-wild', () => this.enterWildshiftHub(), 'OPEN WORLD — VAELORA · THE LIVING FIELD'),
+      this.btn('BATTLE ROYALE', 'btn-secondary btn-br', () => this.enterBattleRoyale(), 'ONLINE ONLY — LAST ONE STANDING · UP TO 99'),
       this.btn(this.uiT('nav.loadout'), 'btn-secondary', () => this.show('loadout'), 'ASSAULT / TACTICAL / ABILITY'),
       this.btn(this.uiT('nav.operator'), 'btn-ghost', () => this.show('collection'), 'カスタマイズ・実績・統計'),
       this.btn(this.uiT('nav.settings'), 'btn-ghost', () => this.show('settings'), '設定'),
@@ -640,6 +641,27 @@ export class UIManager {
       onDone: () => {
         this.screen = 'wildshift';
         this.actions.audio.startMusic(22); // GREENHEART BASIN theme
+      },
+    });
+  }
+
+  /** Title → BATTLE ROYALE: mode-shift page lift into the online lobby (BR preset). */
+  private enterBattleRoyale(): void {
+    this.actions.audio.uiClick();
+    this.onlineState.presetMode = 'battleroyale';
+    const from = this.layer.querySelector<HTMLElement>('.screen');
+    const lobby = new OnlineLobbyView(this.ctx(), this.onlineState);
+    lobby.update();
+    this.cineHandle = playScreenTransition({
+      from,
+      to: lobby.root,
+      parent: this.layer,
+      reduce: motionReduced(this.actions.settings.data),
+      audio: this.actions.audio,
+      onDone: () => {
+        this.screen = 'online';
+        this.onlineLobby = lobby;
+        this.actions.audio.startMusic(4);
       },
     });
   }

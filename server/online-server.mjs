@@ -40,12 +40,16 @@ const MODE_INFO = {
   survival: { teamSize: 4, timeLimit: 600, scoreLimit: 0 },
   rush: { teamSize: 4, timeLimit: 900, scoreLimit: 0 },
   free: { teamSize: 8, timeLimit: 300, scoreLimit: 25 },
+  battleroyale: { teamSize: 99, timeLimit: 0, scoreLimit: 0 },
 };
 // Co-op modes: all humans share team 0 and fight mode-driven AI enemies.
 // (TIME TRIAL stays local — its checkpoint markers are not networked.)
 const COOP_MODES = new Set(['survival', 'rush']);
 const MAPS = ['skyline', 'factory', 'ocean', 'plaza', 'summit', 'ironharbor', 'vanta', 'frostline', 'foundry',
-  'terraces', 'clockwork', 'glasshouse', 'bazaar', 'reactor', 'canyon', 'tidal', 'metro', 'monolith', 'helios', 'abyss'];
+  'terraces', 'clockwork', 'glasshouse', 'bazaar', 'reactor', 'canyon', 'tidal', 'metro', 'monolith', 'helios', 'abyss',
+  'battleroyale'];
+const BATTLE_ROYALE_LOBBY_MS = 120000;
+const clampMaxPlayers = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(99, Math.max(29, Math.round(v))) : 29);
 const DIFFS = ['easy', 'normal', 'hard', 'expert'];
 const WEAPONS = ['coil', 'pulse', 'arc', 'rail', 'scrap', 'tether', 'anchor', 'hammer', 'prism', 'mortar', 'flak', 'thrum', 'tagger', 'vortex', 'kickback'];
 const ABILITIES = ['overload', 'dome', 'well', 'sling', 'armor', 'polarity', 'network', 'overdrive'];
@@ -232,10 +236,15 @@ function orderedMembers(room) {
   return host ? [host, ...room.members.filter((m) => m !== host)] : room.members.slice();
 }
 
-function capacityFor(mode) {
+function capacityFor(mode, room = null) {
+  if (mode === 'battleroyale') return room ? roomMaxPlayers(room) : 29;
   const info = MODE_INFO[mode] ?? MODE_INFO.relay;
   if (mode === 'free' || COOP_MODES.has(mode)) return info.teamSize;
   return info.teamSize * 2;
+}
+
+function roomMaxPlayers(room) {
+  return clampMaxPlayers(room?.config?.maxPlayers);
 }
 
 function assignTeams(room) {
@@ -254,7 +263,7 @@ function assignTeams(room) {
       idx++;
       continue;
     }
-    if (mode === 'free') {
+    if (mode === 'free' || mode === 'battleroyale') {
       // FFA: alternating pseudo-teams (visual variety only; everyone is an enemy)
       m.team = idx % 2;
       idx++;
@@ -273,7 +282,7 @@ function assignTeams(room) {
     idx++;
   }
   if (ordered.some((m) => m.team == null)) {
-    room.error = `ROOM IS FULL FOR ${mode.toUpperCase()} — ${capacityFor(mode)} SEATS`;
+    room.error = `ROOM IS FULL FOR ${mode.toUpperCase()} — ${capacityFor(mode, room)} SEATS`;
   }
 }
 
@@ -285,8 +294,10 @@ function roomView(room) {
     state: room.state,
     hostId: room.hostId,
     config: { ...room.config, public: room.config.public !== false, fillBots: room.config.fillBots !== false },
-    capacity: capacityFor(room.config.mode),
+    capacity: capacityFor(room.config.mode, room),
     teamCapacity: info.teamSize,
+    maxPlayers: room.config.mode === 'battleroyale' ? roomMaxPlayers(room) : undefined,
+    lobbyEndsAt: room.config.mode === 'battleroyale' && room.state === 'lobby' ? room.lobbyEndsAt ?? null : undefined,
     error: room.error ?? null,
     members: ordered.map((m) => ({
       id: m.id,
@@ -305,7 +316,7 @@ function publicRoomList() {
   const list = [];
   for (const room of rooms.values()) {
     if (room.state !== 'lobby' || room.config.public === false) continue;
-    const cap = capacityFor(room.config.mode);
+    const cap = capacityFor(room.config.mode, room);
     const host = room.members.find((m) => m.id === room.hostId);
     list.push({
       code: room.code,
@@ -334,6 +345,48 @@ function sendSystemChat(room, text) {
     },
   };
   for (const m of room.members) sendToPeer(m, payload);
+}
+
+function seatFor(m) {
+  return {
+    peerId: m.id,
+    name: m.name,
+    team: m.team,
+    weapon: m.loadout.weapon,
+    secondary: m.loadout.secondary,
+    ability: m.loadout.ability,
+    primaryColor: m.loadout.primaryColor,
+    arsenal: m.loadout.arsenal,
+  };
+}
+
+/** Begin the match for a lobby room: freeze seats, broadcast `start` to every member. */
+function startRoomMatch(room) {
+  assignTeams(room);
+  if (room.members.some((m) => m.team == null)) {
+    room.error = 'TEAM ASSIGNMENT FAILED — REDUCE PLAYERS OR CHANGE MODE';
+    broadcastRoom(room);
+    return false;
+  }
+  const info = MODE_INFO[room.config.mode] ?? MODE_INFO.relay;
+  room.seats = orderedMembers(room).map(seatFor);
+  const config = {
+    ...room.config,
+    public: room.config.public !== false,
+    fillBots: room.config.fillBots !== false,
+    timeLimit: info.timeLimit,
+    scoreLimit: info.scoreLimit,
+    teamSize: info.teamSize,
+  };
+  room.startConfig = config;
+  room.state = 'playing';
+  room.error = null;
+  room.lobbyEndsAt = null;
+  for (const m of room.members) {
+    sendToPeer(m, { t: 'start', you: m.id, config, seats: room.seats });
+  }
+  log(`room ${room.code} match started: ${config.mode} @ ${config.map}, bots=${config.fillBots ? 'on' : 'off'}, ${room.seats.length} humans (${room.seats.map((s) => `${s.name}:T${s.team}`).join(', ')})`);
+  return true;
 }
 
 function sanitizeChat(v) {
@@ -494,8 +547,10 @@ function handleMessage(peer, msg) {
       return;
     }
     case 'quickJoin': {
+      const wantMode = typeof msg.mode === 'string' ? msg.mode : null;
       const candidate = [...rooms.values()]
-        .filter((r) => r.state === 'lobby' && r.config.public !== false && r.members.length < capacityFor(r.config.mode))
+        .filter((r) => r.state === 'lobby' && r.config.public !== false && r.members.length < capacityFor(r.config.mode, r)
+          && (!wantMode || r.config.mode === wantMode))
         .sort((a, b) => b.members.length - a.members.length)[0];
       if (!candidate) {
         send(ws, { t: 'error', msg: '公開ルームが見つかりません — 新しいルームを作成してください', code: 'NO_PUBLIC' });
@@ -514,20 +569,24 @@ function handleMessage(peer, msg) {
       const code = newCode();
       const cfg = msg.config && typeof msg.config === 'object' ? msg.config : {};
       const mode = Object.prototype.hasOwnProperty.call(MODE_INFO, cfg.mode) ? cfg.mode : 'relay';
+      const isBR = mode === 'battleroyale';
       const room = {
         code,
         state: 'lobby',
         hostId: peer.id,
         config: {
           mode,
-          map: MAPS.includes(cfg.map) ? cfg.map : 'skyline',
+          map: isBR ? 'battleroyale' : MAPS.includes(cfg.map) ? cfg.map : 'skyline',
           difficulty: DIFFS.includes(cfg.difficulty) ? cfg.difficulty : 'normal',
           public: cfg.public !== false,
           fillBots: cfg.fillBots !== false,
+          maxPlayers: isBR ? clampMaxPlayers(cfg.maxPlayers) : undefined,
         },
         members: [],
         error: null,
         createdAt: Date.now(),
+        lobbyEndsAt: isBR ? Date.now() + BATTLE_ROYALE_LOBBY_MS : null,
+        seats: null,
       };
       rooms.set(code, room);
       room.members.push(peer);
@@ -545,7 +604,8 @@ function handleMessage(peer, msg) {
         send(ws, { t: 'error', msg: 'ROOM NOT FOUND — ルームコードを確認してください', code: 'NO_ROOM' });
         return;
       }
-      if (room.state !== 'lobby') {
+      const brDropIn = room.state === 'playing' && room.config.mode === 'battleroyale';
+      if (room.state !== 'lobby' && !brDropIn) {
         send(ws, { t: 'error', msg: 'MATCH IN PROGRESS — 試合開始後は参加できません', code: 'IN_PROGRESS' });
         return;
       }
@@ -553,8 +613,9 @@ function handleMessage(peer, msg) {
         send(ws, { t: 'error', msg: 'ALREADY IN THIS ROOM', code: 'ALREADY' });
         return;
       }
-      if (room.members.length >= capacityFor(room.config.mode)) {
-        send(ws, { t: 'error', msg: `ROOM FULL — ${room.config.mode.toUpperCase()} は ${capacityFor(room.config.mode)} 人まで`, code: 'FULL' });
+      const cap = capacityFor(room.config.mode, room);
+      if (room.members.length >= cap) {
+        send(ws, { t: 'error', msg: `ROOM FULL — ${room.config.mode.toUpperCase()} は ${cap} 人まで`, code: 'FULL' });
         return;
       }
       detachPeer(peer, { notify: false });
@@ -567,9 +628,21 @@ function handleMessage(peer, msg) {
       peer.room = room;
       assignTeams(room);
       send(ws, { t: 'joined', code, you: peer.id, host: false, room: roomView(room) });
+      if (brDropIn) {
+        // BATTLE ROYALE drop-in: hand the guest the live match config + full seat
+        // list, and tell the host to spawn their avatar mid-match.
+        const seat = seatFor(peer);
+        room.seats.push(seat);
+        send(ws, { t: 'start', you: peer.id, config: room.startConfig, seats: room.seats });
+        const host = room.members.find((m) => m.id === room.hostId);
+        if (host) sendToPeer(host, { t: 'relay', from: peer.id, data: { t: 'seatJoin', seat } });
+        sendSystemChat(room, `${peer.name} dropped into the battle`);
+        log(`${peer.name} dropped into BR room ${code} mid-match`);
+        return;
+      }
       broadcastRoom(room);
       sendSystemChat(room, `${peer.name} joined the room`);
-      log(`${peer.name} joined room ${code} (${room.members.length}/${capacityFor(room.config.mode)})`);
+      log(`${peer.name} joined room ${code} (${room.members.length}/${cap})`);
       return;
     }
     case 'loadout': {
@@ -631,15 +704,23 @@ function handleMessage(peer, msg) {
       }
       const cfg = msg.config && typeof msg.config === 'object' ? msg.config : {};
       const mode = Object.prototype.hasOwnProperty.call(MODE_INFO, cfg.mode) ? cfg.mode : room.config.mode;
-      if (room.members.length > capacityFor(mode)) {
-        send(ws, { t: 'error', msg: `TEAM SIZE TOO SMALL — ${(mode || '').toUpperCase()} は ${capacityFor(mode)} 人まで。先にメンバーを減らしてください`, code: 'TOO_SMALL' });
+      const cap = capacityFor(mode, room);
+      if (room.members.length > cap) {
+        send(ws, { t: 'error', msg: `TEAM SIZE TOO SMALL — ${(mode || '').toUpperCase()} は ${cap} 人まで。先にメンバーを減らしてください`, code: 'TOO_SMALL' });
         return;
       }
       room.config.mode = mode;
-      room.config.map = MAPS.includes(cfg.map) ? cfg.map : room.config.map;
+      room.config.map = mode === 'battleroyale' ? 'battleroyale' : MAPS.includes(cfg.map) ? cfg.map : room.config.map;
       room.config.difficulty = DIFFS.includes(cfg.difficulty) ? cfg.difficulty : room.config.difficulty;
       if (typeof cfg.public === 'boolean') room.config.public = cfg.public;
       if (typeof cfg.fillBots === 'boolean') room.config.fillBots = cfg.fillBots;
+      if (mode === 'battleroyale') {
+        room.config.maxPlayers = clampMaxPlayers(cfg.maxPlayers ?? room.config.maxPlayers);
+        room.lobbyEndsAt = room.lobbyEndsAt ?? Date.now() + BATTLE_ROYALE_LOBBY_MS;
+      } else {
+        room.config.maxPlayers = undefined;
+        room.lobbyEndsAt = null;
+      }
       assignTeams(room);
       broadcastRoom(room);
       return;
@@ -655,37 +736,7 @@ function handleMessage(peer, msg) {
         send(ws, { t: 'error', msg: 'HOST ONLY' });
         return;
       }
-      assignTeams(room);
-      if (room.members.some((m) => m.team == null)) {
-        send(ws, { t: 'error', msg: 'TEAM ASSIGNMENT FAILED — REDUCE PLAYERS OR CHANGE MODE' });
-        broadcastRoom(room);
-        return;
-      }
-      const info = MODE_INFO[room.config.mode] ?? MODE_INFO.relay;
-      const seats = orderedMembers(room).map((m) => ({
-        peerId: m.id,
-        name: m.name,
-        team: m.team,
-        weapon: m.loadout.weapon,
-        secondary: m.loadout.secondary,
-        ability: m.loadout.ability,
-        primaryColor: m.loadout.primaryColor,
-        arsenal: m.loadout.arsenal,
-      }));
-      const config = {
-        ...room.config,
-        public: room.config.public !== false,
-        fillBots: room.config.fillBots !== false,
-        timeLimit: info.timeLimit,
-        scoreLimit: info.scoreLimit,
-        teamSize: info.teamSize,
-      };
-      room.state = 'playing';
-      room.error = null;
-      for (const m of room.members) {
-        sendToPeer(m, { t: 'start', you: m.id, config, seats });
-      }
-      log(`room ${room.code} match started: ${config.mode} @ ${config.map}, bots=${config.fillBots ? 'on' : 'off'}, ${seats.length} humans (${seats.map((s) => `${s.name}:T${s.team}`).join(', ')})`);
+      startRoomMatch(room);
       return;
     }
     case 'rematch': {
@@ -693,6 +744,9 @@ function handleMessage(peer, msg) {
       if (!room) return;
       if (room.state !== 'playing') return;
       room.state = 'lobby';
+      room.seats = null;
+      room.startConfig = null;
+      if (room.config.mode === 'battleroyale') room.lobbyEndsAt = Date.now() + BATTLE_ROYALE_LOBBY_MS;
       for (const m of room.members) m.ready = m.id === room.hostId;
       assignTeams(room);
       broadcastRoom(room);
@@ -732,6 +786,19 @@ function handleMessage(peer, msg) {
       return;
   }
 }
+
+// BATTLE ROYALE lobbies auto-start 2 minutes after creation even with few players.
+setInterval(() => {
+  const now = Date.now();
+  for (const room of [...rooms.values()]) {
+    if (room.state !== 'lobby' || room.config.mode !== 'battleroyale') continue;
+    if (room.members.length === 0) continue;
+    if (room.lobbyEndsAt && now >= room.lobbyEndsAt) {
+      log(`room ${room.code} auto-starting (BR lobby timer)`);
+      startRoomMatch(room);
+    }
+  }
+}, 1000).unref();
 
 server.on('error', (err) => {
   if (err && err.code === 'EADDRINUSE') {

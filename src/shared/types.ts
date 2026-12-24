@@ -71,14 +71,14 @@ export type AbilityId =
   | 'network'
   | 'overdrive';
 
-export type ModeId = 'relay' | 'duel' | 'circuit' | 'mega' | 'free' | 'chase' | 'training' | 'sandbox' | 'convoy' | 'titan' | 'dominion' | 'story' | 'rush' | 'survival' | 'trial' | 'base';
+export type ModeId = 'relay' | 'duel' | 'circuit' | 'mega' | 'free' | 'chase' | 'training' | 'sandbox' | 'convoy' | 'titan' | 'dominion' | 'story' | 'rush' | 'survival' | 'trial' | 'base' | 'battleroyale';
 
 /** BUILD LAB test modes (run inside a sandbox match; never affect saved weapon data). */
 export type LabTestId = 'free' | 'damage' | 'trajectory' | 'magnet' | 'tuning' | 'compare';
 
 export type MapId =
   | 'skyline' | 'factory' | 'ocean' | 'plaza' | 'summit' | 'ironharbor' | 'vanta' | 'frostline' | 'foundry'
-  | 'terraces' | 'clockwork' | 'glasshouse' | 'bazaar' | 'reactor' | 'canyon' | 'tidal' | 'metro' | 'monolith' | 'helios' | 'abyss';
+  | 'terraces' | 'clockwork' | 'glasshouse' | 'bazaar' | 'reactor' | 'canyon' | 'tidal' | 'metro' | 'monolith' | 'helios' | 'abyss' | 'battleroyale';
 
 export type Difficulty = 'easy' | 'normal' | 'hard' | 'expert';
 
@@ -189,6 +189,11 @@ export interface MapBuildResult {
   hazards?: MapHazard[];
   /** REVIVAL RAIL SYSTEM: side revival points + 3 straight rails per side (world units). */
   revival?: RevivalLayout;
+  /** BATTLE ROYALE: descent drop points. `a` is up in the shared sky bundle,
+   *  `b` is the ground target; `pos` is the landing spot (world units). */
+  dropPoints?: { pos: [number, number, number]; a: [number, number, number]; b: [number, number, number] }[];
+  /** BATTLE ROYALE: loot chest positions (world units). */
+  chests?: [number, number, number][];
   update?: (dt: number, elapsed: number) => void;
 }
 
@@ -243,6 +248,11 @@ export interface MatchConfig {
     seats: import('./net').NetSeatInfo[];
     /** Whether bots fill empty seats (default true). */
     fillBots?: boolean;
+  };
+  /** BATTLE ROYALE descriptor (mode === 'battleroyale'). */
+  battle?: {
+    /** Human seat capacity chosen by the host (29..99). Bots always fill maxPlayers - 9. */
+    maxPlayers: number;
   };
   /** BUILD LAB session descriptor. When present the match runs as a weapon test range:
    *  shot/hit/damage telemetry is recorded and the lab overlay is shown. */
@@ -404,6 +414,8 @@ export interface ScoreEntry {
   ability: AbilityId;
   alive: boolean;
   respawn: number;
+  /** BATTLE ROYALE final placement (1 = winner). */
+  place?: number;
 }
 
 export interface KillEvent {

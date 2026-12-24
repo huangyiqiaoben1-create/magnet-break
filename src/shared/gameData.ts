@@ -639,6 +639,18 @@ export const MODES: Record<ModeId, ModeDef> = {
     label: 'CAMPAIGN',
     icon: '❖',
   },
+  battleroyale: {
+    id: 'battleroyale',
+    name: 'BATTLE ROYALE',
+    jp: 'バトルロイヤル',
+    desc: '最大99人のオンライン専用バトロワ。sky bundleから降下し、宝箱で武器を回収、最後の1人生き残れ。',
+    teamSize: 99,
+    timeLimit: 0,
+    scoreLimit: 0,
+    teams: false,
+    label: 'LAST ONE STANDING',
+    icon: '♛',
+  },
   sandbox: {
     id: 'sandbox',
     name: 'SANDBOX',
@@ -828,6 +840,14 @@ export const MAPS: Record<MapId, MapDef> = {
     desc: '深海の海溝に架かる橋と観測プラットフォーム。落下は即死——橋伝いの慎重な進軍が求められる。',
     gradient: 'linear-gradient(135deg,#010814,#1a5cff 55%,#6ff0ff)',
     tag: 'VERTIGO',
+  },
+  battleroyale: {
+    id: 'battleroyale',
+    name: 'BATTLE ROYALE ZONE',
+    jp: 'バトルロイヤルゾーン',
+    desc: '都市と自然が混在する広大な島。120の降下ポイントからsky bundleを滑降し、宝箱と資材で武装せよ。',
+    gradient: 'linear-gradient(135deg,#0c1a12,#4dff7a 55%,#2fe6ff)',
+    tag: 'BATTLE ROYALE',
   },
 };
 

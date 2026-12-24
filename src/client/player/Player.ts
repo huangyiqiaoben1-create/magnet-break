@@ -52,6 +52,16 @@ export class Player {
   respawnTimer = 0;
   /** SURVIVAL ARENA adds: stay dead once destroyed (wave-clear detection). */
   noRespawn = false;
+  /** BATTLE ROYALE: final placement (1 = winner / last alive). 0 = still alive or unset. */
+  battlePlace = 0;
+  /** BATTLE ROYALE: index into mapResult.dropPoints assigned at spawn. */
+  battleDrop = -1;
+  /** BATTLE ROYALE: gathered resource shards (building material). */
+  battleRes = 0;
+  /** BATTLE ROYALE: selected build piece 0=wall 1=floor 2=block. */
+  battleBuild = 0;
+  /** BATTLE ROYALE: structures placed by this player (sync + cap). */
+  battleBuilt = 0;
   invuln = 0;
   timeSinceDamage = 99;
   timeSinceEnergyUse = 99;
