@@ -3,6 +3,7 @@ import type { Difficulty, MagnetMode, MapId, ModeId } from '../../shared/types';
 import { DIFFICULTY_INFO, STORY_BOT_INFO } from '../../shared/constants';
 import { WEAPONS } from '../../shared/gameData';
 import { isSubId } from '../../shared/weapons';
+import { arsenalProfile } from '../../shared/weaponProfiles';
 import type { Player } from '../player/Player';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { MagneticObject } from '../magnet/MagneticObject';
@@ -362,10 +363,24 @@ export class BotController {
     if (target) targetDist = _to.copy(target.chestPosition).sub(eye).length();
 
     // ---- weapon firing decisions
-    // v2 classification: automatic fire, charge-hold, melee, and SUB gadgets
+    // v2 classification: automatic fire, charge-hold, melee, and SUB gadgets.
+    // BATTLE EVOLUTION 3.0: the equipped arsenal item's combat profile can
+    // flip the chassis behaviour (semi-on-auto, charge-on-tap, guard/dash).
     const wid = p.activeWeapon;
-    const v2auto = wid === 'vector' || wid === 'smg';
-    const v2charge = wid === 'railgun' || wid === 'hammer' || wid === 'axe';
+    const pick = p.arsenalPick;
+    const itemId = pick ? (p.activeSlot === 0 ? pick.main : pick.sub) : null;
+    const prof = itemId ? arsenalProfile(itemId) : undefined;
+    const rb = prof?.ranged?.behavior;
+    const rstats = prof?.ranged?.stats;
+    const mb = prof?.melee?.behavior;
+    let v2auto = wid === 'vector' || wid === 'smg';
+    let v2charge = wid === 'railgun' || wid === 'hammer' || wid === 'axe';
+    if (rstats?.automatic === true) v2auto = true;
+    if (rstats?.automatic === false || rb?.freeFire) { v2auto = false; v2charge = false; }
+    if (rb?.charge || rb?.converge) { v2charge = true; v2auto = false; }
+    if (mb?.guard || mb?.chargePunch || mb?.dash || mb?.leap || mb?.spinDash || mb?.pointStrike || mb?.diveSlam) {
+      v2charge = true; v2auto = false;
+    }
     let wantFire = false;
     if (canReact && target) {
       const withinRange = targetDist <= Math.max(def.range * 0.92, 3) + 1;
@@ -400,7 +415,18 @@ export class BotController {
         if (this.holdingFire) {
           this.holdTime += dt;
           fireHeld = true;
-          const need = def.id === 'rail' || wid === 'railgun' ? 1.15 : wid === 'axe' ? 0.8 : targetDist < 4.4 ? 0.93 : 0.5;
+          const need = def.id === 'rail' || (wid === 'railgun' && !rb?.freeFire)
+            ? (rb?.charge?.time ?? 1.15) * 0.85
+            : wid === 'axe' ? 0.8
+            : mb?.guard ? 0.55
+            : mb?.chargePunch ? 0.75
+            : mb?.pointStrike ? 1.05
+            : mb?.diveSlam ? 0.8
+            : mb?.leap ? 1.1
+            : mb?.dash ? 1.0
+            : mb?.spinDash ? 0.85
+            : rb?.converge ? 0.55
+            : targetDist < 4.4 ? 0.93 : 0.5;
           if (this.holdTime >= need) {
             this.holdingFire = false;
             fireHeld = false;

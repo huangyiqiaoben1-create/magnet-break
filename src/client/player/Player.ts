@@ -196,6 +196,8 @@ export class Player {
   magnetForceMultiplier = 1;
   energyCostMultiplier = 1;
   slowMultiplier = 1;
+  /** Weapon-imposed move slow (charge/converge/guard) — reset every tick. */
+  moveSlow = 1;
   damageReduction = 0;
   shieldPoints = 0;
   holdingCore = false;

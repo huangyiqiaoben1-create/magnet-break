@@ -574,6 +574,7 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
     p.speedMultiplier *
     p.gearSpeedMult *
     p.slowMultiplier *
+    p.moveSlow *
     (p.sliding ? 1.25 : 1);
 
   if (p.dashTimer > 0) {

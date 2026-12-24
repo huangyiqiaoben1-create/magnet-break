@@ -53,6 +53,9 @@ export interface Projectile {
   burstDamage: number;
   burstSpeed: number;
   accentColor: number;
+  /** SKYHOOK lock-on: target player id (-1 = none) + remaining steer time. */
+  trackId: number;
+  trackTime: number;
 }
 
 export interface TetherState {
@@ -203,6 +206,8 @@ export class ProjectileSystem {
         burstDamage: 0,
         burstSpeed: 34,
         accentColor: 0xffffff,
+        trackId: -1,
+        trackTime: 0,
       });
     }
   }
@@ -246,6 +251,8 @@ export class ProjectileSystem {
     burstDamage?: number;
     burstSpeed?: number;
     accentColor?: number;
+    trackId?: number;
+    trackTime?: number;
   }): Projectile | null {
     const p = this.pool[this.cursor];
     this.cursor = (this.cursor + 1) % this.pool.length;
@@ -278,6 +285,8 @@ export class ProjectileSystem {
     p.burstDamage = opts.burstDamage ?? 0;
     p.burstSpeed = opts.burstSpeed ?? 34;
     p.accentColor = opts.accentColor ?? opts.color;
+    p.trackId = opts.trackId ?? -1;
+    p.trackTime = opts.trackTime ?? 0;
     p.mesh.geometry = opts.kind === 'disc' ? this.torusGeo : this.sphereGeo;
     p.mesh.material = this.getMat(opts.color);
     p.mesh.position.copy(opts.origin);
@@ -996,6 +1005,24 @@ export class ProjectileSystem {
   }
 
   private handleStandard(p: Projectile, dt: number, owner: Player | null): void {
+    // SKYHOOK lock-on: steer toward the tracked target while trackTime lasts
+    if (p.trackId >= 0 && p.trackTime > 0) {
+      p.trackTime -= dt;
+      const target = this.ctx.getPlayerById(p.trackId);
+      if (target && target.alive) {
+        _dir.copy(target.chestPosition).sub(p.pos);
+        const d = _dir.length();
+        if (d > 0.5) {
+          _dir.divideScalar(d);
+          const speed = p.vel.length();
+          const turn = 1 - Math.exp(-dt * 4.2);
+          p.vel.lerp(_dir.clone().multiplyScalar(speed), turn);
+          if (p.vel.lengthSq() < 1) p.vel.copy(_dir).multiplyScalar(speed);
+        }
+      } else {
+        p.trackId = -1;
+      }
+    }
     // integrate
     const g = -26 * p.gravityScale;
     p.vel.y += g * dt;

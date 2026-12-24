@@ -19,6 +19,7 @@ import {
   type ArsenalClassId,
   type ArsenalItem,
 } from '../../shared/arsenal';
+import { arsenalProfile } from '../../shared/weaponProfiles';
 import type { PanelCtx } from './UIManager';
 import { clear, el, hexCss } from './dom';
 import { t as i18n } from './i18n';
@@ -129,6 +130,7 @@ export function renderArsenal(ctx: PanelCtx): HTMLElement {
     for (const cand of clsItems) {
       const r = resolveArsenalWeapon(cand.id);
       const d = r?.def;
+      const prof = arsenalProfile(cand.id);
       const isMain = p.loadout.mainItem === cand.id;
       const isSub = p.loadout.subItem === cand.id;
       centre.appendChild(el('button', {
@@ -140,6 +142,8 @@ export function renderArsenal(ctx: PanelCtx): HTMLElement {
         el('div', { class: 'ars-item-name' }, cand.name),
         el('div', { class: 'ars-item-jp' }, cand.jp),
         el('div', { class: 'ars-item-desc' }, cand.desc),
+        prof ? el('div', { class: 'ars-item-desc', style: 'opacity:.75' },
+          `${prof.role} · ${prof.gimmick} · ${prof.rangeLabel}${'★'.repeat(prof.difficulty)}`) : null,
         el('div', { class: 'ars-item-stats' },
           statRow('DMG', String(d?.damage ?? '—')),
           statRow('ROF', d ? `${(1 / d.fireRate).toFixed(1)}/s` : '—'),

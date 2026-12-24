@@ -41,6 +41,7 @@ import { ABILITIES, MAPS, MODES, WEAPONS } from '../../shared/gameData';
 import { isSubId, isMeleeId, subDef, type SubId } from '../../shared/weapons';
 import { meleeKindFor, meleeAnimDuration, type AttackAnimState, type MeleeAnimKind } from '../weapons/AttackAnim';
 import { arsenalStatBlock, type ArsenalModel } from '../../shared/arsenal';
+import { arsenalProfile } from '../../shared/weaponProfiles';
 import { PLAYER, TEAM_INFO } from '../../shared/constants';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { AudioManager } from '../audio/AudioManager';
@@ -87,6 +88,8 @@ interface RemotePlayerView {
   sliding: boolean;
   grounded: boolean;
   weapon: WeaponId;
+  /** Active slot's arsenal item id — drives per-item melee anim kind. */
+  arsenalItem: string;
   /** JSON of the active slot's arsenal model — melee classes share the
    *  'hammer' chassis, so the weapon id alone cannot detect model changes. */
   modelKey: string;
@@ -272,6 +275,13 @@ export class RemoteMatch implements HudHost {
     return r;
   }
 
+  /** Arsenal item id for the player's ACTIVE slot (drives per-item anims). */
+  private arsenalItemFor(ps: NetPlayerState): string {
+    const a = ps.arsenal;
+    if (!a) return '';
+    return (ps.slot === 0 ? a.main : a.sub) ?? '';
+  }
+
   /** Weapon id + arsenal accent/model for the player's ACTIVE slot. */
   private weaponFor(ps: NetPlayerState): { id: WeaponId; accent?: number; model: ArsenalModel | null; label?: string } {
     const av = this.arsenalFor(ps);
@@ -292,14 +302,14 @@ export class RemoteMatch implements HudHost {
    * Melee swing animation reconstructed from the firingKick edge in snapshots
    * (guests don't run WeaponSystem). Returns the live pose state or null.
    */
-  private meleeSwingAnim(key: string, weaponId: WeaponId, firing: number, dt: number): AttackAnimState | null {
+  private meleeSwingAnim(key: string, weaponId: WeaponId, itemId: string | null, firing: number, dt: number): AttackAnimState | null {
     let sw = this.swings.get(key);
     if (!sw) {
       sw = { kind: 'slash', t: 0, dur: 0.6, stage: 0, charged: false, dir: 1, prevFire: 0 };
       this.swings.set(key, sw);
     }
     if (firing > 0.45 && sw.prevFire <= 0.45 && isMeleeId(weaponId)) {
-      sw.kind = meleeKindFor(weaponId);
+      sw.kind = (itemId ? arsenalProfile(itemId)?.melee?.anim : undefined) ?? meleeKindFor(weaponId);
       sw.t = 0;
       sw.dur = meleeAnimDuration(sw.kind);
       sw.stage = 0;
@@ -568,6 +578,7 @@ export class RemoteMatch implements HudHost {
           sliding: ps.sliding,
           grounded: ps.grounded,
           weapon: wf.id,
+          arsenalItem: this.arsenalItemFor(ps),
           modelKey: wf.model ? JSON.stringify(wf.model) : '',
           invuln: ps.invuln ?? 0,
           respawnFx: ps.alive ? 1 : 0,
@@ -598,6 +609,7 @@ export class RemoteMatch implements HudHost {
         pv.grounded = ps.grounded;
         pv.team = ps.team;
         pv.id = ps.id;
+        pv.arsenalItem = this.arsenalItemFor(ps);
         const wf = this.weaponFor(ps);
         const mk = wf.model ? JSON.stringify(wf.model) : '';
         if (pv.weapon !== wf.id || pv.modelKey !== mk) {
@@ -1230,7 +1242,7 @@ export class RemoteMatch implements HudHost {
       pv.model.root.visible = (pv.alive || materializing) && !(isMe && (this.view === 'first' || this.viewBlend > 0.72));
       pv.matT = materializing ? pv.matT + dt : 0;
       pv.respawnFx = Math.max(0, pv.respawnFx - dt * 1.5);
-      const attack = this.meleeSwingAnim(isMe ? 'me' : pv.key, pv.weapon, pv.firing, dt);
+      const attack = this.meleeSwingAnim(isMe ? 'me' : pv.key, pv.weapon, pv.arsenalItem || null, pv.firing, dt);
       if (isMe) this.mySwingAnim = attack;
       pv.model.update(dt, {
         speed: Math.hypot(pv.vel.x, pv.vel.z),

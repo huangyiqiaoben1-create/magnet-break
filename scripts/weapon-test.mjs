@@ -127,7 +127,7 @@ const runWeapon = (wid, sid, holdFrames, pressFrames, releaseFrames = 0) => G((a
   const g = m.gadgets.counts(me.id);
   const gadgetDelta = (g.mines - gadgetsBefore.mines) + (g.snares - gadgetsBefore.snares) + (g.beacons - gadgetsBefore.beacons) + (g.aegis - gadgetsBefore.aegis) + (g.waves - gadgetsBefore.waves);
   const rt = m.weapons.ensure(me)[0];
-  return { shots: fired, statShots: me.stats.shotsFired - shotsBefore, projs: after - before, active: after, meleeT: rt.meleeT, gadgetDelta, ammo: rt.ammo, heat: rt.heat, charge: Math.max(rt.charge, maxCharge) };
+  return { shots: fired, statShots: me.stats.shotsFired - shotsBefore, projs: after - before, active: after, meleeT: rt.meleeT, gadgetDelta, ammo: rt.ammo, heat: rt.heat, charge: Math.max(rt.charge, maxCharge), kick: me.firingKick };
 }, { wid, sid, hold: holdFrames, press: pressFrames, release: releaseFrames });
 
 const MAINS = ['vector','smg','carbine','scatter','railgun','disc','lobber','flak','resonance','reclaimer','blade','gauntlets','spear','hammer','scythe','axe'];
@@ -153,6 +153,49 @@ for (const w of ['blade','gauntlets','spear','scythe','hammer','axe']) {
   const charge = w === 'hammer' || w === 'axe';
   const r = await runWeapon(w, 'repulse', charge ? 70 : 0, charge ? 0 : 4, charge ? 30 : 0);
   check(`MAIN ${w} swings`, r.statShots > 0 || r.meleeT > 0, JSON.stringify(r));
+}
+console.log('== BATTLE EVOLUTION 3.0 — per-item combat profiles ==');
+// equip an arsenal item via arsenalPick, run the chassis, then clear the pick
+const profRun = async (wid, itemId, hold, press, release = 0) => {
+  await G((o) => {
+    const me = window.__magnetBreak.match.local;
+    me.arsenalPick = { main: o.item, sub: 'warhammer_anvil' };
+  }, { item: itemId });
+  const r = await runWeapon(wid, 'repulse', hold, press, release);
+  await G(() => { window.__magnetBreak.match.local.arsenalPick = undefined; });
+  return r;
+};
+{
+  const r = await profRun('smg', 'smg_wasp', 0, 3, 12);  // 4-round burst on tap
+  check('EVOLVE wasp burst fires', r.statShots > 0, JSON.stringify(r));
+}
+{
+  const r = await profRun('disc', 'scatter_quill', 60, 0); // hold-converge fan
+  check('EVOLVE quill converge fires', r.statShots > 0 || r.projs > 0 || r.active > 0, JSON.stringify(r));
+}
+{
+  const r = await profRun('spear', 'spear_javelin', 0, 4); // throwing spear
+  check('EVOLVE javelin throws', r.statShots > 0 || r.projs > 0 || r.active > 0 || r.meleeT > 0, JSON.stringify(r));
+}
+{
+  const r = await profRun('gauntlets', 'gauntlet_breaker', 50, 0, 8); // charged punch
+  check('EVOLVE breaker charge punch', r.kick > 0 || r.statShots > 0 || r.meleeT > 0, JSON.stringify(r));
+}
+{
+  const r = await profRun('resonance', 'resonant_lullaby', 140, 0, 10); // 2s charge pulse
+  check('EVOLVE lullaby charge fires', r.statShots > 0 || r.projs > 0 || r.active > 0, JSON.stringify(r));
+}
+{
+  const r = await profRun('blade', 'blade_edge', 40, 0, 8); // brace & counter
+  check('EVOLVE edge counter swings', r.kick > 0 || r.statShots > 0 || r.meleeT > 0, JSON.stringify(r));
+}
+{
+  const r = await profRun('flak', 'flak_skyhook', 0, 3);   // lock-on flak shell
+  check('EVOLVE skyhook fires', r.statShots > 0 || r.projs > 0 || r.active > 0, JSON.stringify(r));
+}
+{
+  const r = await profRun('hammer', 'warhammer_judgment', 90, 0, 8); // point judgment
+  check('EVOLVE judgment releases', r.statShots > 0 || r.kick > 0 || r.meleeT > 0 || r.projs > 0, JSON.stringify(r));
 }
 console.log('== SUB gadgets (alt fire) ==');
 for (const s of SUBS) {

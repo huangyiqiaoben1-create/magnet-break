@@ -3,8 +3,14 @@ import type { WeaponCombatMods, WeaponId } from '../../shared/types';
 import { WEAPONS, type WeaponDef } from '../../shared/gameData';
 import {
   mainDef, isMainId, isMeleeId, isSubId, subDef,
-  type MainWeaponId, type SubId, type MainWeaponDef,
+  type MainWeaponId, type SubId, type MainWeaponDef, type RangedParams, type MeleeParams,
 } from '../../shared/weapons';
+import {
+  arsenalProfile, effectiveMeleeParams, effectiveRangedParams,
+  type WeaponProfile, type MeleeBehavior,
+} from '../../shared/weaponProfiles';
+import { arsenalItem } from '../../shared/arsenal';
+import { MAGNET } from '../../shared/constants';
 import type { GadgetSystem } from './GadgetSystem';
 import type { Player } from '../player/Player';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
@@ -14,7 +20,7 @@ import type { MagnetSystem } from '../magnet/MagnetSystem';
 import type { MagneticObject } from '../magnet/MagneticObject';
 import type { ProjectileSystem } from './ProjectileSystem';
 import type { ActiveAbility } from '../abilities/AbilitySystem';
-import { meleeKindFor, type AttackAnimState } from './AttackAnim';
+import { meleeKindFor, type AttackAnimState, type MeleeAnimKind } from './AttackAnim';
 
 export interface WeaponContext {
   physics: PhysicsWorld;
@@ -73,9 +79,18 @@ export interface WeaponRuntime {
   burstLeft: number;
   burstTimer: number;
   burstInterval: number;
-  burstKind: 'none' | 'coilBurst' | 'sweep';
+  burstKind: 'none' | 'coilBurst' | 'sweep' | 'v2';
   burstIndex: number;
   curveToggle: number;
+  /** TITAN leap: armed ground-slam on landing. */
+  leapPending: boolean;
+  /** METEOR dive: armed ground-slam on landing. */
+  divePending: boolean;
+  /** TORMENT free-fire bloom: consecutive shots widen spread. */
+  spreadBloom: number;
+  /** Deployable count + refill timer (canopy/drone area weapons). */
+  deploys: number;
+  deployTimer: number;
   /** MELEE v2 swing state (startup/active/recovery + combo queue). */
   meleeStage: number;
   meleeT: number;
@@ -111,6 +126,11 @@ const newRuntime = (id: WeaponId): WeaponRuntime => {
     burstKind: 'none',
     burstIndex: 0,
     curveToggle: 1,
+    leapPending: false,
+    divePending: false,
+    spreadBloom: 0,
+    deploys: 0,
+    deployTimer: 0,
     meleeStage: 0,
     meleeT: 0,
     meleeQueued: false,
@@ -180,23 +200,93 @@ export class WeaponSystem {
     const override = player.slotStats?.[player.activeSlot] ?? player.weaponStats?.[id];
     const mods = player.weaponMods?.[id];
     const base = override ? { ...WEAPONS[id], ...override } : WEAPONS[id];
-    if (!mods) return base;
-    let perPlayer = this.defCache.get(player.id);
-    if (!perPlayer) {
-      perPlayer = new Map();
-      this.defCache.set(player.id, perPlayer);
+    let d = base;
+    if (mods) {
+      let perPlayer = this.defCache.get(player.id);
+      if (!perPlayer) {
+        perPlayer = new Map();
+        this.defCache.set(player.id, perPlayer);
+      }
+      const cached = perPlayer.get(id);
+      if (cached) {
+        d = cached;
+      } else {
+        d = applyWeaponMods(base, mods);
+        perPlayer.set(id, d);
+      }
     }
-    let d = perPlayer.get(id);
-    if (!d) {
-      d = applyWeaponMods(base, mods);
-      perPlayer.set(id, d);
+    // BATTLE EVOLUTION 3.0: per-item magazine / reload / heat overrides.
+    const rs = this.profileFor(player)?.ranged?.stats;
+    if (rs && (rs.magSize !== undefined || rs.reloadTime !== undefined || rs.heatPerShot !== undefined || rs.overheatAt !== undefined || rs.coolRate !== undefined)) {
+      d = {
+        ...d,
+        magSize: Math.max(1, d.magSize + (rs.magSize ?? 0)),
+        reloadTime: d.reloadTime * (rs.reloadTime ?? 1),
+        heat: rs.heatPerShot !== undefined || rs.overheatAt !== undefined || rs.coolRate !== undefined
+          ? {
+              max: rs.overheatAt ?? d.heat?.max ?? 100,
+              perShot: rs.heatPerShot ?? d.heat?.perShot ?? 0,
+              coolRate: rs.coolRate ?? d.heat?.coolRate ?? 20,
+              coolDelay: d.heat?.coolDelay ?? 0.4,
+            }
+          : d.heat,
+      };
     }
     return d;
   }
 
   /** Effective mag size for a slot (arsenal overrides included). */
   private magSizeFor(player: Player, id: WeaponId, slot: 0 | 1): number {
-    return player.slotStats?.[slot]?.magSize ?? player.weaponStats?.[id]?.magSize ?? WEAPONS[id].magSize;
+    const base = player.slotStats?.[slot]?.magSize ?? player.weaponStats?.[id]?.magSize ?? WEAPONS[id].magSize;
+    const dm = this.profileForSlot(player, slot)?.ranged?.stats?.magSize;
+    return Math.max(1, base + (dm ?? 0));
+  }
+
+  // ---- BATTLE EVOLUTION 3.0: per-item combat profiles -----------------------
+
+  /** Combat profile of the arsenal item equipped in a slot (null = chassis). */
+  private profileForSlot(player: Player, slot: 0 | 1): WeaponProfile | null {
+    const pick = player.arsenalPick;
+    if (!pick) return null;
+    const itemId = slot === 0 ? pick.main : pick.sub;
+    if (!itemId) return null;
+    return arsenalProfile(itemId) ?? null;
+  }
+
+  private profileFor(player: Player): WeaponProfile | null {
+    return this.profileForSlot(player, player.activeSlot);
+  }
+
+  /** Chassis MainWeaponDef merged with the active item's combat profile:
+   *  ranged/melee stat overrides, aerial modifiers, and behaviour flags. */
+  private effectiveMainDef(player: Player): { md: MainWeaponDef | null; prof: WeaponProfile | null } {
+    const id = player.activeWeapon;
+    if (!isMainId(id)) return { md: null, prof: null };
+    const md = mainDef(id as MainWeaponId);
+    const prof = this.profileFor(player);
+    if (!prof) return { md, prof: null };
+    const out: MainWeaponDef = { ...md, flags: { ...md.flags } };
+    // per-item palette: projectiles, muzzle flashes and melee FX all take the
+    // arsenal item's colours so all 64 weapons read differently at a glance
+    const itemId = player.activeSlot === 0 ? player.arsenalPick?.main : player.arsenalPick?.sub;
+    const item = itemId ? arsenalItem(itemId) : undefined;
+    if (item) {
+      out.color = item.color;
+      out.accent = item.accent;
+    }
+    if (md.kind === 'ranged' && md.ranged) {
+      out.ranged = effectiveRangedParams(md, prof, !!player.grounded) ?? md.ranged;
+      if (prof.ranged?.behavior?.freeFire) out.flags = { ...out.flags, chargeHold: false };
+    } else if (md.kind === 'melee' && md.melee) {
+      out.melee = effectiveMeleeParams(md, prof) ?? md.melee;
+      const b = prof.melee?.behavior;
+      const f = { ...out.flags };
+      if (b?.guard) f.dash = false;
+      else if (b?.dash || b?.leap || b?.spinDash) f.dash = true;
+      if (b?.spinDash) f.spin = true;
+      out.flags = f;
+    }
+    return { md: out, prof };
   }
 
   private initRuntime(player: Player, id: WeaponId, slot: 0 | 1): WeaponRuntime {
@@ -285,12 +375,12 @@ export class WeaponSystem {
     if (rt.meleeT <= 0) return null;
     const id = player.activeWeapon;
     if (!isMainId(id)) return null;
-    const md = mainDef(id as MainWeaponId);
-    if (!md.melee) return null;
+    const { md, prof } = this.effectiveMainDef(player);
+    if (!md?.melee) return null;
     const mp = md.melee;
     const total = mp.startup + mp.active + mp.recovery;
     return {
-      kind: meleeKindFor(id),
+      kind: (prof?.melee?.anim as AttackAnimState['kind'] | undefined) ?? meleeKindFor(id),
       phase: Math.min(1, rt.meleeT / total),
       stage: rt.meleeStage,
       charged: rt.meleeCharged,
@@ -304,13 +394,14 @@ export class WeaponSystem {
   private normalizedCharge(player: Player, rt: WeaponRuntime): number {
     if (rt.charging || rt.chargeHeld) return rt.charge;
     if (isMainId(player.activeWeapon)) {
-      const md = mainDef(player.activeWeapon as MainWeaponId);
-      if (
-        md.kind === 'melee' && md.melee &&
-        (md.flags?.groundSlam || player.activeWeapon === 'axe') &&
-        rt.meleeT <= 0 && rt.hold > 0
-      ) {
-        return Math.min(1, rt.hold / (md.melee.chargeTime ?? 0.7));
+      const { md, prof } = this.effectiveMainDef(player);
+      if (md?.kind === 'melee' && md.melee && rt.meleeT <= 0 && rt.hold > 0) {
+        const b = prof?.melee?.behavior;
+        const chargeWeapon = !!md.flags?.groundSlam || md.flags?.dash || b?.chargePunch || player.activeWeapon === 'axe';
+        if (b?.guard || chargeWeapon) {
+          const denom = b?.guard ? 0.9 : (md.melee.chargeTime ?? 0.7);
+          return Math.min(1, rt.hold / denom);
+        }
       }
     }
     return 0;
@@ -450,6 +541,7 @@ export class WeaponSystem {
     const def = this.defFor(player);
 
     rt.cooldown = Math.max(0, rt.cooldown - dt);
+    player.moveSlow = 1;
 
     if (rt.reloading > 0) {
       rt.reloading -= dt;
@@ -464,8 +556,9 @@ export class WeaponSystem {
       if (rt.overheated && rt.heat <= 22) rt.overheated = false;
     }
 
-    // irregular burst shooter (coil burst / pulse sweep)
-    if (rt.burstLeft > 0) {
+    // irregular burst shooter (coil burst / pulse sweep). 'v2' bursts are
+    // timed inside tickMainV2 with the item's own params — skip here.
+    if (rt.burstLeft > 0 && rt.burstKind !== 'v2') {
       rt.burstTimer -= dt;
       if (rt.burstTimer <= 0) {
         rt.burstTimer = rt.burstInterval;
@@ -1632,7 +1725,8 @@ export class WeaponSystem {
   // WEAPON OVERHAUL 2.0 — MAIN v2 (16 weapons) + SUB gadgets (6)
   // =========================================================================
 
-  /** MAIN weapon tick for the 16 new equipment ids. */
+  /** MAIN weapon tick for the 16 chassis ids, driven by the equipped item's
+   *  combat profile (BATTLE EVOLUTION 3.0 — all 64 weapons fight differently). */
   private tickMainV2(
     player: Player,
     rt: WeaponRuntime,
@@ -1641,8 +1735,9 @@ export class WeaponSystem {
     dt: number,
   ): void {
     const id = player.activeWeapon as MainWeaponId;
-    const md = mainDef(id);
-    const def = WEAPONS[id]; // synthesized WeaponDef (ammo/reload/interval)
+    const { md, prof } = this.effectiveMainDef(player);
+    if (!md) return;
+    const def = this.defFor(player);
 
     // melee has no ammo pool — dispatch before the ammo gate
     if (md.kind === 'melee' && md.melee) {
@@ -1650,6 +1745,13 @@ export class WeaponSystem {
       this.tickChargeStage(player, rt);
       return;
     }
+
+    // deployable refill + consecutive-shot bloom decay
+    if (rt.deployTimer > 0) {
+      rt.deployTimer -= dt;
+      if (rt.deployTimer <= 0 && rt.deploys > 0) rt.deploys--;
+    }
+    rt.spreadBloom = Math.max(0, rt.spreadBloom - dt * 0.9);
 
     // reload countdown is handled by tick(); trigger reload on empty / manual
     if (intent.reloadPressed && rt.reloading <= 0 && rt.ammo < def.magSize) {
@@ -1665,12 +1767,39 @@ export class WeaponSystem {
 
     const r = md.ranged!;
 
-    // CARBINE burst shots ride the burst timer, independent of cooldown
-    if (id === 'carbine' && rt.burstLeft > 0) {
-      this.tickCarbineBurst(player, rt, aim, dt);
+    // aerial fire restriction — weapons flagged air.fire===false cannot
+    // trigger while airborne (charge/converge handled per-case)
+    const airBlocked = !player.grounded && prof?.air?.fire === false;
+    const fi: WeaponIntent = airBlocked
+      ? { ...intent, fireHeld: false, fireReleased: false, firePressed: false }
+      : intent;
+    // heavy/precision items steady the user less while airborne — charging
+    // or converging in the air costs mobility (QUILL, LULLABY, DEADYE…)
+    if (!player.grounded && prof?.air?.moveMult && (rt.charging || rt.chargeHeld || rt.hold > 0)) {
+      player.moveSlow = Math.min(player.moveSlow, prof.air.moveMult);
+    }
+
+    // timed burst fire (carbine family + burstCount profiles like WASP)
+    const burstN = Math.max(
+      0,
+      Math.round(prof?.ranged?.behavior?.burstCount ?? (id === 'carbine' ? r.coverage : 0)),
+    );
+    if (burstN > 0 && rt.burstLeft > 0 && rt.burstKind === 'v2') {
+      this.tickV2Burst(player, rt, aim, dt, md, r, id);
       if (rt.burstLeft <= 0) rt.cooldown = Math.max(rt.cooldown, r.interval * 0.4);
     }
     if (rt.cooldown > 0) {
+      this.tickChargeStage(player, rt);
+      return;
+    }
+
+    // generic burst trigger — one pull starts a timed burst
+    if (burstN > 0 && rt.burstLeft <= 0 && fi.fireReleased) {
+      rt.cooldown = r.interval;
+      rt.burstLeft = burstN;
+      rt.burstTimer = 0;
+      rt.burstInterval = prof?.ranged?.behavior?.burstInterval ?? 0.075;
+      rt.burstKind = 'v2';
       this.tickChargeStage(player, rt);
       return;
     }
@@ -1687,10 +1816,12 @@ export class WeaponSystem {
       });
     };
 
+    const rb = prof?.ranged?.behavior;
+
     switch (id) {
       // ---------------------------------------------------------- VECTOR
       case 'vector': {
-        if (r.automatic ? intent.fireHeld : intent.fireReleased) {
+        if (r.automatic ? fi.fireHeld : fi.fireReleased) {
           rt.ammo--; rt.cooldown = r.interval;
           const o = this.muzzle(player, aim);
           fire(this.convergedDir(player, aim, o, r.spread), r.damage);
@@ -1704,7 +1835,7 @@ export class WeaponSystem {
       // ------------------------------------------------------------ SMG
       case 'smg': {
         if (rt.overheated) break;
-        if (r.automatic ? intent.fireHeld : intent.fireReleased) {
+        if (r.automatic ? fi.fireHeld : fi.fireReleased) {
           rt.ammo--; rt.cooldown = r.interval;
           rt.heat = Math.min(r.overheatAt ?? 100, rt.heat + (r.heatPerShot ?? 4));
           rt.heatDelay = 0.55;
@@ -1719,41 +1850,63 @@ export class WeaponSystem {
         break;
       }
       // -------------------------------------------------------- CARBINE
-      case 'carbine': {
-        if (intent.fireReleased && rt.burstLeft <= 0) {
-          rt.ammo = Math.max(0, rt.ammo - r.coverage);
-          rt.cooldown = r.interval;
-          rt.burstLeft = r.coverage;
-          rt.burstTimer = 0;
-          rt.burstInterval = 0.075;
-        }
+      // burst handled generically above via coverage/burstCount
+      case 'carbine':
         break;
-      }
       // -------------------------------------------------------- SCATTER
       case 'scatter': {
-        if (intent.fireReleased) {
+        if (r.automatic ? fi.fireHeld : fi.fireReleased) {
           rt.ammo--; rt.cooldown = r.interval;
-          const o = this.muzzle(player, aim);
-          const n = Math.max(1, Math.round(r.coverage));
-          for (let i = 0; i < n; i++) {
-            const t = n === 1 ? 0 : (i / (n - 1) - 0.5);
-            const dir = spreadDir(rotateAroundY(aim.dir, t * r.spread * 2.4), r.spread * 0.5);
-            fire(dir, r.damage * (1 - (r.falloff ?? 0) * 0.35), {
-              kind: 'pellet', color: md.color, radius: 0.08, size: 0.09, life: r.range / r.projectileSpeed,
-            });
+          const mo = this.muzzle(player, aim);
+          const twin = !!rb?.twin;
+          const fans = twin ? [-1, 1] : [0];
+          _right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
+          for (const side of fans) {
+            const o = mo.clone().addScaledVector(_right, side * 0.24);
+            const n = Math.max(1, Math.round(r.coverage));
+            for (let i = 0; i < n; i++) {
+              const t = n === 1 ? 0 : (i / (n - 1) - 0.5);
+              const dir = spreadDir(
+                rotateAroundY(rotateAroundY(aim.dir, side * 0.32), t * r.spread * 2.4),
+                r.spread * 0.5,
+              );
+              fire(dir, r.damage * (1 - (r.falloff ?? 0) * 0.35), {
+                kind: 'pellet', color: md.color, radius: 0.08, size: 0.09,
+                life: r.range / r.projectileSpeed, origin: o,
+              });
+            }
           }
-          this.muzzleFx(o, aim.dir, md.color, true);
+          this.muzzleFx(mo, aim.dir, md.color, true);
           this.ctx.audio.shoot(md.sfx);
           player.stats.shotsFired++;
           this.ctx.onShotFired(player, id as WeaponId, false);
-          this.ctx.addShake(0.22);
+          this.ctx.addShake(twin ? 0.3 : 0.22);
         }
         break;
       }
       // -------------------------------------------------------- RAILGUN
       case 'railgun': {
-        const chargeTime = 1.1;
-        if (intent.fireHeld && rt.cooldown <= 0) {
+        const chg = rb?.charge;
+        const chargeTime = chg?.time ?? 1.1;
+        const maxMult = chg?.maxMult ?? 0.9;
+        // TORMENT: free-fire precision rifle with spread bloom
+        if (rb?.freeFire) {
+          if (fi.fireReleased) {
+            rt.ammo--; rt.cooldown = r.interval;
+            const o = this.muzzle(player, aim);
+            const spread = r.spread * (1 + rt.spreadBloom);
+            rt.spreadBloom = Math.min(0.8, rt.spreadBloom + 0.18);
+            fire(this.convergedDir(player, aim, o, spread), r.damage, {
+              kind: 'bolt', pierce: 1, size: 0.16, radius: 0.16,
+            });
+            this.muzzleFx(o, aim.dir, md.color);
+            this.ctx.audio.shoot(md.sfx);
+            player.stats.shotsFired++;
+            this.ctx.onShotFired(player, id as WeaponId, false);
+          }
+          break;
+        }
+        if (fi.fireHeld && rt.cooldown <= 0) {
           if (!rt.chargeHeld) { rt.chargeHeld = true; rt.charge = 0; }
           rt.charge = Math.min(1, rt.charge + dt / chargeTime);
           rt.cooldown = 0; // stay in the charge branch every frame while held
@@ -1772,7 +1925,7 @@ export class WeaponSystem {
           if (c > 0.12) {
             rt.ammo--; rt.cooldown = r.interval;
             const o = this.muzzle(player, aim);
-            const dmg = r.damage * (0.6 + 0.9 * c);
+            const dmg = r.damage * (0.6 + maxMult * c);
             const dir = this.convergedDir(player, aim, o, r.spread);
             fire(dir, dmg, {
               kind: 'bolt', pierce: Math.round(r.coverage * (0.5 + c)),
@@ -1789,7 +1942,46 @@ export class WeaponSystem {
       }
       // ------------------------------------------------------------ DISC
       case 'disc': {
-        if (intent.fireReleased) {
+        // QUILL: hold to converge the pellet fan, release to fire
+        if (rb?.converge) {
+          if (fi.fireHeld && rt.cooldown <= 0) {
+            if (!rt.charging) { rt.charging = true; rt.charge = 0; }
+            rt.charge = Math.min(1, rt.charge + dt / 0.9);
+            rt.cooldown = 0;
+            player.moveSlow = prof?.air?.moveMult ?? 0.85;
+            if (Math.random() < dt * 24) {
+              const o = this.muzzle(player, aim);
+              this.ctx.effects.burst(o, md.accent, { count: 1, speed: 1.5, size: 0.09, life: 0.2, gravity: 0 });
+            }
+            break;
+          }
+          if (rt.charging) {
+            rt.charging = false;
+            const c = rt.charge;
+            rt.charge = 0;
+            if (c > 0.15) {
+              rt.ammo--; rt.cooldown = r.interval;
+              const o = this.muzzle(player, aim);
+              const n = Math.max(1, Math.round(r.coverage));
+              const conv = 1 - 0.78 * c;
+              for (let i = 0; i < n; i++) {
+                const t = n === 1 ? 0 : (i / (n - 1) - 0.5);
+                const dir = spreadDir(rotateAroundY(aim.dir, t * r.spread * 2.4 * conv), r.spread * 0.4 * conv);
+                fire(dir, r.damage * (0.85 + 0.45 * c), {
+                  kind: 'pellet', color: md.color, radius: 0.09, size: 0.1,
+                  life: r.range / r.projectileSpeed,
+                });
+              }
+              this.muzzleFx(o, aim.dir, md.accent, c > 0.6);
+              this.ctx.audio.shoot(md.sfx);
+              player.stats.shotsFired++;
+              this.ctx.onShotFired(player, id as WeaponId, c > 0.8);
+              this.ctx.addShake(0.15 + c * 0.2);
+            }
+          }
+          break;
+        }
+        if (fi.fireReleased) {
           rt.ammo--; rt.cooldown = r.interval;
           const o = this.muzzle(player, aim);
           this.ctx.projectiles.spawn({
@@ -1810,21 +2002,41 @@ export class WeaponSystem {
       }
       // ---------------------------------------------------------- LOBBER
       case 'lobber': {
-        if (intent.fireReleased) {
+        if (fi.fireReleased) {
           rt.ammo--; rt.cooldown = r.interval;
+          const cl = rb?.cluster ?? 0;
           const o = this.muzzle(player, aim);
-          const dir = this.mortarDir(aim, o, r.projectileSpeed, r.gravity ?? 1.4);
-          this.ctx.projectiles.spawn({
-            kind: 'vortex', owner: player, origin: o, dir,
-            speed: r.projectileSpeed, damage: r.damage * 0.5,
-            color: md.color, accentColor: md.accent,
-            life: r.range / r.projectileSpeed + 0.6,
-            gravityScale: r.gravity ?? 1.4,
-            label: md.role, radius: 0.3, size: 0.3,
-            explodeRadius: r.explodeRadius ?? 5.5,
-            explodeDamage: r.explodeDamage ?? r.damage,
-          });
-          this.muzzleFx(o, dir, md.color, true);
+          if (cl > 0) {
+            // BARRAGE: fan of sub-munitions, each lobs independently
+            for (let k = 0; k < cl; k++) {
+              const off = (k - (cl - 1) / 2) * 0.14;
+              const dir = this.mortarDir(aim, o, r.projectileSpeed, r.gravity ?? 1.4);
+              const d = rotateAroundY(dir, off);
+              this.ctx.projectiles.spawn({
+                kind: 'vortex', owner: player, origin: o, dir: d,
+                speed: r.projectileSpeed, damage: r.damage * 0.4,
+                color: md.color, accentColor: md.accent,
+                life: r.range / r.projectileSpeed + 0.6,
+                gravityScale: r.gravity ?? 1.4,
+                label: md.role, radius: 0.24, size: 0.24,
+                explodeRadius: (r.explodeRadius ?? 5.5) * 0.7,
+                explodeDamage: (r.explodeDamage ?? r.damage) * 0.6,
+              });
+            }
+          } else {
+            const dir = this.mortarDir(aim, o, r.projectileSpeed, r.gravity ?? 1.4);
+            this.ctx.projectiles.spawn({
+              kind: 'vortex', owner: player, origin: o, dir,
+              speed: r.projectileSpeed, damage: r.damage * 0.5,
+              color: md.color, accentColor: md.accent,
+              life: r.range / r.projectileSpeed + 0.6,
+              gravityScale: r.gravity ?? 1.4,
+              label: md.role, radius: 0.3, size: 0.3,
+              explodeRadius: r.explodeRadius ?? 5.5,
+              explodeDamage: r.explodeDamage ?? r.damage,
+            });
+          }
+          this.muzzleFx(o, aim.dir, md.color, true);
           this.ctx.audio.shoot(md.sfx);
           player.stats.shotsFired++;
           this.ctx.onShotFired(player, id as WeaponId, false);
@@ -1834,19 +2046,45 @@ export class WeaponSystem {
       }
       // ------------------------------------------------------------ FLAK
       case 'flak': {
-        if (intent.fireReleased) {
+        const dep = rb?.deploy;
+        const depMax = rb?.deployMax ?? 2;
+        if (dep && rt.deploys >= depMax) {
+          rt.cooldown = 0.6;
+          break;
+        }
+        if (fi.fireReleased) {
           rt.ammo--; rt.cooldown = r.interval;
           const o = this.muzzle(player, aim);
-          this.ctx.projectiles.spawn({
-            kind: 'flak', owner: player, origin: o,
-            dir: this.convergedDir(player, aim, o, r.spread),
-            speed: r.projectileSpeed, damage: r.damage,
-            color: md.color, accentColor: md.accent,
-            life: r.range / r.projectileSpeed,
-            gravityScale: 0.12, label: md.role, radius: 0.22, size: 0.22,
-            burstCount: Math.round(r.coverage), burstDamage: r.damage * 0.8,
-            burstSpeed: 36,
-          });
+          if (dep === 'flakzone') {
+            // CANOPY: slow drifting airburst zone — area denial
+            rt.deploys++;
+            rt.deployTimer = 4;
+            this.ctx.projectiles.spawn({
+              kind: 'flak', owner: player, origin: o,
+              dir: this.convergedDir(player, aim, o, 0.01),
+              speed: 9, damage: r.damage,
+              color: md.color, accentColor: md.accent,
+              life: 6.5, gravityScale: 0,
+              label: md.role, radius: 0.34, size: 0.34,
+              burstCount: Math.round(r.coverage), burstDamage: r.damage * 0.55,
+              burstSpeed: 30, explodeRadius: (r.explodeRadius ?? 4) * 20,
+            });
+          } else {
+            // SKYHOOK: homing flak shell once lock-on completes
+            let trackId = -1;
+            if (rb?.track) trackId = this.acquireTrack(player, aim) ?? -1;
+            this.ctx.projectiles.spawn({
+              kind: 'flak', owner: player, origin: o,
+              dir: this.convergedDir(player, aim, o, r.spread),
+              speed: r.projectileSpeed, damage: r.damage,
+              color: md.color, accentColor: md.accent,
+              life: r.range / r.projectileSpeed,
+              gravityScale: 0.12, label: md.role, radius: 0.22, size: 0.22,
+              burstCount: Math.round(r.coverage), burstDamage: r.damage * 0.8,
+              burstSpeed: 36,
+              trackId, trackTime: rb?.track ?? 0,
+            });
+          }
           this.muzzleFx(o, aim.dir, md.color);
           this.ctx.audio.shoot(md.sfx);
           player.stats.shotsFired++;
@@ -1856,18 +2094,79 @@ export class WeaponSystem {
       }
       // ------------------------------------------------------- RESONANCE
       case 'resonance': {
-        if (intent.fireReleased) {
+        const dep = rb?.deploy;
+        const depMax = rb?.deployMax ?? 2;
+        if (dep && rt.deploys >= depMax) {
+          rt.cooldown = 0.8;
+          break;
+        }
+        // LULLABY: hold-to-charge mega resonance pulse
+        if (rb?.charge) {
+          const chg = rb.charge;
+          if (fi.fireHeld && rt.cooldown <= 0) {
+            if (!rt.chargeHeld) { rt.chargeHeld = true; rt.charge = 0; }
+            rt.charge = Math.min(1, rt.charge + dt / chg.time);
+            rt.cooldown = 0;
+            if (Math.random() < dt * 20) {
+              const o = this.muzzle(player, aim);
+              this.ctx.effects.burst(o, md.accent, { count: 1, speed: 1.5, size: 0.1, life: 0.22, gravity: 0 });
+            }
+            break;
+          }
+          if (rt.chargeHeld) {
+            rt.chargeHeld = false;
+            const c = rt.charge;
+            rt.charge = 0;
+            if (c > 0.12) {
+              rt.ammo--; rt.cooldown = r.interval;
+              const o = this.muzzle(player, aim);
+              this.ctx.projectiles.spawn({
+                kind: 'thrum', owner: player, origin: o,
+                dir: this.convergedDir(player, aim, o, r.spread * (1 - 0.5 * c)),
+                speed: r.projectileSpeed * (0.85 + 0.4 * c),
+                damage: r.damage * (0.7 + chg.maxMult * c),
+                color: md.color, accentColor: md.accent,
+                life: r.range / r.projectileSpeed,
+                label: md.role, radius: 0.24 + c * 0.1, size: 0.24 + c * 0.1,
+                explodeRadius: (r.explodeRadius ?? 7) * (0.8 + 0.6 * c),
+                explodeDamage: (r.explodeDamage ?? r.damage) * (0.8 + 0.8 * c),
+              });
+              this.muzzleFx(o, aim.dir, md.accent, c > 0.6);
+              this.ctx.audio.shoot(md.sfx);
+              player.stats.shotsFired++;
+              this.ctx.onShotFired(player, id as WeaponId, c > 0.8);
+              this.ctx.addShake(0.15 + c * 0.25);
+            }
+          }
+          break;
+        }
+        if (r.automatic ? fi.fireHeld : fi.fireReleased) {
           rt.ammo--; rt.cooldown = r.interval;
           const o = this.muzzle(player, aim);
-          this.ctx.projectiles.spawn({
-            kind: 'thrum', owner: player, origin: o,
-            dir: this.convergedDir(player, aim, o, r.spread),
-            speed: r.projectileSpeed, damage: r.damage,
-            color: md.color, accentColor: md.accent,
-            life: r.range / r.projectileSpeed,
-            label: md.role, radius: 0.2, size: 0.2,
-            explodeRadius: r.explodeRadius ?? 7, explodeDamage: r.explodeDamage ?? r.damage,
-          });
+          if (dep === 'drone') {
+            // DRONE: slow resonance emitter that roams and pulses
+            rt.deploys++;
+            rt.deployTimer = 5;
+            this.ctx.projectiles.spawn({
+              kind: 'thrum', owner: player, origin: o,
+              dir: this.convergedDir(player, aim, o, 0.02),
+              speed: 11, damage: r.damage,
+              color: md.color, accentColor: md.accent,
+              life: 5.5, gravityScale: 0.04,
+              label: md.role, radius: 0.26, size: 0.26,
+              explodeRadius: r.explodeRadius ?? 10, explodeDamage: r.explodeDamage ?? r.damage,
+            });
+          } else {
+            this.ctx.projectiles.spawn({
+              kind: 'thrum', owner: player, origin: o,
+              dir: this.convergedDir(player, aim, o, r.spread),
+              speed: r.projectileSpeed, damage: r.damage,
+              color: md.color, accentColor: md.accent,
+              life: r.range / r.projectileSpeed,
+              label: md.role, radius: 0.2, size: 0.2,
+              explodeRadius: r.explodeRadius ?? 7, explodeDamage: r.explodeDamage ?? r.damage,
+            });
+          }
           this.muzzleFx(o, aim.dir, md.color);
           this.ctx.audio.shoot(md.sfx);
           player.stats.shotsFired++;
@@ -1877,16 +2176,27 @@ export class WeaponSystem {
       }
       // ------------------------------------------------------- RECLAIMER
       case 'reclaimer': {
-        if (intent.fireReleased) {
+        if (fi.fireReleased) {
           rt.ammo--; rt.cooldown = r.interval;
           const o = this.muzzle(player, aim);
-          // fires a compacted slug of reclaimed scrap — heavy single hit
-          fire(this.convergedDir(player, aim, o, r.spread), r.damage, {
-            kind: 'bolt', size: 0.22, radius: 0.2, pierce: 1,
-          });
-          // scatter a few spark pellets for flavor
-          for (let i = 0; i < 3; i++) {
-            fire(spreadDir(aim.dir, 0.06), r.damage * 0.25, { kind: 'pellet', size: 0.07, radius: 0.06, life: 0.4 });
+          const shards = rb?.multiShard ?? 0;
+          if (shards > 0) {
+            // MAGNETAR: fan of reclaimed shards
+            for (let k = 0; k < shards; k++) {
+              const off = (k - (shards - 1) / 2) * 0.22;
+              fire(spreadDir(rotateAroundY(aim.dir, off), r.spread * 0.6), r.damage * 0.7, {
+                kind: 'bolt', size: 0.13, radius: 0.12,
+              });
+            }
+          } else {
+            // BASTION pierce / standard compacted slug
+            fire(this.convergedDir(player, aim, o, r.spread), r.damage, {
+              kind: 'bolt', size: 0.22, radius: 0.2, pierce: r.pierce ?? 1,
+            });
+            // scatter a few spark pellets for flavor
+            for (let i = 0; i < 3; i++) {
+              fire(spreadDir(aim.dir, 0.06), r.damage * 0.25, { kind: 'pellet', size: 0.07, radius: 0.06, life: 0.4 });
+            }
           }
           this.muzzleFx(o, aim.dir, md.accent, true);
           this.ctx.audio.shoot(md.sfx);
@@ -1900,16 +2210,22 @@ export class WeaponSystem {
     this.tickChargeStage(player, rt);
   }
 
-  private tickCarbineBurst(player: Player, rt: WeaponRuntime, aim: AimInfo, dt: number): void {
+  /** Timed burst shot for v2 burst weapons (carbine family, WASP). */
+  private tickV2Burst(
+    player: Player,
+    rt: WeaponRuntime,
+    aim: AimInfo,
+    dt: number,
+    md: MainWeaponDef,
+    r: RangedParams,
+    id: MainWeaponId,
+  ): void {
     if (rt.burstLeft <= 0) return;
     rt.burstTimer -= dt;
     if (rt.burstTimer > 0) return;
     rt.burstTimer = rt.burstInterval;
     rt.burstLeft--;
-    const id = player.activeWeapon as MainWeaponId;
-    const md = mainDef(id);
-    const r = md.ranged!;
-    if (rt.ammo <= 0) { rt.burstLeft = 0; return; }
+    if (rt.ammo <= 0) { rt.burstLeft = 0; rt.burstKind = 'none'; return; }
     rt.ammo--;
     const o = this.muzzle(player, aim);
     this.ctx.projectiles.spawn({
@@ -1923,6 +2239,26 @@ export class WeaponSystem {
     this.ctx.audio.shoot(md.sfx);
     player.stats.shotsFired++;
     this.ctx.onShotFired(player, id as WeaponId, false);
+    if (rt.burstLeft <= 0) rt.burstKind = 'none';
+  }
+
+  /** SKYHOOK lock-on: best enemy in the aim cone, airborne targets preferred. */
+  private acquireTrack(player: Player, aim: AimInfo): number | null {
+    let best: Player | null = null;
+    let bestScore = Infinity;
+    for (const t of this.ctx.getPlayers()) {
+      if (!t.alive || t === player || !this.ctx.isEnemy(player, t)) continue;
+      _v.copy(t.chestPosition).sub(player.chestPosition);
+      const dist = _v.length();
+      if (dist > 55 || dist < 2) continue;
+      _v.divideScalar(dist);
+      const cos = _v.dot(aim.dir);
+      if (cos < 0.88) continue;
+      const airBonus = t.grounded ? 0 : -6;
+      const score = dist - airBonus + (1 - cos) * 30;
+      if (score < bestScore) { bestScore = score; best = t; }
+    }
+    return best ? best.id : null;
   }
 
   // ------------------------------------------------------------- MELEE v2
@@ -1937,46 +2273,110 @@ export class WeaponSystem {
   ): void {
     const mp = md.melee!;
     const id = player.activeWeapon as MainWeaponId;
-    const isChargeWeapon = !!md.flags?.groundSlam || id === 'axe';
+    const prof = this.profileFor(player);
+    const b = prof?.melee?.behavior;
+    const isChargeWeapon = (!!md.flags?.groundSlam || id === 'axe' || !!b?.chargePunch) && !b?.noCharge;
     // spear: a release that follows a dash attack should not also swing
     let releaseWasDash = false;
 
-    // dash attack (spear): holding fire beyond chargeTime lunges forward
-    if (md.flags?.dash && intent.fireHeld && !rt.meleeDashed && rt.meleeT <= 0) {
+    // TITAN leap / METEOR dive: the armed slam triggers on landing
+    if ((rt.leapPending || rt.divePending) && player.grounded && rt.meleeT <= 0) {
+      const mult = rt.divePending ? 1.7 : 1.25;
+      const waveDir = b?.wave ? aim.dir.clone().setY(0).normalize() : undefined;
+      rt.leapPending = false;
+      rt.divePending = false;
+      rt.hold = 0;
+      this.groundSlam(player, aim, md, rt.meleeStage, mult, waveDir);
+      rt.cooldown = Math.max(rt.cooldown, 0.7);
+    }
+
+    // GUARD weapons (EDGE / PIKE / KNUCKLE / WARDEN): hold to brace, release
+    // an empowered counter swing. A quick tap still produces a normal swing.
+    if (b?.guard && rt.meleeT <= 0) {
+      if (intent.fireHeld) {
+        rt.hold = Math.min(rt.hold + dt, 0.9);
+        player.moveSlow = 0.65;
+        return; // braced — no attack while held
+      }
+      if (rt.hold > 0.16) {
+        rt.meleeStage = rt.meleeStage >= mp.comboMax ? 0 : rt.meleeStage;
+        rt.meleeCharged = rt.hold >= 0.45;
+        rt.meleeT = 0.0001;
+        rt.meleeHitDone = false;
+        rt.cooldown = mp.startup + mp.active + mp.recovery + 0.05;
+        this.ctx.audio.meleeSwing('heavy');
+        rt.hold = 0;
+        return;
+      }
+      rt.hold = 0;
+    }
+
+    // dash attack (spear/stiletto/riot): holding fire beyond chargeTime
+    // lunges forward; LEAP (titan) converts it into a jump attack
+    if (md.flags?.dash && intent.fireHeld && !rt.meleeDashed && rt.meleeT <= 0 && !b?.guard) {
       rt.hold += dt;
-      if (rt.hold >= (mp.chargeTime ?? 0.5)) {
+      if (rt.hold >= (mp.chargeTime ?? (b?.leap ? 0.55 : 0.5))) {
         rt.meleeDashed = true;
         _v.copy(aim.dir).setY(0).normalize();
-        player.velocity.x += _v.x * 17;
-        player.velocity.z += _v.z * 17;
-        player.velocity.y = Math.max(player.velocity.y, 1.5);
+        const pow = b?.leap ? 1.35 : 1;
+        player.velocity.x += _v.x * 17 * pow;
+        player.velocity.z += _v.z * 17 * pow;
+        player.velocity.y = Math.max(player.velocity.y, b?.leap ? 8.5 : 1.5);
         player.grounded = false;
         player.dashTimer = 0.24;
         player.dashDir.copy(_v);
+        if (b?.leap) rt.leapPending = true;
         this.ctx.audio.dash();
         this.ctx.effects.burst(player.chestPosition, md.color, { count: 18, speed: 8, size: 0.15, life: 0.35, direction: _v.clone().negate() });
       }
-    } else if (!intent.fireHeld && !isChargeWeapon) {
+    } else if (!intent.fireHeld && !isChargeWeapon && !b?.guard) {
       releaseWasDash = rt.meleeDashed;
       rt.hold = 0;
       rt.meleeDashed = false;
     }
 
-    // charge attack (hammer/axe): hold to empower, release to swing
+    // charge attack (hammer/axe + chargePunch): hold to empower, release to swing
     if (isChargeWeapon) {
       if (intent.fireHeld && rt.meleeT <= 0) {
         rt.hold += dt;
         if (rt.hold > (mp.chargeTime ?? 0.7)) rt.hold = mp.chargeTime ?? 0.7;
+        if (b?.diveSlam && !player.grounded) player.moveSlow = 0.6;
         return; // still holding — release triggers the swing
       }
       // released: swing now (charged if held long enough) — any press counts,
       // a quick tap just produces a weak swing instead of whiffing entirely
       if (rt.meleeT <= 0 && rt.hold > 0 && !intent.fireHeld) {
+        const charged = rt.hold >= (mp.chargeTime ?? 0.7) * 0.8;
+        // METEOR: charged release while airborne = dive slam
+        if (b?.diveSlam && charged && !player.grounded) {
+          rt.divePending = true;
+          _v.copy(aim.dir).setY(0).normalize();
+          if (_v.lengthSq() < 0.01) _v.set(0, 0, 1);
+          player.velocity.x += _v.x * 14;
+          player.velocity.z += _v.z * 14;
+          player.velocity.y = -34;
+          player.grounded = false;
+          rt.hold = 0;
+          rt.cooldown = 1.1;
+          this.ctx.audio.dash();
+          this.ctx.effects.burst(player.chestPosition, md.color, { count: 24, speed: 8, size: 0.16, life: 0.4 });
+          this.ctx.onShotFired(player, id as WeaponId, true);
+          return;
+        }
+        // JUDGMENT: charged release = focused point strike (no swing)
+        if (b?.pointStrike && charged) {
+          this.pointSlam(player, aim, md, b.pointStrike);
+          rt.hold = 0;
+          rt.cooldown = (mp.startup + mp.active + mp.recovery) * 1.6 + 0.3;
+          this.ctx.onShotFired(player, id as WeaponId, true);
+          return;
+        }
         rt.meleeStage = rt.meleeStage >= mp.comboMax ? 0 : rt.meleeStage;
-        rt.meleeCharged = rt.hold >= (mp.chargeTime ?? 0.7) * 0.8;
+        rt.meleeCharged = charged;
         rt.meleeT = 0.0001;
         rt.meleeHitDone = false;
         rt.cooldown = mp.startup + mp.active + mp.recovery + 0.05;
+        this.swingLunge(player, aim, b);
         this.ctx.audio.meleeSwing(isChargeWeapon ? 'heavy' : 'light');
         return;
       }
@@ -1992,8 +2392,13 @@ export class WeaponSystem {
       const t = rt.meleeT;
       if (!rt.meleeHitDone && t >= mp.startup && t <= mp.startup + mp.active) {
         rt.meleeHitDone = true;
-        const charged = rt.hold >= (mp.chargeTime ?? 0.7) * 0.8;
-        const hits = this.meleeStrike(player, aim, md, rt.meleeStage, charged);
+        const charged = rt.meleeCharged;
+        let hits: number;
+        if (b?.throwReturn) {
+          hits = this.throwWeapon(player, aim, md, mp, b.throwReturn, rt);
+        } else {
+          hits = this.meleeStrike(player, aim, md, rt.meleeStage, charged);
+        }
         if (hits > 0) {
           this.ctx.audio.hit();
           this.ctx.addShake(md.flags?.groundSlam ? 0.4 : 0.16);
@@ -2001,7 +2406,11 @@ export class WeaponSystem {
         this.ctx.onShotFired(player, id as WeaponId, charged);
         // ground slam: shockwave on the active frame regardless of direct hits
         if (md.flags?.groundSlam && charged) {
-          this.groundSlam(player, aim, md, rt.meleeStage);
+          this.groundSlam(player, aim, md, rt.meleeStage, 1, b?.wave ? aim.dir.clone().setY(0).normalize() : undefined);
+        }
+        // WARDEN: a braced counter releases a magnetic shockwave
+        if (charged && b?.guard && b?.wave) {
+          this.counterWave(player, md, mp);
         }
       }
       const total = mp.startup + mp.active + mp.recovery;
@@ -2014,6 +2423,7 @@ export class WeaponSystem {
           rt.meleeT = 0.0001; // restart immediately
           rt.meleeCharged = false;
           rt.hold = 0;
+          this.swingLunge(player, aim, b);
           this.ctx.audio.meleeSwing(isChargeWeapon ? 'heavy' : 'light');
         } else {
           rt.meleeStage = 0;
@@ -2033,7 +2443,18 @@ export class WeaponSystem {
     rt.meleeT = 0.0001;
     rt.meleeHitDone = false;
     rt.cooldown = mp.startup + mp.active + mp.recovery + 0.05;
+    this.swingLunge(player, aim, b);
     this.ctx.audio.meleeSwing(isChargeWeapon ? 'heavy' : 'light');
+  }
+
+  /** Forward impulse on swing start for lunging/spinning weapons. */
+  private swingLunge(player: Player, aim: AimInfo, b: MeleeBehavior | undefined): void {
+    const l = (b?.lunge ?? 0) + (b?.spinDash ? 9 : 0);
+    if (l <= 0) return;
+    _v.copy(aim.dir).setY(0).normalize();
+    if (_v.lengthSq() < 0.01) return;
+    player.velocity.x += _v.x * l;
+    player.velocity.z += _v.z * l;
   }
 
   /** True when static level geometry blocks the segment. Dynamic bodies
@@ -2043,7 +2464,8 @@ export class WeaponSystem {
       (c) => c.parent() === this.ctx.physics.levelBody);
   }
 
-  /** Resolve one melee swing: sector hit test vs players, objects, world. */
+  /** Resolve one melee swing: sector hit test vs players, objects, world.
+   *  TRIDENT fans the hit test into 3 prongs; guard counters hit harder. */
   private meleeStrike(
     player: Player,
     aim: AimInfo,
@@ -2053,6 +2475,8 @@ export class WeaponSystem {
   ): number {
     const mp = md.melee!;
     const id = player.activeWeapon as MainWeaponId;
+    const prof = this.profileFor(player);
+    const b = prof?.melee?.behavior;
     const origin = player.chestPosition.clone();
     origin.y += 0.15;
     const baseDir = aim.dir.clone();
@@ -2060,60 +2484,88 @@ export class WeaponSystem {
     if (baseDir.lengthSq() < 0.001) baseDir.set(0, 0, 1);
     baseDir.normalize();
 
-    // per-weapon directional flavour: blade/gauntlets alternate L/R arcs
-    let arc = mp.arc;
+    // per-weapon directional flavour: blade/gauntlets alternate L/R arcs,
+    // axe chops alternate roll — arc width itself comes from the item profile
     let dir = baseDir;
     if (id === 'blade' || id === 'gauntlets') {
       const side = stage % 2 === 0 ? 1 : -1;
       dir = rotateAroundY(baseDir, side * (id === 'gauntlets' ? 0.7 : 0.45));
-      arc = id === 'gauntlets' ? 0.9 : 1.2;
-    } else if (id === 'spear') {
-      arc = 0.4;
     } else if (id === 'axe') {
       dir = rotateAroundY(baseDir, stage % 2 === 0 ? -0.3 : 0.3);
     }
-    if (md.flags?.spin) arc = Math.PI * 2;
+    if (md.flags?.spin || b?.spinDash) dir = baseDir; // spin attacks are omnidirectional
 
     const reach = mp.reach * (charged ? (mp.chargeMult ?? 1.4) : 1) + (md.flags?.dash ? 0.6 : 0);
-    const damage = mp.damage * (stage === mp.comboMax - 1 ? 1.35 : 1) * (charged ? (mp.chargeMult ?? 1.5) : 1);
+    let damage = mp.damage * (stage === mp.comboMax - 1 ? 1.35 : 1) * (charged ? (mp.chargeMult ?? 1.5) : 1);
+    if (charged && b?.guard) damage *= b.counterMult ?? 1.5;
+    if (!player.grounded && prof?.air?.damageMult) damage *= prof.air.damageMult;
     const flatDir = _v.copy(dir).setY(0);
     if (flatDir.lengthSq() < 0.001) flatDir.set(0, 0, 1);
     flatDir.normalize();
 
+    // spin attacks hit the full circle regardless of the item's arc stat
+    const spinAll = !!md.flags?.spin || !!b?.spinDash;
+    // TRIDENT: three prongs fanned around the centre thrust
+    const prongs = b?.tripleArc && !spinAll ? [-0.5, 0, 0.5] : [0];
+    const baseArc = spinAll ? Math.PI * 2 : mp.arc;
+    const prongArc = b?.tripleArc ? Math.max(0.4, baseArc * 0.55) : baseArc;
+    const prongDmg = b?.tripleArc ? damage * 0.72 : damage;
+    const hitPlayers = new Set<number>();
     let hits = 0;
     const label = md.role;
-    for (const target of this.ctx.getPlayers()) {
-      if (!target.alive || target === player || !this.ctx.isEnemy(player, target)) continue;
-      _v2.copy(target.chestPosition).sub(origin);
-      const dist = _v2.length();
-      if (dist > reach + 0.55) continue;
-      _v2.divideScalar(Math.max(0.001, dist));
-      const cos = _v2.dot(dir);
-      const need = Math.cos(arc / 2);
-      if (arc < Math.PI * 1.9 && cos < need) continue;
-      // wall check: only static level geometry blocks melee — player
-      // capsules, props and loose magnet objects must not eat the swing
-      if (this.wallBetween(origin, _v2, Math.max(0.1, dist - 0.45))) continue;
-      const dealt = this.ctx.damageEnemy(target, player, damage, label, target.chestPosition.clone());
-      if (dealt > 0) {
-        hits++;
-        // knockback along swing direction + slight lift
-        const kb = mp.knockback * (charged ? 1.5 : 1);
-        target.velocity.x += flatDir.x * kb;
-        target.velocity.z += flatDir.z * kb;
-        target.velocity.y += 2.2 + kb * 0.15;
-        target.grounded = false;
-        this.ctx.effects.impact(target.chestPosition.clone(), flatDir.clone().negate(), md.color, stage === mp.comboMax - 1);
+
+    for (const prong of prongs) {
+      const pdir = prongs.length > 1 ? rotateAroundY(dir, prong) : dir;
+      const parc = prongs.length > 1 ? prongArc : baseArc;
+      for (const target of this.ctx.getPlayers()) {
+        if (!target.alive || target === player || !this.ctx.isEnemy(player, target)) continue;
+        if (hitPlayers.has(target.id)) continue;
+        _v2.copy(target.chestPosition).sub(origin);
+        const dist = _v2.length();
+        if (dist > reach + 0.55) continue;
+        _v2.divideScalar(Math.max(0.001, dist));
+        const cos = _v2.dot(pdir);
+        const need = Math.cos(parc / 2);
+        if (parc < Math.PI * 1.9 && cos < need) continue;
+        // wall check: only static level geometry blocks melee — player
+        // capsules, props and loose magnet objects must not eat the swing
+        if (this.wallBetween(origin, _v2, Math.max(0.1, dist - 0.45))) continue;
+        const dealt = this.ctx.damageEnemy(target, player, prongDmg, label, target.chestPosition.clone());
+        if (dealt > 0) {
+          hitPlayers.add(target.id);
+          hits++;
+          // knockback along swing direction + slight lift
+          const kb = mp.knockback * (charged ? 1.5 : 1);
+          _v.copy(pdir).setY(0);
+          if (_v.lengthSq() < 0.001) _v.copy(flatDir);
+          _v.normalize();
+          target.velocity.x += _v.x * kb;
+          target.velocity.z += _v.z * kb;
+          target.velocity.y += 2.2 + kb * 0.15;
+          target.grounded = false;
+          // WIDOW: the hook drags the victim toward the attacker
+          if (b?.hookPull && !target.grounded) {
+            _v2.copy(player.chestPosition).sub(target.chestPosition).setY(0);
+            if (_v2.lengthSq() > 0.05) {
+              _v2.normalize();
+              target.velocity.x += _v2.x * b.hookPull;
+              target.velocity.z += _v2.z * b.hookPull;
+            }
+          }
+          this.ctx.effects.impact(target.chestPosition.clone(), _v.clone().negate(), md.color, stage === mp.comboMax - 1);
+        }
       }
     }
-    // physical objects: shove / break in the swing sector
+
+    // physical objects: shove / break in the swing sector (centre prong only)
     for (const obj of this.ctx.magnets.objects) {
       if (obj.broken) continue;
       _v2.copy(obj.position).sub(origin);
       const dist = _v2.length();
       if (dist > reach + Math.max(obj.spec.half[0], obj.spec.half[2])) continue;
       _v2.divideScalar(Math.max(0.001, dist));
-      if (arc < Math.PI * 1.9 && _v2.dot(dir) < Math.cos(arc / 2)) continue;
+      const objArc = b?.tripleArc && !spinAll ? prongArc : baseArc;
+      if (objArc < Math.PI * 1.9 && _v2.dot(dir) < Math.cos(objArc / 2)) continue;
       if (this.wallBetween(origin, _v2, Math.max(0.1, dist - 0.4))) continue;
       if (obj.breakable) this.ctx.damageObject(obj, damage * 0.8, player);
       if (!obj.spec.fixed && obj.body.isDynamic()) {
@@ -2127,21 +2579,131 @@ export class WeaponSystem {
       }
       hits++;
     }
+
+    // HARVEST: connecting hits feed magnet energy back
+    if (b?.harvest && hits > 0) {
+      player.energy = Math.min(MAGNET.maxEnergy, player.energy + b.harvest * hits);
+    }
+
     // per-weapon swing VFX — the arc/beam shows the actual hitbox shape
-    this.meleeFx(id, player, md, stage, charged, reach, flatDir);
+    const kind = (prof?.melee?.anim as MeleeAnimKind | undefined) ?? meleeKindFor(id);
+    this.meleeFx(kind, player, md, stage, charged, reach, flatDir, b?.tripleArc ?? false);
     return hits;
+  }
+
+  /** JAVELIN / REAVER: hurl the weapon as a returning disc. */
+  private throwWeapon(
+    player: Player,
+    aim: AimInfo,
+    md: MainWeaponDef,
+    mp: MeleeParams,
+    th: { speed: number; damageMult: number },
+    rt: WeaponRuntime,
+  ): number {
+    const o = this.muzzle(player, aim);
+    this.ctx.projectiles.spawn({
+      kind: 'disc', owner: player, origin: o,
+      dir: aim.dir.clone().normalize(),
+      speed: th.speed, damage: mp.damage * th.damageMult,
+      color: md.color, accentColor: md.accent,
+      life: 1.5, curveSign: player.id % 2 === 0 ? 1 : -1,
+      bounces: 3, label: md.role, radius: 0.26, size: 0.26,
+    });
+    this.muzzleFx(o, aim.dir, md.color, true);
+    this.ctx.audio.shoot(md.sfx);
+    player.stats.shotsFired++;
+    this.ctx.onShotFired(player, player.activeWeapon as WeaponId, false);
+    rt.cooldown = Math.max(rt.cooldown, 1.15);
+    return 1;
+  }
+
+  /** JUDGMENT: long charge then a focused strike at the aim point. */
+  private pointSlam(
+    player: Player,
+    aim: AimInfo,
+    md: MainWeaponDef,
+    ps: { radius: number; mult: number },
+  ): void {
+    const mp = md.melee!;
+    const origin = player.chestPosition.clone();
+    const target = aim.hasAimPoint ? aim.aimPoint.clone() : origin.clone().addScaledVector(aim.dir, 14);
+    target.y = Math.max(target.y, player.position.y + 0.4);
+    const radius = ps.radius;
+    const damage = mp.damage * ps.mult * 1.6;
+    this.ctx.effects.ring(target.clone().setY(target.y + 0.15), md.color, radius * 1.5, 0.5);
+    this.ctx.effects.flash(target.clone().add(new THREE.Vector3(0, 0.8, 0)), md.accent, 70, 0.35);
+    this.ctx.effects.burst(target, md.accent, { count: 40, speed: 14, size: 0.2, life: 0.6, gravity: -8 });
+    this.ctx.audio.explosion();
+    this.ctx.addShake(0.6);
+    player.stats.shotsFired++;
+    for (const t of this.ctx.getPlayers()) {
+      if (!t.alive || t === player || !this.ctx.isEnemy(player, t)) continue;
+      const c = t.chestPosition;
+      const d = c.distanceTo(target);
+      if (d > radius + 0.5) continue;
+      if (this.wallBetween(target.clone().add(new THREE.Vector3(0, 1.2, 0)), _v.copy(c).sub(target).normalize(), d - 0.3)) continue;
+      const fall = THREE.MathUtils.clamp(1 - d / (radius + 0.5), 0.35, 1);
+      this.ctx.damageEnemy(t, player, damage * fall, 'JUDGMENT', c.clone());
+      _v.copy(c).sub(target).setY(0);
+      if (_v.lengthSq() > 0.01) {
+        _v.normalize();
+        t.velocity.x += _v.x * 10 * fall;
+        t.velocity.z += _v.z * 10 * fall;
+      }
+      t.velocity.y += 6 * fall;
+      t.grounded = false;
+    }
+    for (const obj of this.ctx.magnets.objects) {
+      if (obj.broken || obj.spec.fixed || !obj.body.isDynamic()) continue;
+      const d = obj.position.distanceTo(target);
+      if (d > radius + 1) continue;
+      _v.copy(obj.position).sub(target);
+      if (_v.lengthSq() < 0.01) _v.set(0, 1, 0);
+      _v.normalize();
+      const imp = obj.mass * mp.launchPower * 1.4 * (1 - d / (radius + 1) + 0.3);
+      obj.body.applyImpulse({ x: _v.x * imp, y: (Math.abs(_v.y) + 0.9) * imp, z: _v.z * imp }, true);
+      if (obj.breakable) this.ctx.damageObject(obj, damage * 0.5, player);
+    }
+  }
+
+  /** WARDEN counter: braced release emits a radial magnetic shockwave. */
+  private counterWave(player: Player, md: MainWeaponDef, mp: MeleeParams): void {
+    const origin = player.position.clone();
+    const radius = 3.4;
+    const damage = mp.damage * 0.6;
+    this.ctx.effects.ring(origin, md.color, radius * 1.4, 0.4);
+    this.ctx.effects.burst(origin.clone().add(new THREE.Vector3(0, 0.8, 0)), md.accent, { count: 20, speed: 9, size: 0.15, life: 0.4 });
+    this.ctx.audio.hit();
+    for (const t of this.ctx.getPlayers()) {
+      if (!t.alive || t === player || !this.ctx.isEnemy(player, t)) continue;
+      const c = t.chestPosition;
+      const d = c.distanceTo(origin);
+      if (d > radius + 0.5) continue;
+      if (this.wallBetween(origin.clone().add(new THREE.Vector3(0, 1, 0)), _v.copy(c).sub(origin).normalize(), d - 0.4)) continue;
+      const fall = THREE.MathUtils.clamp(1 - d / (radius + 0.5), 0.4, 1);
+      this.ctx.damageEnemy(t, player, damage * fall, 'COUNTER WAVE', c.clone());
+      _v.copy(c).sub(origin).setY(0);
+      if (_v.lengthSq() > 0.01) {
+        _v.normalize();
+        t.velocity.x += _v.x * 8 * fall;
+        t.velocity.z += _v.z * 8 * fall;
+      }
+      t.velocity.y += 4 * fall;
+      t.grounded = false;
+    }
   }
 
   /** Weapon-specific melee swing visuals: slash arcs, thrust beams, punch
    *  jabs, spin rings — sized to the real reach/arc of the swing. */
   private meleeFx(
-    id: MainWeaponId,
+    kind: MeleeAnimKind,
     player: Player,
     md: MainWeaponDef,
     stage: number,
     charged: boolean,
     reach: number,
     flatDir: THREE.Vector3,
+    tripleArc = false,
   ): void {
     const fx = this.ctx.effects;
     const chest = player.chestPosition;
@@ -2151,7 +2713,7 @@ export class WeaponSystem {
     const color = md.color;
     const accent = md.accent ?? color;
     const alt = stage % 2 === 0 ? 1 : -1;
-    switch (meleeKindFor(id)) {
+    switch (kind) {
       case 'slash':
         // blade: wide horizontal cut, alternating sweep direction per combo
         fx.slashArc(arcC, flatDir, color, {
@@ -2165,6 +2727,13 @@ export class WeaponSystem {
           const tip = chest.clone().addScaledVector(flatDir, reach * 0.95);
           tip.y += 0.05;
           fx.beam(chest.clone().addScaledVector(flatDir, 0.35), tip, color, 0.1, 0.18);
+          if (tripleArc) {
+            // TRIDENT: two extra prong beams fanned off the centre thrust
+            for (const side of [-1, 1]) {
+              const d = rotateAroundY(flatDir, side * 0.5);
+              fx.beam(chest.clone().addScaledVector(d, 0.3), chest.clone().addScaledVector(d, reach * 0.85), accent, 0.07, 0.14);
+            }
+          }
           fx.slashArc(arcC, flatDir, accent, { radius: reach * 0.55, arc: 0.9, plane: 'v', duration: 0.18 });
           fx.burst(tip, accent, { count: 12, speed: 4.5, size: 0.13, life: 0.32, direction: flatDir });
         }
@@ -2202,15 +2771,31 @@ export class WeaponSystem {
     if (charged) fx.flash(arcC, accent, 38, 0.24);
   }
 
-  /** MAG HAMMER charged ground slam: radial shockwave around the player. */
-  private groundSlam(player: Player, aim: AimInfo, md: MainWeaponDef, stage: number): void {
+  /** MAG HAMMER charged ground slam: radial shockwave around the player.
+   *  `power` scales radius/damage (leap/dive landings); `waveDir` converts it
+   *  into a directional ground wave (SEISMIC) that only hits the front arc. */
+  private groundSlam(
+    player: Player,
+    aim: AimInfo,
+    md: MainWeaponDef,
+    stage: number,
+    power = 1,
+    waveDir?: THREE.Vector3,
+  ): void {
     void aim; void stage;
     const mp = md.melee!;
     const origin = player.position.clone();
-    const radius = mp.reach * 1.5;
-    const damage = mp.damage * (mp.chargeMult ?? 1.8);
+    const radius = mp.reach * 1.5 * power * (waveDir ? 1.25 : 1);
+    const damage = mp.damage * (mp.chargeMult ?? 1.8) * power;
     this.ctx.effects.ring(origin, md.color, radius * 1.6, 0.55);
     this.ctx.effects.ring(origin, md.accent, radius, 0.4);
+    if (waveDir) {
+      // SEISMIC: ground-hugging energy line racing forward
+      const end = origin.clone().addScaledVector(waveDir, radius * 1.6);
+      end.y = origin.y + 0.25;
+      this.ctx.effects.beam(origin.clone().setY(origin.y + 0.3), end, md.accent, 0.5, 0.5);
+      this.ctx.effects.ring(end, md.color, 1.6, 0.35);
+    }
     this.ctx.effects.flash(origin.clone().add(new THREE.Vector3(0, 0.6, 0)), md.color, 60, 0.3);
     this.ctx.effects.burst(origin.clone().add(new THREE.Vector3(0, 0.4, 0)), md.accent, { count: 36, speed: 12, size: 0.2, life: 0.55, gravity: -10 });
     this.ctx.audio.explosion();
@@ -2220,9 +2805,16 @@ export class WeaponSystem {
       const c = target.chestPosition;
       const d = c.distanceTo(origin);
       if (d > radius + 0.5) continue;
+      if (waveDir) {
+        _v.copy(c).sub(origin).setY(0);
+        if (_v.lengthSq() > 0.01) {
+          _v.normalize();
+          if (_v.dot(waveDir) < 0.25 && d > 2.2) continue; // wave only travels forward
+        }
+      }
       if (this.wallBetween(origin.clone().add(new THREE.Vector3(0, 1, 0)), _v.copy(c).sub(origin).normalize(), d - 0.4)) continue;
       const fall = THREE.MathUtils.clamp(1 - d / (radius + 0.5), 0.4, 1);
-      this.ctx.damageEnemy(target, player, damage * fall, 'GROUND SLAM', c.clone());
+      this.ctx.damageEnemy(target, player, damage * fall, waveDir ? 'GROUND WAVE' : 'GROUND SLAM', c.clone());
       _v.copy(c).sub(origin).setY(0);
       if (_v.lengthSq() > 0.01) {
         _v.normalize();
