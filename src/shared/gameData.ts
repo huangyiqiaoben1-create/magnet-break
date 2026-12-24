@@ -483,6 +483,18 @@ export const MODES: Record<ModeId, ModeDef> = {
     label: 'CORE RELAY',
     icon: '◈',
   },
+  taiman: {
+    id: 'taiman',
+    name: 'TAIMAN',
+    jp: 'タイマン',
+    desc: '1vs1 の一騎打ち。撃破するたびにチームスコアが入り、規定数または時間終了時のリードで勝敗が決まる。',
+    teamSize: 1,
+    timeLimit: 180,
+    scoreLimit: 5,
+    teams: true,
+    label: '1V1 SHOWDOWN',
+    icon: '⚔',
+  },
   circuit: {
     id: 'circuit',
     name: 'CIRCUIT CONTROL',
@@ -665,7 +677,7 @@ export const MODES: Record<ModeId, ModeDef> = {
   },
 };
 
-export const MODE_ORDER: ModeId[] = ['relay', 'duel', 'circuit', 'chase', 'mega', 'convoy', 'titan', 'dominion', 'rush', 'survival', 'trial', 'free', 'training', 'sandbox'];
+export const MODE_ORDER: ModeId[] = ['relay', 'duel', 'taiman', 'circuit', 'chase', 'mega', 'convoy', 'titan', 'dominion', 'rush', 'survival', 'trial', 'free', 'training', 'sandbox'];
 
 // ---------------------------------------------------------------------------
 // Maps

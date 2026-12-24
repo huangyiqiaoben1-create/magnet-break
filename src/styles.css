@@ -7363,3 +7363,16 @@ body.reduce-motion .story-detail-ov { transition: none; }
 .ars-skin.locked { opacity: 0.45; border-style: dashed; }
 .ars-equip-row { display: flex; gap: 8px; margin-top: 8px; }
 @media (max-width: 1100px) { .arsenal-cols { grid-template-columns: 180px 1fr 280px; } }
+
+/* host team assignment: clickable member team badge */
+.ol-member-team.ol-team-assign {
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid rgba(128, 224, 243, 0.25);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.ol-member-team.ol-team-assign:hover {
+  background: rgba(128, 224, 243, 0.14);
+  border-color: rgba(128, 224, 243, 0.55);
+}

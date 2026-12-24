@@ -359,6 +359,11 @@ export class NetClient {
     this.sendRaw({ t: 'team', team });
   }
 
+  /** HOST ONLY: assign any member's team preference from the lobby. */
+  setMemberTeam(peerId: string, team: 'auto' | 0 | 1): void {
+    this.sendRaw({ t: 'teamSet', peer: peerId, team });
+  }
+
   setReady(ready: boolean): void {
     this.sendRaw({ t: 'ready', ready });
   }

@@ -32,6 +32,7 @@ const MODE_INFO = {
   relay: { teamSize: 4, timeLimit: 300, scoreLimit: 3 },
   chase: { teamSize: 4, timeLimit: 240, scoreLimit: 20 },
   duel: { teamSize: 2, timeLimit: 240, scoreLimit: 3 },
+  taiman: { teamSize: 1, timeLimit: 180, scoreLimit: 5 },
   circuit: { teamSize: 3, timeLimit: 300, scoreLimit: 300 },
   mega: { teamSize: 6, timeLimit: 420, scoreLimit: 5 },
   convoy: { teamSize: 4, timeLimit: 300, scoreLimit: 14 },
@@ -50,6 +51,13 @@ const MAPS = ['skyline', 'factory', 'ocean', 'plaza', 'summit', 'ironharbor', 'v
   'battleroyale'];
 const BATTLE_ROYALE_LOBBY_MS = 120000;
 const clampMaxPlayers = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(99, Math.max(29, Math.round(v))) : 29);
+/** BATTLE ROYALE CPU count: explicit value, else the classic maxPlayers-9 reserve. */
+const brCpu = (room) => {
+  const max = roomMaxPlayers(room);
+  const v = room?.config?.cpu;
+  if (typeof v === 'number' && Number.isFinite(v)) return Math.min(max - 1, Math.max(0, Math.round(v)));
+  return Math.max(0, max - 9);
+};
 const DIFFS = ['easy', 'normal', 'hard', 'expert'];
 const WEAPONS = ['coil', 'pulse', 'arc', 'rail', 'scrap', 'tether', 'anchor', 'hammer', 'prism', 'mortar', 'flak', 'thrum', 'tagger', 'vortex', 'kickback'];
 const ABILITIES = ['overload', 'dome', 'well', 'sling', 'armor', 'polarity', 'network', 'overdrive'];
@@ -237,7 +245,10 @@ function orderedMembers(room) {
 }
 
 function capacityFor(mode, room = null) {
-  if (mode === 'battleroyale') return room ? roomMaxPlayers(room) : 29;
+  if (mode === 'battleroyale') {
+    // human seats = total roster minus the CPU contingent (default maxPlayers-9 → 9 seats)
+    return room ? Math.max(1, roomMaxPlayers(room) - brCpu(room)) : 9;
+  }
   const info = MODE_INFO[mode] ?? MODE_INFO.relay;
   if (mode === 'free' || COOP_MODES.has(mode)) return info.teamSize;
   return info.teamSize * 2;
@@ -251,7 +262,8 @@ function assignTeams(room) {
   room.error = null;
   const mode = room.config.mode;
   const info = MODE_INFO[mode] ?? MODE_INFO.relay;
-  const teamCap = info.teamSize;
+  const brTeams = mode === 'battleroyale' && room.config.brTeams === true;
+  const teamCap = brTeams ? Math.ceil(roomMaxPlayers(room) / 2) : info.teamSize;
   const ordered = orderedMembers(room);
   const counts = [0, 0];
   let idx = 0;
@@ -263,7 +275,7 @@ function assignTeams(room) {
       idx++;
       continue;
     }
-    if (mode === 'free' || mode === 'battleroyale') {
+    if ((mode === 'free' || mode === 'battleroyale') && !(mode === 'battleroyale' && brTeams)) {
       // FFA: alternating pseudo-teams (visual variety only; everyone is an enemy)
       m.team = idx % 2;
       idx++;
@@ -581,6 +593,8 @@ function handleMessage(peer, msg) {
           public: cfg.public !== false,
           fillBots: cfg.fillBots !== false,
           maxPlayers: isBR ? clampMaxPlayers(cfg.maxPlayers) : undefined,
+          cpu: isBR ? brCpu({ config: { maxPlayers: clampMaxPlayers(cfg.maxPlayers), cpu: cfg.cpu } }) : undefined,
+          brTeams: isBR && cfg.brTeams === true ? true : undefined,
         },
         members: [],
         error: null,
@@ -695,6 +709,21 @@ function handleMessage(peer, msg) {
       broadcastRoom(room);
       return;
     }
+    case 'teamSet': {
+      // HOST-ONLY: freely assign any member's team preference (0/1/auto).
+      const room = peer.room;
+      if (!room || room.state !== 'lobby') return;
+      if (peer.id !== room.hostId) {
+        send(ws, { t: 'error', msg: 'HOST ONLY' });
+        return;
+      }
+      const target = room.members.find((m) => m.id === msg.peer);
+      if (!target) return;
+      target.teamPref = msg.team === 0 || msg.team === 1 ? msg.team : 'auto';
+      assignTeams(room);
+      broadcastRoom(room);
+      return;
+    }
     case 'config': {
       const room = peer.room;
       if (!room || room.state !== 'lobby') return;
@@ -716,9 +745,13 @@ function handleMessage(peer, msg) {
       if (typeof cfg.fillBots === 'boolean') room.config.fillBots = cfg.fillBots;
       if (mode === 'battleroyale') {
         room.config.maxPlayers = clampMaxPlayers(cfg.maxPlayers ?? room.config.maxPlayers);
+        if (cfg.cpu !== undefined) room.config.cpu = brCpu({ config: { maxPlayers: room.config.maxPlayers, cpu: cfg.cpu } });
+        if (typeof cfg.brTeams === 'boolean') room.config.brTeams = cfg.brTeams;
         room.lobbyEndsAt = room.lobbyEndsAt ?? Date.now() + BATTLE_ROYALE_LOBBY_MS;
       } else {
         room.config.maxPlayers = undefined;
+        room.config.cpu = undefined;
+        room.config.brTeams = undefined;
         room.lobbyEndsAt = null;
       }
       assignTeams(room);

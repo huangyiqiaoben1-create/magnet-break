@@ -809,7 +809,7 @@ export class BotController {
           }
         }
       }
-    } else if (ctx.modeId === 'free') {
+    } else if (ctx.modeId === 'free' || ctx.modeId === 'taiman') {
       if (!canReact) {
         // roam toward centre / nearest enemy last known position
         const dx = -p.position.x + Math.sin(time * 0.4 + this.phase) * 8;

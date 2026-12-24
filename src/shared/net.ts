@@ -25,9 +25,9 @@ import type {
 
 /** Modes playable online (training / sandbox / story / base stay local-only). */
 export type OnlineModeId =
-  | 'relay' | 'chase' | 'duel' | 'circuit' | 'mega' | 'free' | 'convoy' | 'titan' | 'dominion'
+  | 'relay' | 'chase' | 'duel' | 'taiman' | 'circuit' | 'mega' | 'free' | 'convoy' | 'titan' | 'dominion'
   | 'survival' | 'rush' | 'battleroyale';
-export const ONLINE_MODE_ORDER: OnlineModeId[] = ['relay', 'chase', 'duel', 'circuit', 'mega', 'convoy', 'titan', 'dominion', 'survival', 'rush', 'free', 'battleroyale'];
+export const ONLINE_MODE_ORDER: OnlineModeId[] = ['relay', 'chase', 'duel', 'taiman', 'circuit', 'mega', 'convoy', 'titan', 'dominion', 'survival', 'rush', 'free', 'battleroyale'];
 
 /** Co-op modes: every human shares team 0 and fights the mode's AI enemies.
  *  (TIME TRIAL stays local — its checkpoint markers are not networked.) */
@@ -84,6 +84,10 @@ export interface OnlineConfig {
   fillBots?: boolean;
   /** BATTLE ROYALE: human seat capacity (29..99, default 29). */
   maxPlayers?: number;
+  /** BATTLE ROYALE: CPU bot count (default maxPlayers-9; human seats = maxPlayers-cpu). */
+  cpu?: number;
+  /** BATTLE ROYALE: two-team battle instead of free-for-all. */
+  brTeams?: boolean;
 }
 
 export interface OnlineMemberView {

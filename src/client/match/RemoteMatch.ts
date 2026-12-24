@@ -205,6 +205,8 @@ export class RemoteMatch implements HudHost {
   mapId: MapId;
   myKey: string;
   myTeam: Team = 0;
+  /** BATTLE ROYALE two-team variant (false = FFA). */
+  private brTeams = false;
   myAbilityId: AbilityId = 'overload';
   /** Menu overlay is open (doesn't stop host simulation, only suppresses local input). */
   paused = false;
@@ -396,6 +398,7 @@ export class RemoteMatch implements HudHost {
     this.myKey = deps.myKey;
     this.modeId = deps.start.config.mode;
     this.mapId = deps.start.config.map;
+    this.brTeams = this.modeId === 'battleroyale' && deps.start.config.brTeams === true;
     const seat = deps.start.seats.find((s) => s.peerId === deps.myKey);
     if (seat) {
       this.myTeam = seat.team;
@@ -408,7 +411,9 @@ export class RemoteMatch implements HudHost {
     // Build static level geometry + static colliders only (for camera clipping). No physics step()!
     deps.physics.clearLevel();
     this.scene = new THREE.Scene();
-    this.built = buildMap(this.mapId, this.scene, deps.physics);
+    const brMax = this.modeId === 'battleroyale' ? Math.min(99, Math.max(29, Math.round(deps.start.config.maxPlayers ?? 29))) : 0;
+    const dropCount = this.modeId === 'battleroyale' ? Math.min(220, Math.max(120, 2 * brMax - 9)) : undefined;
+    this.built = buildMap(this.mapId, this.scene, deps.physics, dropCount ? { dropCount } : undefined);
     const mr = this.built.result;
     this.scene.fog = new THREE.FogExp2(mr.fogColor, mr.fogDensity);
     const sunDir = new THREE.Vector3(mr.sunDir[0], mr.sunDir[1], mr.sunDir[2]);
@@ -1045,8 +1050,12 @@ export class RemoteMatch implements HudHost {
     let draw = info.draw;
     let score: [number, number] = info.score;
     if (isBr) {
-      // last-one-standing: the host names the survivor; everyone else places by death order
-      win = info.winnerKey != null && info.winnerKey === this.myKey;
+      // last-one-standing: the host names the survivor; team royale uses winTeam
+      if (this.brTeams) {
+        win = !draw && info.winTeam !== null && info.winTeam === this.myTeam;
+      } else {
+        win = info.winnerKey != null && info.winnerKey === this.myKey;
+      }
       const aliveN = snap.players.reduce((n, p) => n + (p.alive ? 1 : 0), 0);
       score = [me?.brRes ?? 0, aliveN];
     } else if (isFree) {
@@ -1604,7 +1613,7 @@ export class RemoteMatch implements HudHost {
         if (pv.key === this.myKey) continue;
         const inRevival = pv.rv > 0;
         if (!pv.alive && !inRevival) continue;
-        const isEnemy = this.modeId === 'free' || this.modeId === 'battleroyale' || pv.team !== this.myTeam;
+        const isEnemy = this.modeId === 'free' || (this.modeId === 'battleroyale' && !this.brTeams) || pv.team !== this.myTeam;
         const dx = pv.pos.x - mePos.x;
         const dz = pv.pos.z - mePos.z;
         const dist = Math.hypot(dx, dz);

@@ -942,7 +942,13 @@ export class Game implements UIActions {
           fillBots: start.config.fillBots !== false,
         },
         ...(start.config.mode === 'battleroyale'
-          ? { battle: { maxPlayers: Math.min(99, Math.max(29, Math.round(start.config.maxPlayers ?? 29))) } }
+          ? {
+              battle: {
+                maxPlayers: Math.min(99, Math.max(29, Math.round(start.config.maxPlayers ?? 29))),
+                cpu: start.config.cpu,
+                teams: start.config.brTeams === true,
+              },
+            }
           : {}),
       };
       this.startMatch(cfg);

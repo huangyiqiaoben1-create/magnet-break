@@ -2028,6 +2028,33 @@ const BR_BUILD_DEFS = [
 ];
 const BR_CHEST_WEAPONS = ['vector', 'smg', 'carbine', 'scatter', 'disc', 'lobber', 'flak', 'resonance', 'reclaimer', 'spear', 'hammer', 'scythe', 'axe', 'blade', 'gauntlets'] as const;
 
+/** TAIMAN — pure 1v1 team deathmatch: every takedown scores for your side. */
+class TaimanMode implements ModeRuntime {
+  readonly id: ModeId = 'taiman';
+  objective = '1V1 — every elimination scores. First to the score limit wins.';
+  hudNote = '';
+  private host: ModeHost;
+
+  constructor(host: ModeHost) {
+    this.host = host;
+    host.announce('TAIMAN — ONE LIFE AT A TIME', '#ffd27a');
+  }
+
+  update(_dt: number, _time: number): void {
+    this.hudNote = `FIRST TO ${this.host.scoreLimit}`;
+  }
+
+  onKill(killer: Player | null, victim: Player): void {
+    if (!killer || killer === victim || killer.team === victim.team) return;
+    this.host.addScore(killer.team, 1);
+    if (killer.isLocal) this.host.announce(`ELIMINATION — ${this.host.score[killer.team]}-${this.host.score[victim.team]}`, '#9bf6ff');
+  }
+
+  dispose(): void {
+    /* nothing to release */
+  }
+}
+
 class BattleroyaleMode implements ModeRuntime {
   readonly id: ModeId = 'battleroyale';
   objective = 'LAST ONE STANDING — drop in, loot chests, gather resources, build cover.';
@@ -2519,6 +2546,9 @@ export const createMode = (id: ModeId, host: ModeHost): ModeRuntime => {
     case 'relay':
     case 'duel':
     case 'mega':
+      return new RelayMode(host);
+    case 'taiman':
+      return new TaimanMode(host);
     default:
       return new RelayMode(host);
   }

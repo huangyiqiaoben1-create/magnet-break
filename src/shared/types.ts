@@ -71,7 +71,7 @@ export type AbilityId =
   | 'network'
   | 'overdrive';
 
-export type ModeId = 'relay' | 'duel' | 'circuit' | 'mega' | 'free' | 'chase' | 'training' | 'sandbox' | 'convoy' | 'titan' | 'dominion' | 'story' | 'rush' | 'survival' | 'trial' | 'base' | 'battleroyale';
+export type ModeId = 'relay' | 'duel' | 'taiman' | 'circuit' | 'mega' | 'free' | 'chase' | 'training' | 'sandbox' | 'convoy' | 'titan' | 'dominion' | 'story' | 'rush' | 'survival' | 'trial' | 'base' | 'battleroyale';
 
 /** BUILD LAB test modes (run inside a sandbox match; never affect saved weapon data). */
 export type LabTestId = 'free' | 'damage' | 'trajectory' | 'magnet' | 'tuning' | 'compare';
@@ -251,8 +251,12 @@ export interface MatchConfig {
   };
   /** BATTLE ROYALE descriptor (mode === 'battleroyale'). */
   battle?: {
-    /** Human seat capacity chosen by the host (29..99). Bots always fill maxPlayers - 9. */
+    /** Roster size chosen by the host (29..99). */
     maxPlayers: number;
+    /** CPU bot count (default maxPlayers - 9). Human seats = maxPlayers - cpu. */
+    cpu?: number;
+    /** Two-team battle royale instead of free-for-all. */
+    teams?: boolean;
   };
   /** BUILD LAB session descriptor. When present the match runs as a weapon test range:
    *  shot/hit/damage telemetry is recorded and the lab overlay is shown. */

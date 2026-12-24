@@ -1009,17 +1009,22 @@ export class Match {
     }
 
     if (cfg.mode === 'battleroyale') {
-      // BATTLE ROYALE: CPU count is ALWAYS maxPlayers - 9 regardless of how many
-      // humans showed up — the 9 spare seats stay open for mid-match drop-ins.
+      // BATTLE ROYALE: CPU count is host-configurable (default maxPlayers-9 — the
+      // remaining seats stay open for mid-match drop-ins).
       const maxP = cfg.battle?.maxPlayers ?? 29;
-      const botCount = Math.max(0, maxP - 9);
+      const botCount = Math.max(0, Math.min(maxP - 1, Math.round(cfg.battle?.cpu ?? maxP - 9)));
       const sp = this.spawnsFor(0);
       const allSpawns = this.built.result.spawns;
+      const brTeams = cfg.battle?.teams === true;
+      const teamCounts: [number, number] = [0, 0];
+      for (const p of this.players) teamCounts[p.team]++;
       for (let i = 0; i < botCount; i++) {
         const spawn = allSpawns.length ? allSpawns[(i * 7) % allSpawns.length] : (sp[i % Math.max(1, sp.length)] ?? this.randomSpawn());
         const [w1, w2] = pickWeapons(i * 5 + 2, i);
-        // bots are armed from the start — they don't loot chests
-        addBot((i % 2) as Team, spawn, w1, w2, pickAbility(i, 1), { passive: false, mover: true, seat: i });
+        // team royale: bots reinforce the smaller side; FFA keeps alternating pseudo-teams
+        const bt = brTeams ? ((teamCounts[0] <= teamCounts[1] ? 0 : 1) as Team) : ((i % 2) as Team);
+        if (brTeams) teamCounts[bt]++;
+        addBot(bt, spawn, w1, w2, pickAbility(i, 1), { passive: false, mover: true, seat: i });
       }
       return;
     }
@@ -1160,7 +1165,8 @@ export class Match {
 
   isEnemy(a: Player, b: Player): boolean {
     if (a.id === b.id) return false;
-    if (this.modeId === 'free' || this.modeId === 'battleroyale') return true;
+    if (this.modeId === 'free') return true;
+    if (this.modeId === 'battleroyale') return this.config.battle?.teams === true ? a.team !== b.team : true;
     return a.team !== b.team;
   }
 
@@ -1985,10 +1991,15 @@ export class Match {
     let draw = false;
     let winnerKey: string | undefined;
     if (this.modeId === 'battleroyale') {
-      draw = this.brWinnerId === null;
-      if (this.brWinnerId !== null) {
-        const w = this.players.find((p) => p.id === this.brWinnerId);
-        if (w) winnerKey = this.netKeyOf(w);
+      if (this.config.battle?.teams === true) {
+        winTeam = this.winnerOverride;
+        draw = winTeam === null;
+      } else {
+        draw = this.brWinnerId === null;
+        if (this.brWinnerId !== null) {
+          const w = this.players.find((p) => p.id === this.brWinnerId);
+          if (w) winnerKey = this.netKeyOf(w);
+        }
       }
     } else if (isFree) {
       const sorted = board.map((b) => b.score).sort((a, b) => b - a);
@@ -3207,7 +3218,7 @@ export class Match {
       this.finishWithWinner(1);
       return;
     }
-    const isRelay = this.modeId === 'relay' || this.modeId === 'duel' || this.modeId === 'mega' || this.modeId === 'chase' || this.modeId === 'convoy' || this.modeId === 'titan' || this.modeId === 'dominion';
+    const isRelay = this.modeId === 'relay' || this.modeId === 'duel' || this.modeId === 'taiman' || this.modeId === 'mega' || this.modeId === 'chase' || this.modeId === 'convoy' || this.modeId === 'titan' || this.modeId === 'dominion';
     const isFree = this.modeId === 'free';
     if (isRelay && this.score[0] === this.score[1] && !this.overtime) {
       this.overtime = true;
@@ -3232,6 +3243,16 @@ export class Match {
   private checkVictory(): void {
     if (this.finished) return;
     if (this.modeId === 'battleroyale') {
+      if (this.config.battle?.teams === true) {
+        // team royale: last squad standing wins (placements still stamped per player)
+        const aliveTeams = new Set<number>();
+        for (const p of this.players) if (p.alive) aliveTeams.add(p.team);
+        if (aliveTeams.size <= 1 && this.time > 8) {
+          if (aliveTeams.size === 1) this.finishWithWinner([...aliveTeams][0] as Team);
+          else this.finish(false);
+        }
+        return;
+      }
       // last-one-standing: the sole survivor wins; placements were stamped on death
       let alive = 0;
       let last: Player | null = null;
@@ -3360,8 +3381,13 @@ export class Match {
       const rival = board.find((e) => !e.isSelf)?.score ?? 0;
       const mine = Math.round(local.stats.score);
       score = [mine, rival];
-      win = this.brWinnerId !== null && local.id === this.brWinnerId;
-      draw = this.brWinnerId === null;
+      if (this.config.battle?.teams === true) {
+        win = this.winnerOverride !== null && this.winnerOverride === local.team;
+        draw = this.winnerOverride === null;
+      } else {
+        win = this.brWinnerId !== null && local.id === this.brWinnerId;
+        draw = this.brWinnerId === null;
+      }
     } else {
       score = [Math.round(this.score[0] * 10) / 10, Math.round(this.score[1] * 10) / 10];
       const myScore = this.score[local.team];

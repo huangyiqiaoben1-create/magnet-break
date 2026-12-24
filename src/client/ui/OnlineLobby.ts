@@ -107,6 +107,11 @@ interface RoomRefs {
   sizeRow: HTMLElement;
   sizeInput: HTMLInputElement;
   sizeLabel: HTMLSpanElement;
+  /** BATTLE ROYALE: host-only CPU count slider + team-battle toggle. */
+  cpuRow: HTMLElement;
+  cpuInput: HTMLInputElement;
+  cpuLabel: HTMLSpanElement;
+  brTeamsBtn: HTMLButtonElement;
   autoStart: HTMLDivElement;
   brTimer: number | null;
   loadoutPrimary: HTMLSpanElement;
@@ -874,6 +879,46 @@ export class OnlineLobbyView {
       el('div', { class: 'ol-hint' }, 'CPU は常に 最大人数−9 枠で参加。残り9枠は途中参加用に空けます。'),
     ) as HTMLElement;
 
+    // BATTLE ROYALE: host picks roster size (29..99) and the CPU contingent.
+    // Human seats = maxPlayers - cpu (default cpu = maxPlayers-9 → 9 seats).
+    const cpuLabel = el('span', { class: 'ol-size-val' }, '20') as HTMLSpanElement;
+    const cpuInput = el('input', {
+      class: 'ol-size-range ui-interactive',
+      type: 'range',
+      min: '0',
+      max: '98',
+      step: '1',
+      value: '20',
+      'aria-label': 'CPU count',
+    }) as HTMLInputElement;
+    cpuInput.addEventListener('input', () => {
+      const r = net.room;
+      const maxP = Math.min(99, Math.max(29, Math.round(Number(r?.maxPlayers ?? r?.config.maxPlayers ?? 29))));
+      const v = Math.min(maxP - 1, Math.max(0, Math.round(Number(cpuInput.value) || 0)));
+      cpuLabel.textContent = `${v} CPU / ${maxP - v} HUMAN`;
+    });
+    cpuInput.addEventListener('change', () => {
+      const r = net.room;
+      if (!r) return;
+      const maxP = Math.min(99, Math.max(29, Math.round(Number(r.maxPlayers ?? r.config.maxPlayers ?? 29))));
+      const v = Math.min(maxP - 1, Math.max(0, Math.round(Number(cpuInput.value) || 0)));
+      pushCfg({ cpu: v });
+    });
+    const cpuRow = el(
+      'div',
+      { class: 'ol-size-row', hidden: true },
+      el('div', { class: 'ol-mini-label' }, 'BATTLE ROYALE — CPU COUNT'),
+      el('div', { class: 'ol-row' }, cpuInput, cpuLabel),
+      el('div', { class: 'ol-hint' }, 'CPUを減らすと人間の座席が増えます（人間席 = 総数 − CPU）。0でフル人間戦も可能。'),
+    ) as HTMLElement;
+
+    const brTeamsBtn = makeOpt('TEAM BATTLE: OFF', () => {
+      const r = net.room;
+      if (!r) return;
+      pushCfg({ brTeams: !(r.config.brTeams === true) });
+    });
+    brTeamsBtn.classList.add('ol-br-teams');
+
     const autoStart = el('div', { class: 'ol-autostart', hidden: true }, '') as HTMLDivElement;
 
     const configCard = el(
@@ -887,7 +932,7 @@ export class OnlineLobbyView {
       el('div', { class: 'ol-mini-label' }, 'BOT DIFFICULTY'),
       diffRow,
       sizeRow,
-      el('div', { class: 'ol-toggles' }, publicBtn, fillBotsBtn),
+      el('div', { class: 'ol-toggles' }, publicBtn, fillBotsBtn, brTeamsBtn),
     );
 
     // ---- practice range
@@ -1016,6 +1061,10 @@ export class OnlineLobbyView {
       actionBtn,
       actionHint,
       sizeRow,
+      cpuRow,
+      cpuInput,
+      cpuLabel,
+      brTeamsBtn,
       sizeInput,
       sizeLabel,
       autoStart,
@@ -1089,19 +1138,21 @@ export class OnlineLobbyView {
     }
 
     refs.codeBig.textContent = room.code;
+    const brCpuCount = Math.min(99, Math.max(0, Math.round(room.config.cpu ?? (room.maxPlayers ?? 29) - 9)));
     refs.membersLabel.textContent = isBR
-      ? `PILOTS (${room.members.length} / ${room.maxPlayers ?? room.capacity})`
+      ? `PILOTS (${room.members.length} / ${room.capacity} HUMAN)`
       : `PLAYERS (${room.members.length} / ${room.capacity})`;
     refs.botsChip.textContent = isBR
-      ? `CPU ${(room.maxPlayers ?? 29) - 9} · 9 DROP-IN SEATS`
+      ? `CPU ${brCpuCount} · ${(room.maxPlayers ?? 29) - brCpuCount} HUMAN SEATS`
       : room.config.fillBots !== false
         ? 'BOTS FILL EMPTY'
         : 'HUMANS ONLY';
 
-    // team buttons
+    // team buttons (BR team battle also uses real teams)
+    const brTeams = isBR && room.config.brTeams === true;
     const teamBar = this.root.querySelector<HTMLElement>('.ol-team-bar');
     if (teamBar) {
-      teamBar.hidden = isBR;
+      teamBar.hidden = isBR && !brTeams;
       for (const b of [...teamBar.querySelectorAll<HTMLButtonElement>('.ol-team-btn')]) {
         const t = b.dataset.team ?? 'auto';
         const cur = String(me?.teamPref ?? 'auto');
@@ -1134,10 +1185,22 @@ export class OnlineLobbyView {
         refs.memberRows.set(m.id, row);
       }
       const you = m.id === net.peerId;
-      const isFfa = isFree || isBR;
+      const isFfa = isFree || (isBR && !brTeams);
       const tcls = isFfa ? 'ffa' : isCoop ? 'coop' : m.team === 0 ? 't0' : m.team === 1 ? 't1' : '';
       row.root.className = `ol-member ${tcls}${you ? ' you' : ''}`;
       row.team.textContent = isFfa ? 'FFA' : isCoop ? 'CO-OP' : m.team === 0 ? 'CYAN' : m.team === 1 ? 'AMBER' : '—';
+      // HOST team control: click a member's badge to cycle their team preference
+      const hostCanAssign = isHost && room.state === 'lobby' && !isFfa && !isCoop;
+      row.team.classList.toggle('ol-team-assign', hostCanAssign);
+      row.team.title = hostCanAssign ? 'クリックでチーム変更 (AUTO→CYAN→AMBER)' : '';
+      row.team.onclick = hostCanAssign
+        ? () => {
+            const cur = m.teamPref;
+            const next = cur === 'auto' ? 0 : cur === 0 ? 1 : 'auto';
+            a.audio.uiClick();
+            net.setMemberTeam(m.id, next);
+          }
+        : null;
       row.nameText.textContent = m.name;
       row.hostBadge.hidden = !m.isHost;
       row.youBadge.hidden = !you;
@@ -1210,6 +1273,26 @@ export class OnlineLobbyView {
         refs.brTimer = null;
       }
     }
+    // BATTLE ROYALE CPU slider + team toggle
+    refs.cpuRow.hidden = !isBR;
+    if (isBR) {
+      const maxP = Math.min(99, Math.max(29, Math.round(room.maxPlayers ?? room.config.maxPlayers ?? 29)));
+      const cpu = Math.min(maxP - 1, Math.max(0, Math.round(room.config.cpu ?? maxP - 9)));
+      refs.cpuInput.max = String(Math.max(0, maxP - 1));
+      if (document.activeElement !== refs.cpuInput) {
+        refs.cpuInput.value = String(cpu);
+        refs.cpuLabel.textContent = `${cpu} CPU / ${maxP - cpu} HUMAN`;
+      }
+      refs.cpuInput.disabled = !isHost;
+      const teams = room.config.brTeams === true;
+      refs.brTeamsBtn.textContent = teams ? 'TEAM BATTLE: ON' : 'TEAM BATTLE: OFF';
+      refs.brTeamsBtn.classList.toggle('active', teams);
+      refs.brTeamsBtn.disabled = !isHost;
+    } else {
+      refs.brTeamsBtn.disabled = !isHost;
+      refs.brTeamsBtn.classList.remove('active');
+    }
+
     const isPublic = room.config.public !== false;
     refs.publicBtn.textContent = isPublic ? 'PUBLIC ROOM' : 'PRIVATE ROOM';
     refs.publicBtn.classList.toggle('active', isPublic);
