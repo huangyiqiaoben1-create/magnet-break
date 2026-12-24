@@ -77,6 +77,8 @@ export class PlayerModel {
   private weaponStance: WeaponStance = stanceFor('vector');
   private weaponIsMelee = false;
   private readonly attackPose: AttackPose = createAttackPose();
+  private readonly armRBasePos = new THREE.Vector3();
+  private readonly armLBasePos = new THREE.Vector3();
   /** Weapon-draw animation timer — resets on weapon swap. */
   private drawT = 1;
   private ring: THREE.Mesh;
@@ -276,6 +278,8 @@ export class PlayerModel {
     this.armR = buildArm(1);
     this.body.add(this.armL);
     this.body.add(this.armR);
+    this.armRBasePos.copy(this.armR.position);
+    this.armLBasePos.copy(this.armL.position);
 
     this.weaponHolder = new THREE.Group();
     this.weaponHolder.position.set(0, -0.62, 0.06);
@@ -595,21 +599,44 @@ export class PlayerModel {
       this.body.rotation.z *= 0.9;
     }
 
-    // ---- MELEE ATTACK: per-weapon swing pose (slash/thrust/smash/spin/chop/punch)
-    if (s.attack && s.attack.phase > 0 && s.attack.phase < 1) {
+    // ---- MELEE ATTACK: per-weapon swing pose. The weapon is a child of
+    // armR, so driving the ARM (rotation + shoulder offset) carries the
+    // weapon with the hand — it can never leave the grip. The weapon holder
+    // only gets a small whip on top, and the torso twists into the swing.
+    const hasAtk = !!(s.attack && s.attack.phase > 0 && s.attack.phase < 1);
+    if (hasAtk && s.attack) {
       meleePose(s.attack.kind, s.attack.phase, s.attack.stage, s.attack.charged, this.attackPose);
-      const p = this.attackPose;
-      this.armR.rotation.x += p.arx;
-      this.armR.rotation.z += p.arz;
-      this.armL.rotation.x += p.alx;
-      this.armL.rotation.z += p.alz;
-      this.weaponHolder.position.x += p.hx;
-      this.weaponHolder.position.y += p.hy;
-      this.weaponHolder.position.z += p.hz;
-      this.weaponHolder.rotation.x += p.hrx;
-      this.weaponHolder.rotation.y += p.hry;
-      this.weaponHolder.rotation.z += p.hrz;
-      this.body.rotation.x += p.hrx * 0.12;
+    }
+    {
+      const p = hasAtk ? this.attackPose : null;
+      const hx = p?.hx ?? 0, hy = p?.hy ?? 0, hz = p?.hz ?? 0;
+      const arx = p?.arx ?? 0, arz = p?.arz ?? 0, alx = p?.alx ?? 0, alz = p?.alz ?? 0;
+      const hrx = p?.hrx ?? 0, hry = p?.hry ?? 0, hrz = p?.hrz ?? 0;
+      const brx = p?.brx ?? 0, bry = p?.bry ?? 0, brz = p?.brz ?? 0;
+      this.armR.rotation.x += arx;
+      this.armR.rotation.z += arz;
+      this.armR.position.set(
+        this.armRBasePos.x + hx * 0.55,
+        this.armRBasePos.y + hy * 0.55,
+        this.armRBasePos.z + hz * 0.55,
+      );
+      this.armL.rotation.x += alx;
+      this.armL.rotation.z += alz;
+      this.armL.position.set(
+        this.armLBasePos.x + hx * 0.3,
+        this.armLBasePos.y + hy * 0.3,
+        this.armLBasePos.z + hz * 0.3,
+      );
+      // residual weapon articulation — small enough to stay inside the hand
+      this.weaponHolder.rotation.x += hrx * 0.22;
+      this.weaponHolder.rotation.y += hry * 0.22;
+      this.weaponHolder.rotation.z += hrz * 0.22;
+      this.weaponHolder.position.x += hx * 0.12;
+      this.weaponHolder.position.y += hy * 0.12;
+      this.weaponHolder.position.z += hz * 0.12;
+      this.body.rotation.x += brx * 0.55;
+      this.body.rotation.z += brz * 0.55;
+      this.body.rotation.y = bry * 0.55; // absolute — body yaw is otherwise unused
     }
 
     // transformable weapon parts (e.g. SHIFT BLADE telescoping segments)

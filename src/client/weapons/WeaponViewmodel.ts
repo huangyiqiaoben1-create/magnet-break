@@ -153,7 +153,9 @@ export class WeaponViewmodel {
       thumb.rotation.z = isRight ? 0.5 : -0.5;
       g.add(thumb);
       g.quaternion.setFromUnitVectors(this.UP, dir);
-      this.root.add(g);
+      // arms are children of the weapon holder: weapon + both gloves swing as
+      // ONE rigid assembly, so hands can never detach from the weapon
+      this.holder.add(g);
       return g;
     };
     this.armR = buildArm(this.armDirR, true);
@@ -316,20 +318,20 @@ export class WeaponViewmodel {
       rx += 0.06;
     }
 
-    // melee attack pose — the whole viewmodel swings; the weapon gets extra
-    // whip on its holder and the gloves rotate around their grip points
+    // melee attack pose — the weapon HOLDER carries the whole swing (weapon
+    // + both gloves are its children, so hands stay glued to the weapon);
+    // the root only gets the torso-twist/body-lean component
     const atk = s.attack;
     if (atk && atk.phase > 0 && atk.phase < 1) {
       meleePose(atk.kind, atk.phase, atk.stage, atk.charged, this.attackPose);
       const p = this.attackPose;
-      x += p.hx * 0.7;
-      y += p.hy * 0.7;
-      z += p.hz * 0.7;
-      rx += p.hrx * 0.75;
-      ry += p.hry * 0.75;
-      rz += p.hrz * 0.75;
-      this.holder.rotation.set(p.hrx * 0.4, p.hry * 0.4, p.hrz * 0.4);
-      this.holder.position.set(p.hx * 0.3, p.hy * 0.3, p.hz * 0.3);
+      this.holder.position.set(p.hx * 0.95, p.hy * 0.95, p.hz * 0.95);
+      this.holder.rotation.set(p.hrx * 0.9, p.hry * 0.9, p.hrz * 0.9);
+      x += p.brx * 0.12;
+      y += p.bry * 0.08;
+      rx += p.brx * 0.5 + p.hrx * 0.12;
+      ry += p.bry * 0.5 + p.hry * 0.12;
+      rz += p.brz * 0.5 + p.hrz * 0.12;
       this.swingE.set(p.arx, 0, p.arz);
       this.swingQ.setFromEuler(this.swingE);
       this.armR.quaternion.copy(this.armRBase).multiply(this.swingQ);
