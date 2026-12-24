@@ -7402,3 +7402,6 @@ body.reduce-motion .story-detail-ov { transition: none; }
 .fb-item-head { display: flex; gap: 8px; align-items: center; }
 .fb-date { color: rgba(160, 200, 225, 0.6); font-size: 11px; margin-left: auto; }
 .fb-item-text { color: rgba(215, 235, 248, 0.85); font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+.fb-who { color: rgba(160, 200, 225, 0.8); font-size: 12px; }
+.dev-console { border-color: rgba(255, 210, 122, 0.3); }
+.dev-console .account-card-nested { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; }

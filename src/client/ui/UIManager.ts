@@ -2352,6 +2352,51 @@ export class UIManager {
       });
     }
 
+    // ---- developer console: the dev enters ADMIN_TOKEN once, then reviews
+    // every submission and marks adopted ideas (which grants the reward).
+    const devCard = el('div', { class: 'account-card dev-console' },
+      el('div', { class: 'dash-card-label' }, 'DEV CONSOLE'),
+      el('p', { class: 'account-note' }, '開発者用：管理トークン（ADMIN_TOKEN）を入力すると全フィードバックを確認・採用できます。'),
+      el('div', { class: 'account-btns' },
+        el('input', { class: 'ui-input', type: 'password', placeholder: 'ADMIN_TOKEN', id: 'dev-token', value: accountApi.getAdminToken() ?? '' }),
+        this.btn(ja ? '一覧を読み込む' : 'LOAD ALL', 'btn-secondary', () => {
+          const t = (devCard.querySelector('#dev-token') as HTMLInputElement).value;
+          accountApi.setAdminToken(t);
+          void accountApi.adminFeedback()
+            .then((r) => {
+              const box = devCard.querySelector('#dev-list');
+              if (!box) return;
+              clear(box);
+              if (!r.feedback.length) { box.appendChild(el('p', { class: 'account-note' }, 'no feedback yet')); return; }
+              for (const f of r.feedback) {
+                const adopted = f.status === 'adopted';
+                box.appendChild(el('div', { class: `fb-item${adopted ? ' adopted' : ''}` },
+                  el('div', { class: 'fb-item-head' },
+                    el('span', { class: `chip ${adopted ? 'chip-cyan' : ''}` }, f.category),
+                    el('span', { class: 'fb-who' }, `${f.name}${f.email ? ' <' + f.email + '>' : ''}`),
+                    el('span', { class: 'fb-date' }, new Date(f.createdAt).toLocaleString()),
+                    adopted ? el('span', { class: 'chip chip-cyan' }, 'ADOPTED') : null,
+                    !adopted ? this.btn(ja ? '採用' : 'ADOPT', 'btn-primary btn-xs', () => {
+                      void accountApi.adminAdopt(f.id).then(() => {
+                        toast(this.root, ja ? '採用しました——報酬を付与' : 'Adopted — reward granted', 'good');
+                        (devCard.querySelector('#dev-load') as HTMLButtonElement)?.click();
+                      }).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+                    }) : null,
+                  ),
+                  el('div', { class: 'fb-item-text' }, f.text),
+                ));
+              }
+            })
+            .catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+        }),
+      ),
+      el('div', { class: 'account-card-nested', id: 'dev-list' }),
+    );
+    // give the load button an id for reload-after-adopt
+    const loadBtn = devCard.querySelector('.btn') as HTMLButtonElement | null;
+    if (loadBtn) loadBtn.id = 'dev-load';
+    wrap.appendChild(devCard);
+
     screen.append(header, wrap);
     return screen;
   }

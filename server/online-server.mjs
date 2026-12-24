@@ -291,6 +291,20 @@ async function handleApi(req, res, pathname) {
     }));
     return jsonRes(res, 200, { ok: true, feedback: mine });
   }
+  if (pathname === '/api/admin/feedback' && req.method === 'GET') {
+    if (!ADMIN_TOKEN || req.headers['x-admin-token'] !== ADMIN_TOKEN) {
+      return jsonRes(res, 403, { ok: false, msg: 'FORBIDDEN' });
+    }
+    const all = [...store.feedback]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 500)
+      .map((f) => ({
+        id: f.id, text: f.text, category: f.category, status: f.status,
+        name: f.name, email: f.email, uid: f.uid,
+        createdAt: f.createdAt, adoptedAt: f.adoptedAt ?? null,
+      }));
+    return jsonRes(res, 200, { ok: true, feedback: all, total: store.feedback.length });
+  }
   const adoptMatch = pathname.match(/^\/api\/admin\/feedback\/([^/]+)\/adopt$/);
   if (adoptMatch && req.method === 'POST') {
     if (!ADMIN_TOKEN || req.headers['x-admin-token'] !== ADMIN_TOKEN) {

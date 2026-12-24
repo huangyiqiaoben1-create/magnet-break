@@ -32,6 +32,13 @@ export interface FeedbackItem {
   createdAt: number;
 }
 
+export interface AdminFeedbackItem extends FeedbackItem {
+  name: string;
+  email: string | null;
+  uid: string | null;
+  adoptedAt: number | null;
+}
+
 const TOKEN_KEY = 'mb_account_token';
 
 export class AccountApi {
@@ -193,6 +200,51 @@ export class AccountApi {
       body: JSON.stringify({ id }),
     });
     return r.reward;
+  }
+
+  // ---- developer console (ADMIN_TOKEN) --------------------------------------
+
+  private adminToken: string | null = null;
+
+  setAdminToken(token: string | null): void {
+    this.adminToken = token && token.trim() ? token.trim() : null;
+    try {
+      if (this.adminToken) localStorage.setItem('mb_admin_token', this.adminToken);
+      else localStorage.removeItem('mb_admin_token');
+    } catch {
+      /* ignore */
+    }
+  }
+
+  getAdminToken(): string | null {
+    if (this.adminToken === null) {
+      try {
+        this.adminToken = localStorage.getItem('mb_admin_token');
+      } catch {
+        this.adminToken = null;
+      }
+    }
+    return this.adminToken;
+  }
+
+  private async adminReq<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const token = this.getAdminToken();
+    if (!token) throw new Error('ADMIN TOKEN REQUIRED');
+    const res = await fetch(path, {
+      ...init,
+      headers: { 'content-type': 'application/json', 'x-admin-token': token, ...(init.headers as object) },
+    });
+    const body = (await res.json().catch(() => ({}))) as T & { ok?: boolean; msg?: string };
+    if (!res.ok || body?.ok === false) throw new Error(body?.msg || `HTTP ${res.status}`);
+    return body;
+  }
+
+  async adminFeedback(): Promise<{ feedback: AdminFeedbackItem[]; total: number }> {
+    return this.adminReq('/api/admin/feedback');
+  }
+
+  async adminAdopt(id: string): Promise<{ rewarded: boolean }> {
+    return this.adminReq(`/api/admin/feedback/${encodeURIComponent(id)}/adopt`, { method: 'POST' });
   }
 }
 
