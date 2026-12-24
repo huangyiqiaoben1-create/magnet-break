@@ -606,9 +606,10 @@ export class PlayerModel {
       this.weaponHolder.rotation.x = Math.PI / 2 + st.holder.rx * holdK;
       this.weaponHolder.rotation.y = st.holder.ry * holdK;
       this.weaponHolder.rotation.z = st.holder.rz * holdK;
-      // torso lean into the weapon's weight/balance
-      this.body.rotation.z += st.lean.z * holdK;
-      this.body.rotation.x += st.lean.x * holdK;
+      // torso lean into the weapon's weight/balance — aim-only so the body
+      // axis stays upright while just carrying the weapon
+      this.body.rotation.z += st.lean.z * aimK;
+      this.body.rotation.x += st.lean.x * aimK;
     } else {
       this.weaponHolder.position.set(0, -0.62, 0.06);
       this.weaponHolder.rotation.x = Math.PI / 2;
