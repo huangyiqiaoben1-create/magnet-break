@@ -278,11 +278,11 @@ export class WeaponSystem {
    *  (hammer/axe `hold` vs `chargeTime`). */
   private normalizedCharge(player: Player, rt: WeaponRuntime): number {
     if (rt.charging || rt.chargeHeld) return rt.charge;
-    if (isMainId(player.weapon)) {
-      const md = mainDef(player.weapon as MainWeaponId);
+    if (isMainId(player.activeWeapon)) {
+      const md = mainDef(player.activeWeapon as MainWeaponId);
       if (
         md.kind === 'melee' && md.melee &&
-        (md.flags?.groundSlam || player.weapon === 'axe') &&
+        (md.flags?.groundSlam || player.activeWeapon === 'axe') &&
         rt.meleeT <= 0 && rt.hold > 0
       ) {
         return Math.min(1, rt.hold / (md.melee.chargeTime ?? 0.7));
@@ -303,11 +303,11 @@ export class WeaponSystem {
     }
     if (stage > rt.chargeStage) {
       let accent = 0x2fe6ff;
-      if (isMainId(player.weapon)) {
-        const md = mainDef(player.weapon as MainWeaponId);
+      if (isMainId(player.activeWeapon)) {
+        const md = mainDef(player.activeWeapon as MainWeaponId);
         accent = md.accent ?? md.color ?? accent;
       } else {
-        accent = WEAPONS[player.weapon]?.color ?? accent;
+        accent = WEAPONS[player.activeWeapon]?.color ?? accent;
       }
       this.ctx.audio.chargeStage(stage);
       this.ctx.effects.burst(player.chestPosition, accent, {
@@ -465,7 +465,7 @@ export class WeaponSystem {
 
     // WEAPON OVERHAUL 2.0 — new MAIN/SUB equipment ids bypass the legacy
     // chassis dispatch entirely. MAIN fires on `fire`, SUB on `alt`.
-    if (isMainId(player.weapon)) {
+    if (isMainId(player.activeWeapon)) {
       this.tickMainV2(player, rt, intent, aim, dt);
       this.tickSubV2(player, rts[1], intent, aim, dt);
       return;
@@ -1615,7 +1615,7 @@ export class WeaponSystem {
     aim: AimInfo,
     dt: number,
   ): void {
-    const id = player.weapon as MainWeaponId;
+    const id = player.activeWeapon as MainWeaponId;
     const md = mainDef(id);
     const def = WEAPONS[id]; // synthesized WeaponDef (ammo/reload/interval)
 
@@ -1881,7 +1881,7 @@ export class WeaponSystem {
     if (rt.burstTimer > 0) return;
     rt.burstTimer = rt.burstInterval;
     rt.burstLeft--;
-    const id = player.weapon as MainWeaponId;
+    const id = player.activeWeapon as MainWeaponId;
     const md = mainDef(id);
     const r = md.ranged!;
     if (rt.ammo <= 0) { rt.burstLeft = 0; return; }
@@ -1911,7 +1911,7 @@ export class WeaponSystem {
     dt: number,
   ): void {
     const mp = md.melee!;
-    const id = player.weapon as MainWeaponId;
+    const id = player.activeWeapon as MainWeaponId;
     const isChargeWeapon = !!md.flags?.groundSlam || id === 'axe';
     // spear: a release that follows a dash attack should not also swing
     let releaseWasDash = false;
@@ -2017,7 +2017,7 @@ export class WeaponSystem {
     charged: boolean,
   ): number {
     const mp = md.melee!;
-    const id = player.weapon as MainWeaponId;
+    const id = player.activeWeapon as MainWeaponId;
     const origin = player.chestPosition.clone();
     origin.y += 0.15;
     const baseDir = aim.dir.clone();
