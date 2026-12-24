@@ -162,33 +162,31 @@ export interface ContractDef {
   reward: ContractReward;
 }
 
-const R = (credits: number, tuningChips = 0, materials?: ContractReward['materials'], gem?: ContractReward['gem']): ContractReward => ({
-  credits, tuningChips, materials, gem,
-});
+const R = (credits: number): ContractReward => ({ credits });
 
 export const DAILY_CONTRACT_POOL: ContractDef[] = [
-  { id: 'd-matches3', period: 'daily', metric: 'matches', target: 3, reward: R(300, 1) },
-  { id: 'd-matches5', period: 'daily', metric: 'matches', target: 5, reward: R(500, 2) },
-  { id: 'd-win1', period: 'daily', metric: 'wins', target: 1, reward: R(350, 1) },
-  { id: 'd-win2', period: 'daily', metric: 'wins', target: 2, reward: R(600, 2) },
-  { id: 'd-kills8', period: 'daily', metric: 'kills', target: 8, reward: R(400, 1) },
-  { id: 'd-kills15', period: 'daily', metric: 'kills', target: 15, reward: R(700, 2) },
-  { id: 'd-assist5', period: 'daily', metric: 'assists', target: 5, reward: R(300, 1) },
-  { id: 'd-magnet10', period: 'daily', metric: 'magnetOps', target: 10, reward: R(250, 1, [{ kind: 'core', rarity: 'uncommon', count: 1 }]) },
-  { id: 'd-magnet25', period: 'daily', metric: 'magnetOps', target: 25, reward: R(450, 2, [{ kind: 'core', rarity: 'rare', count: 1 }]) },
-  { id: 'd-objective30', period: 'daily', metric: 'objective', target: 30, reward: R(350, 1) },
-  { id: 'd-weapon2', period: 'daily', metric: 'distinctWeapons', target: 2, reward: R(400, 1, undefined, { kind: 'flux', count: 1 }) },
+  { id: 'd-matches3', period: 'daily', metric: 'matches', target: 3, reward: R(300) },
+  { id: 'd-matches5', period: 'daily', metric: 'matches', target: 5, reward: R(500) },
+  { id: 'd-win1', period: 'daily', metric: 'wins', target: 1, reward: R(350) },
+  { id: 'd-win2', period: 'daily', metric: 'wins', target: 2, reward: R(600) },
+  { id: 'd-kills8', period: 'daily', metric: 'kills', target: 8, reward: R(400) },
+  { id: 'd-kills15', period: 'daily', metric: 'kills', target: 15, reward: R(700) },
+  { id: 'd-assist5', period: 'daily', metric: 'assists', target: 5, reward: R(300) },
+  { id: 'd-magnet10', period: 'daily', metric: 'magnetOps', target: 10, reward: R(250) },
+  { id: 'd-magnet25', period: 'daily', metric: 'magnetOps', target: 25, reward: R(450) },
+  { id: 'd-objective30', period: 'daily', metric: 'objective', target: 30, reward: R(350) },
+  { id: 'd-weapon2', period: 'daily', metric: 'distinctWeapons', target: 2, reward: R(400) },
 ];
 
 export const WEEKLY_CONTRACT_POOL: ContractDef[] = [
-  { id: 'w-matches15', period: 'weekly', metric: 'matches', target: 15, reward: R(1500, 4) },
-  { id: 'w-win8', period: 'weekly', metric: 'wins', target: 8, reward: R(2000, 5) },
-  { id: 'w-kills60', period: 'weekly', metric: 'kills', target: 60, reward: R(1800, 4, [{ kind: 'driver', rarity: 'rare', count: 2 }]) },
-  { id: 'w-magnet100', period: 'weekly', metric: 'magnetOps', target: 100, reward: R(1600, 4, [{ kind: 'core', rarity: 'epic', count: 1 }]) },
-  { id: 'w-objective200', period: 'weekly', metric: 'objective', target: 200, reward: R(1700, 5) },
-  { id: 'w-weapon4', period: 'weekly', metric: 'distinctWeapons', target: 4, reward: R(2200, 6, undefined, { kind: 'flux', count: 2 }) },
-  { id: 'w-modes3', period: 'weekly', metric: 'distinctModes', target: 3, reward: R(2000, 5, [{ kind: 'frame', rarity: 'rare', count: 2 }]) },
-  { id: 'w-assist30', period: 'weekly', metric: 'assists', target: 30, reward: R(1400, 4) },
+  { id: 'w-matches15', period: 'weekly', metric: 'matches', target: 15, reward: R(1500) },
+  { id: 'w-win8', period: 'weekly', metric: 'wins', target: 8, reward: R(2000) },
+  { id: 'w-kills60', period: 'weekly', metric: 'kills', target: 60, reward: R(1800) },
+  { id: 'w-magnet100', period: 'weekly', metric: 'magnetOps', target: 100, reward: R(1600) },
+  { id: 'w-objective200', period: 'weekly', metric: 'objective', target: 200, reward: R(1700) },
+  { id: 'w-weapon4', period: 'weekly', metric: 'distinctWeapons', target: 4, reward: R(2200) },
+  { id: 'w-modes3', period: 'weekly', metric: 'distinctModes', target: 3, reward: R(2000) },
+  { id: 'w-assist30', period: 'weekly', metric: 'assists', target: 30, reward: R(1400) },
 ];
 
 const CONTRACT_BY_ID = new Map<string, ContractDef>(

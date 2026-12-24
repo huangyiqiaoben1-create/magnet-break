@@ -17,10 +17,9 @@ import { DEFAULT_BINDINGS, isMobileDevice, motionReduced, type SettingsStore } f
 import type { ProfileStore } from '../core/Storage';
 import type { AudioManager } from '../audio/AudioManager';
 import { clear, el, escapeHtml, fmtTime, hexCss, toast } from './dom';
-import { renderLoadout, renderCollection } from './LoadoutPanel';
+import { renderCollection } from './LoadoutPanel';
 import { renderArsenal } from './ArsenalPanel';
-import { renderArmory } from './ArmoryPanel';
-import { ArmoryStore } from '../armory/ArmoryStore';
+import type { ArmoryStore } from '../armory/ArmoryStore';
 import type { ProgressionStore } from '../progression/ProgressionStore';
 import { renderSettings } from './SettingsPanel';
 import { renderHelp } from './HelpPanel';
@@ -29,9 +28,7 @@ import { BG_SLIDES, MODE_ART } from './menuArt';
 import type { NetClient } from '../net/NetClient';
 import { defaultOnlineServerUrl, sanitizeRoomCode, type NetLoadout } from '../../shared/net';
 import { saveSystem } from '../core/SaveSystem';
-import { combatModsFromParams, gearSpeedMult, skinById, weaponGlowColor, type SlotKind } from '../../shared/armory';
 import { t as i18n } from './i18n';
-import type { WeaponCombatMods, WeaponId } from '../../shared/types';
 import { storyCompletion, STORY_BOSSES, STORY_STAGE_MAP, STORY_STAGES, mainStages, sideStages, stageUnlocked, stageName, stageChapter, stageRegion, stageHint, stageDesc, stepLabel, bossName, bossDesc, endingTitle, endingDesc, storyAtmo, type StoryStageDef } from '../../shared/story';
 import { CREW_INFO, CREW_TOPICS, crewTopics, crewLine, crewTopicTitle, crewRole, crewDesc, type CrewId } from '../../shared/crew';
 import { ENEMY_ARCHETYPE_ORDER, ENEMY_ARCHETYPES, enemyArchDesc } from '../../shared/enemies';
@@ -81,13 +78,13 @@ export interface UIActions {
   isWildshift?: boolean;
   /** Contextual "currently playing" info for the help screen (null in menus). */
   currentModeInfo?(): { name: string; jp: string; desc: string; tag?: string } | null;
-  /** Armory meta layer (materials, forged weapons, capsules, skins). */
+  /** Legacy armory meta layer — feature removed; always undefined. */
   armory?: ArmoryStore;
   /** Long-term progression (contracts / mastery / codex). */
   progression?: ProgressionStore;
 }
 
-export type MenuScreen = 'none' | 'title' | 'play' | 'mode' | 'loadout' | 'collection' | 'armory' | 'events' | 'settings' | 'help' | 'online' | 'pause' | 'results' | 'story' | 'stagesel' | 'crew' | 'dossier' | 'achievements' | 'wildshift';
+export type MenuScreen = 'none' | 'title' | 'play' | 'mode' | 'loadout' | 'collection' | 'settings' | 'help' | 'online' | 'pause' | 'results' | 'story' | 'stagesel' | 'crew' | 'dossier' | 'achievements' | 'wildshift';
 export type ReturnTo = 'title' | 'pause';
 
 export interface PanelCtx {
@@ -147,9 +144,6 @@ export class UIManager {
   constructor(root: HTMLElement, actions: UIActions) {
     this.root = root;
     this.actions = actions;
-    actions.armory = new ArmoryStore(actions.profile);
-    // Debug/test handle (read-only usage encouraged).
-    (window as unknown as { __armory?: ArmoryStore }).__armory = actions.armory;
     this.layer = el('div', { class: 'ui-menus' });
     this.root.appendChild(this.layer);
     // ZERO CURRENT dialogue bar — lives outside the menu layer so it works in-match.
@@ -305,9 +299,7 @@ export class UIManager {
         this.actions.onResume();
         break;
       case 'play':
-      case 'events':
       case 'collection':
-      case 'armory':
         this.show('title');
         break;
       case 'mode':
@@ -366,7 +358,7 @@ export class UIManager {
       // keep returnTo from the previous screen only for settings/help/online
     }
     if (screen === 'settings' || screen === 'help' || screen === 'online') {
-      if (this.screen === 'title' || this.screen === 'play' || this.screen === 'mode' || this.screen === 'loadout' || this.screen === 'collection' || this.screen === 'armory' || this.screen === 'events') {
+      if (this.screen === 'title' || this.screen === 'play' || this.screen === 'mode' || this.screen === 'loadout' || this.screen === 'collection') {
         this.returnTo = 'title';
       } else if (this.screen === 'pause') {
         this.returnTo = 'pause';
@@ -400,18 +392,12 @@ export class UIManager {
       case 'mode':
         this.layer.appendChild(this.buildModeSelect());
         break;
-      case 'events':
-        this.layer.appendChild(this.buildEvents());
-        break;
       case 'loadout':
         if (this.actions.net.room) this.onlineReturnFromLoadout = true;
         this.layer.appendChild(renderArsenal(this.ctx()));
         break;
       case 'collection':
         this.layer.appendChild(renderCollection(this.ctx()));
-        break;
-      case 'armory':
-        this.layer.appendChild(renderArmory(this.ctx()));
         break;
       case 'settings':
         this.layer.appendChild(renderSettings(this.ctx(), this.returnTo));
@@ -540,9 +526,7 @@ export class UIManager {
       this.btn('ZERO CURRENT', 'btn-secondary btn-story', () => this.enterStoryHub(), 'STORY — ' + STORY_STAGES.length + ' STAGES · MAGNET BREAK: ZERO CURRENT'),
       this.btn('WILDSHIFT', 'btn-secondary btn-wild', () => this.enterWildshiftHub(), 'OPEN WORLD — VAELORA · THE LIVING FIELD'),
       this.btn(this.uiT('nav.loadout'), 'btn-secondary', () => this.show('loadout'), 'ASSAULT / TACTICAL / ABILITY'),
-      this.btn(this.uiT('nav.armory'), 'btn-ghost', () => this.show('armory'), '武器・素材・ショップ・カプセル'),
       this.btn(this.uiT('nav.operator'), 'btn-ghost', () => this.show('collection'), 'カスタマイズ・実績・統計'),
-      this.btn(this.uiT('nav.events'), 'btn-ghost', () => this.show('events'), 'イベント・報酬情報'),
       this.btn(this.uiT('nav.settings'), 'btn-ghost', () => this.show('settings'), '設定'),
       this.btn(this.uiT('nav.help'), 'btn-ghost', () => this.show('help'), '遊び方'),
     );
@@ -566,14 +550,9 @@ export class UIManager {
   private buildDashboard(): HTMLElement {
     const a = this.actions;
     const p = a.profile.data;
-    const arm = a.armory;
     const matches = p.matches;
     const winRate = matches > 0 ? Math.round((p.wins / matches) * 100) : 0;
     const kd = p.deaths > 0 ? (p.kills / p.deaths).toFixed(2) : p.kills > 0 ? '∞' : '0.00';
-    const matTotal = arm ? arm.state.materials.reduce((s, m) => s + m.count, 0) : 0;
-    const eqA = arm?.equippedWeapon('assault');
-    const eqT = arm?.equippedWeapon('tactical');
-    const tickets = arm?.capsuleState().tickets ?? 0;
     const abilityName = ABILITIES[a.profile.loadout.ability].name;
 
     const stat = (k: string, v: string): HTMLElement =>
@@ -587,11 +566,9 @@ export class UIManager {
 
     // Next suggested objective — always derived from real account state.
     const goals: string[] = [];
-    if (tickets > 0) goals.push(`OPEN ${tickets} CAPSULE TICKET${tickets > 1 ? 'S' : ''} → ARMORY`);
-    if (!eqT) goals.push('EQUIP A TACTICAL PIECE IN ARMORY');
     if (matches === 0) goals.push('PLAY YOUR FIRST MATCH');
     else if (winRate < 50 && matches >= 3) goals.push('IMPROVE WIN RATE — FOCUS ON OBJECTIVE');
-    if (!goals.length) goals.push('VISIT THE ARMORY FOR NEW GEAR');
+    if (!goals.length) goals.push('TRY A NEW MODE OR MAP');
 
     const grid = el('div', { class: 'dash-grid' },
       card('OPERATOR', [
@@ -605,12 +582,10 @@ export class UIManager {
         stat('ASSISTS', String(p.assists)),
         stat('MAGNET OPS', String(p.magnetOps)),
       ]),
-      card('GEAR & SUPPLY', [
-        el('div', { class: 'dash-line' }, el('span', {}, 'ASSAULT'), el('b', {}, eqA?.name ?? WEAPONS[a.profile.loadout.primary].name)),
-        el('div', { class: 'dash-line' }, el('span', {}, 'TACTICAL'), el('b', {}, eqT?.name ?? WEAPONS[a.profile.loadout.secondary].name)),
+      card('EQUIPMENT', [
+        el('div', { class: 'dash-line' }, el('span', {}, 'ASSAULT'), el('b', {}, WEAPONS[a.profile.loadout.primary].name)),
+        el('div', { class: 'dash-line' }, el('span', {}, 'TACTICAL'), el('b', {}, WEAPONS[a.profile.loadout.secondary].name)),
         el('div', { class: 'dash-line' }, el('span', {}, 'ABILITY'), el('b', {}, abilityName)),
-        stat('MATERIALS', String(matTotal)),
-        stat('CAPSULE TICKETS', String(tickets)),
       ]),
     );
 
@@ -758,84 +733,6 @@ export class UIManager {
     return screen;
   }
 
-  // =========================================================================
-  // EVENTS HUB — real account/armory activity (capsules, forge log, history)
-  // =========================================================================
-
-  private buildEvents(): HTMLElement {
-    const screen = el('div', { class: 'screen screen-events' });
-    const arm = this.actions.armory;
-    const cap = arm?.capsuleState();
-    const tickets = cap?.tickets ?? 0;
-    const skins = cap?.ownedSkins.length ?? 0;
-    const pity = cap?.sinceNew ?? 0;
-
-    const header = el(
-      'div',
-      { class: 'panel-head' },
-      this.btn(this.uiT('nav.back'), 'btn-ghost btn-sm', () => this.show('title')),
-      el('div', { class: 'panel-title' }, el('h2', {}, this.uiT('events.title')), el('span', {}, this.uiT('events.subtitle'))),
-      el('div', { class: 'panel-head-right' }, el('span', { class: 'chip chip-cyan' }, `${this.actions.profile.data.name || 'OPERATOR'} · LV ${this.actions.profile.data.level}`)),
-    );
-
-    const fmtDate = (ts: number): string => {
-      const d = new Date(ts);
-      return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    };
-
-    const capsuleCard = el('div', { class: 'event-card event-capsule' },
-      el('div', { class: 'event-card-head' },
-        el('div', {}, el('div', { class: 'event-card-title' }, this.uiT('events.capsule')), el('div', { class: 'event-card-sub' }, this.uiT('events.capsuleSub'))),
-        el('div', { class: 'event-card-stats' },
-          el('span', { class: 'chip chip-cyan' }, `${this.uiT('events.tickets')} ${tickets}`),
-          el('span', { class: 'chip' }, `${this.uiT('events.pity')} ${pity}/10`),
-          el('span', { class: 'chip' }, `${this.uiT('events.skins')} ${skins}`),
-        ),
-      ),
-      el('div', { class: 'event-card-actions' },
-        this.btn(tickets > 0 ? `OPEN CAPSULE ×${Math.min(tickets, 10)}` : 'NO TICKETS', tickets > 0 ? 'btn-primary btn-sm' : 'btn-ghost btn-sm', () => this.show('armory'), tickets > 0 ? undefined : '試合に参加してチケットを獲得'),
-      ),
-    );
-
-    const forgeRows = (arm?.state.forgeLog ?? []).slice(0, 6);
-    const forgeCard = el('div', { class: 'event-card' },
-      el('div', { class: 'event-card-head' },
-        el('div', {}, el('div', { class: 'event-card-title' }, this.uiT('events.forgeLog'))),
-      ),
-      forgeRows.length
-        ? el('div', { class: 'event-list' },
-            ...forgeRows.map((f) => el('div', { class: 'event-row' },
-              el('span', { class: 'event-row-date' }, fmtDate(f.at)),
-              el('span', { class: 'event-row-name' }, f.weaponName),
-              el('span', { class: 'chip' }, f.rarity.toUpperCase()),
-            )),
-          )
-        : el('div', { class: 'event-empty' }, this.uiT('events.none')),
-    );
-
-    const histRows = (cap?.history ?? []).slice(0, 8);
-    const histCard = el('div', { class: 'event-card' },
-      el('div', { class: 'event-card-head' },
-        el('div', {}, el('div', { class: 'event-card-title' }, this.uiT('events.capsuleHistory'))),
-      ),
-      histRows.length
-        ? el('div', { class: 'event-list' },
-            ...histRows.map((h) => {
-              const skin = skinById(h.skinId);
-              return el('div', { class: 'event-row' },
-                el('span', { class: 'event-row-date' }, fmtDate(h.at)),
-                el('span', { class: 'event-row-name' }, skin?.name ?? h.skinId),
-                h.dup ? el('span', { class: 'chip' }, 'DUP') : el('span', { class: 'chip chip-cyan' }, 'NEW'),
-              );
-            }),
-          )
-        : el('div', { class: 'event-empty' }, this.uiT('events.none')),
-    );
-
-    screen.append(header, el('div', { class: 'events-wrap' }, capsuleCard, forgeCard, histCard));
-    return screen;
-  }
-
   /** Called every frame while a menu is open (from the render loop). */
   updateAmbient(dt: number): void {
     if (this.screen !== 'title' || !this.titleScreen) return;
@@ -874,52 +771,10 @@ export class UIManager {
       primaryColor: p.data.primaryColor,
       secondaryColor: p.data.secondaryColor,
       emblem: EMBLEMS[p.data.emblem % EMBLEMS.length],
-      weaponMods: this.armoryWeaponMods(),
-      weaponAccents: this.armoryWeaponAccents(),
-      characterStyle: this.armoryCharacterStyle(),
-      gearSpeedMult: this.armoryGearSpeedMult(),
       arsenal: (l.mainItem || l.subItem || l.subGear)
         ? { main: l.mainItem ?? l.primary, sub: l.subItem ?? l.secondary, mainSkin: l.mainSkin, subSkin: l.subSkin, subGear: l.subGear }
         : undefined,
     };
-  }
-
-  /** Movement-speed bonus from the equipped TACTICAL gear (mobility builds). */
-  armoryGearSpeedMult(): number | undefined {
-    const w = this.actions.armory?.equippedWeapon('tactical');
-    return w ? gearSpeedMult(w.params) : undefined;
-  }
-
-  /** Stat modifiers from the currently equipped armory weapons (chassis-keyed). */
-  armoryWeaponMods(): Partial<Record<WeaponId, WeaponCombatMods>> | undefined {
-    const store = this.actions.armory;
-    if (!store) return undefined;
-    const mods: Partial<Record<WeaponId, WeaponCombatMods>> = {};
-    for (const slot of ['assault', 'tactical'] as SlotKind[]) {
-      const w = store.equippedWeapon(slot);
-      if (w) mods[w.base] = combatModsFromParams(w.params);
-    }
-    return Object.keys(mods).length ? mods : undefined;
-  }
-
-  /** Skin/forge glow colours for the equipped armory weapons (chassis-keyed). */
-  armoryWeaponAccents(): Partial<Record<WeaponId, number>> | undefined {
-    const store = this.actions.armory;
-    if (!store) return undefined;
-    const acc: Partial<Record<WeaponId, number>> = {};
-    for (const slot of ['assault', 'tactical'] as SlotKind[]) {
-      const w = store.equippedWeapon(slot);
-      if (w) acc[w.base] = weaponGlowColor(w);
-    }
-    return Object.keys(acc).length ? acc : undefined;
-  }
-
-  /** Armory character style picks, or undefined when all defaults. */
-  armoryCharacterStyle(): MatchConfig['characterStyle'] | undefined {
-    const ch = this.actions.armory?.state.character;
-    if (!ch) return undefined;
-    if (!ch.helmet && !ch.visor && !ch.suitAccent && !ch.backUnit) return undefined;
-    return { helmet: ch.helmet, visor: ch.visor, suitAccent: ch.suitAccent, backUnit: ch.backUnit };
   }
 
   /** Localized UI string for the active settings language. */
@@ -1073,23 +928,6 @@ export class UIManager {
       this.uiT('nav.deploy'),
       'btn-primary btn-launch',
       () => {
-        // Both slots must be filled from the garage: ASSAULT weapon + TACTICAL equipment.
-        const store = this.actions.armory;
-        if (store) {
-          for (const slot of ['assault', 'tactical'] as const) {
-            if (!store.equippedWeapon(slot)) {
-              const owned = store.state.weapons.filter((w) => w.slot === slot);
-              if (owned.length) {
-                store.equip(owned[0].id, slot);
-              } else {
-                this.actions.audio.uiBack();
-                toast(this.root, `SLOT ${slot === 'assault' ? '01 — ASSAULT' : '02 — TACTICAL'} の装備がありません。ARMORY で入手してください`, 'warn');
-                this.show('armory');
-                return;
-              }
-            }
-          }
-        }
         const cfg = this.buildConfig();
         this.hide();
         this.actions.onStartMatch(cfg);
@@ -1102,8 +940,8 @@ export class UIManager {
       { class: 'launch-bar' },
       el('div', { class: 'launch-loadout' },
         el('span', { class: 'll-label' }, 'LOADOUT'),
-        el('span', { class: 'll-item' }, this.actions.armory?.equippedWeapon('assault')?.name ?? WEAPONS[loadout.primary].name),
-        el('span', { class: 'll-item' }, this.actions.armory?.equippedWeapon('tactical')?.name ?? WEAPONS[loadout.secondary].name),
+        el('span', { class: 'll-item' }, WEAPONS[loadout.primary].name),
+        el('span', { class: 'll-item' }, WEAPONS[loadout.secondary].name),
         el('span', { class: 'll-item' }, ABILITIES[loadout.ability].name),
         this.btn('EDIT', 'btn-ghost btn-xs', () => this.show('loadout')),
       ),
@@ -1183,10 +1021,6 @@ export class UIManager {
 
   showResults(result: MatchResult): void {
     this.lastResult = result;
-    // Capsule tickets are earned from match performance (real reward path).
-    if (result.mode !== 'training' && result.mode !== 'sandbox') {
-      this.actions.armory?.addMatchRewards({ win: result.win && !result.draw, kills: result.kills, objective: result.objective });
-    }
     this.show('results');
   }
 
@@ -2201,16 +2035,16 @@ export class UIManager {
   // =========================================================================
 
   private buildAchievements(): HTMLElement {
-    // Catch up unlocks from non-match sources (armory purchases etc.) and
+    // Catch up unlocks from non-match sources and
     // surface them as toasts before rendering.
     try {
-      for (const a of achievementStore.sync(this.actions.progression, this.actions.armory)) {
+      for (const a of achievementStore.sync(this.actions.progression)) {
         const ja = this.actions.settings.data.language === 'ja';
         toast(this.root, ja ? `トロフィー獲得——${achievementName(a, 'ja')}` : `TROPHY UNLOCKED — ${a.name}`, 'good');
       }
     } catch { /* ignore */ }
     achievementStore.reload();
-    const ctx: AchievementCtx = achievementStore.buildCtx(this.actions.progression, this.actions.armory);
+    const ctx: AchievementCtx = achievementStore.buildCtx(this.actions.progression);
     const unlockedCount = ACHIEVEMENTS.filter((a) => achievementStore.isUnlocked(a.id)).length;
     const lang = this.actions.settings.data.language;
     const ja = lang === 'ja';

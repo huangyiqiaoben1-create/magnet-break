@@ -15,7 +15,6 @@ import {
   ARSENAL_CLASS_ORDER,
   ARSENAL_SKINS,
   arsenalItem,
-  arsenalSkinIsDefault,
   resolveArsenalWeapon,
   type ArsenalClassId,
   type ArsenalItem,
@@ -48,17 +47,11 @@ export function renderArsenal(ctx: PanelCtx): HTMLElement {
   const inheritSkin = (cls: ArsenalClassId): void => {
     skinPick = equippedSkinFor(cls);
   };
-  const ownedSkins = (): Set<string> => new Set(ctx.actions.armory?.state.capsule.ownedSkins ?? []);
-  const skinLocked = (skinId: string): boolean => !arsenalSkinIsDefault(skinId) && !ownedSkins().has(skinId);
   skinPick = equippedSkinFor(item().cls);
 
   const equip = (slot: 'main' | 'sub'): void => {
     const it = item();
     const skin = skinPick || undefined;
-    if (skin && skinLocked(skin)) {
-      ctx.toast('SKIN NOT UNLOCKED — OPEN CAPSULES', 'warn');
-      return;
-    }
     if (slot === 'main') {
       p.loadout.mainItem = it.id;
       p.loadout.mainSkin = skin;
@@ -176,21 +169,16 @@ export function renderArsenal(ctx: PanelCtx): HTMLElement {
         onclick: () => { ctx.actions.audio.uiClick(); skinPick = ''; paint(); },
       }, 'DEFAULT'));
       for (const s of skins) {
-        const locked = skinLocked(s.id);
         skinRow.appendChild(el('button', {
-          class: `ars-skin ui-interactive${skinPick === s.id ? ' active' : ''}${locked ? ' locked' : ''}`, type: 'button',
+          class: `ars-skin ui-interactive${skinPick === s.id ? ' active' : ''}`, type: 'button',
           style: `--ic:${hexCss(s.color)}`,
-          title: locked ? 'CAPSULE UNLOCK REQUIRED' : s.name,
+          title: s.name,
           onclick: () => {
             ctx.actions.audio.uiClick();
-            if (locked) {
-              ctx.toast(`${s.name} — UNLOCK VIA CAPSULE`, 'warn');
-              return;
-            }
             skinPick = s.id;
             paint();
           },
-        }, `${s.name}${locked ? ' 🔒' : ''}`));
+        }, s.name));
       }
       right.appendChild(skinRow);
     }

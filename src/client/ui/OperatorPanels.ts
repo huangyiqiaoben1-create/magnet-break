@@ -1,17 +1,16 @@
 // ---------------------------------------------------------------------------
 // MAGNET BREAK — OPERATOR progression panels
 //
-// CONTRACTS (daily/weekly missions), WEAPON MASTERY and the armory CODEX,
+// CONTRACTS (daily/weekly missions) and WEAPON MASTERY,
 // rendered inside the OPERATOR (collection) screen. All data comes from the
 // ProgressionStore backed by the versioned 'progression' save slice.
 // ---------------------------------------------------------------------------
 
-import { el, clear } from './dom';
+import { el } from './dom';
 import type { PanelCtx } from './UIManager';
 import { WEAPONS, WEAPON_ORDER } from '../../shared/gameData';
-import { codexEntries, type ContractMetric } from '../../shared/progression';
+import type { ContractMetric } from '../../shared/progression';
 import type { ContractView } from '../progression/ProgressionStore';
-import { RARITIES } from '../../shared/armory';
 import type { WeaponId } from '../../shared/types';
 
 const METRIC_JA: Record<ContractMetric, string> = {
@@ -26,13 +25,7 @@ const METRIC_JA: Record<ContractMetric, string> = {
 };
 
 function rewardText(c: ContractView): string {
-  const parts: string[] = [];
-  const rw = c.reward;
-  if (rw.credits) parts.push(`${rw.credits} CR`);
-  if (rw.tuningChips) parts.push(`CHIPS ×${rw.tuningChips}`);
-  for (const m of rw.materials ?? []) parts.push(`${m.count}× ${m.kind.toUpperCase()}(${RARITIES[m.rarity].label})`);
-  if (rw.gem) parts.push(`GEM ×${rw.gem.count}`);
-  return parts.join(' + ') || '—';
+  return c.reward.credits ? `${c.reward.credits} CR` : '—';
 }
 
 function contractCard(ctx: PanelCtx, c: ContractView, repaint: () => void): HTMLElement {
@@ -52,7 +45,7 @@ function contractCard(ctx: PanelCtx, c: ContractView, repaint: () => void): HTML
             type: 'button',
             disabled: !c.complete,
             onclick: () => {
-              const r = ctx.actions.progression?.claimContract(c.id, ctx.actions.armory);
+              const r = ctx.actions.progression?.claimContract(c.id);
               if (r?.ok) {
                 ctx.toast(`CONTRACT達成: ${r.message}`, 'good');
                 ctx.actions.onProfileChanged();
@@ -128,40 +121,4 @@ export function renderMasteryPanel(ctx: PanelCtx): HTMLElement {
   return wrap;
 }
 
-/** WEAPON CODEX panel: armory category discovery grid. */
-export function renderCodexPanel(ctx: PanelCtx): HTMLElement {
-  const wrap = el('div', { class: 'col-panel' });
-  const prog = ctx.actions.progression;
-  const armory = ctx.actions.armory;
-  if (!prog) {
-    wrap.appendChild(el('div', { class: 'ol-empty' }, 'PROGRESSION UNAVAILABLE'));
-    return wrap;
-  }
-  const owned = new Set((armory?.state.weapons ?? []).map((w) => w.categoryId));
-  const entries = codexEntries(owned, prog.codexSeen());
-  const found = entries.filter((e) => e.discovered).length;
 
-  wrap.appendChild(el('div', { class: 'col-codex-summary' },
-    el('span', { class: 'chip chip-cyan' }, `CODEX ${found}/${entries.length}`),
-    el('span', { class: 'chip' }, `${Math.round((found / entries.length) * 100)}%`),
-  ));
-  wrap.appendChild(el('div', { class: 'xp-bar big' }, el('div', { class: 'xp-bar-fill', style: `width:${Math.round((found / entries.length) * 100)}%` })));
-
-  const grid = el('div', { class: 'col-codex-grid' });
-  for (const e of entries) {
-    grid.appendChild(el('div', { class: `col-codex-card${e.discovered ? '' : ' unknown'}` },
-      el('div', { class: 'col-codex-head' },
-        el('b', {}, e.discovered ? e.name : '???'),
-        el('span', { class: 'chip' }, e.discovered ? e.role : 'UNDISCOVERED'),
-      ),
-      el('div', { class: 'col-codex-jp' }, e.discovered ? `${e.jp} — ${e.slot === 'assault' ? 'ASSAULT' : 'TACTICAL'}` : '武器を入手すると記録されます'),
-      el('p', { class: 'col-codex-desc' }, e.discovered ? `${e.desc} 派生タイプ ×${e.variants}` : '???'),
-      e.discovered && e.discoveredAt
-        ? el('div', { class: 'col-codex-date' }, `発見: ${new Date(e.discoveredAt).toLocaleDateString()}`)
-        : null,
-    ));
-  }
-  wrap.appendChild(grid);
-  wrap.appendChild(el('p', { class: 'ol-desc' }, '図鑑は実際に所持・製造した武器カテゴリーのみ記録されます。'));
-  return wrap;
-}

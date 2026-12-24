@@ -83,10 +83,6 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     desc: 'Score 100 total weapon kills.', descJa: '武器キルを累計100回達成する。' },
   { id: 'zc-kills-1000', name: 'ANNIHILATOR', nameJa: 'アナイアレーター', icon: '☠', group: 'operator',
     desc: 'Score 1000 total weapon kills.', descJa: '武器キルを累計1000回達成する。' },
-  { id: 'zc-forge-10', name: 'FORGE MASTER', nameJa: 'フォージマスター', icon: '⚒', group: 'operator',
-    desc: 'Own 10 armory weapons at once.', descJa: 'アーモリーで武器を10挺同時に所持する。' },
-  { id: 'zc-cartographer', name: 'CARTOGRAPHER', nameJa: 'カートグラファー', icon: '⌖', group: 'operator',
-    desc: 'Discover 8 armory codex entries.', descJa: 'アーモリーのコデックスを8件発見する。' },
   // ---- online -------------------------------------------------------------------
   { id: 'zc-online', name: 'NETWORKED', nameJa: 'ネットワーク接続', icon: '⇄', group: 'operator',
     desc: 'Win an online match.', descJa: 'オンラインマッチで勝利する。' },
@@ -134,8 +130,6 @@ export function achievementUnlocked(def: AchievementDef, ctx: AchievementCtx): b
     case 'zc-arsenal': return ctx.progression.weaponsUsed.length >= 8;
     case 'zc-kills-100': return totalKills(ctx.progression) >= 100;
     case 'zc-kills-1000': return totalKills(ctx.progression) >= 1000;
-    case 'zc-forge-10': return ctx.armoryWeapons >= 10;
-    case 'zc-cartographer': return ctx.codexCount >= 8;
     case 'zc-online': return ctx.onlineWins >= 1;
     case 'zc-coop': return ctx.coopWins >= 1;
     default: return false;
@@ -160,8 +154,6 @@ export function achievementProgress(def: AchievementDef, ctx: AchievementCtx): [
     case 'zc-arsenal': return [p.weaponsUsed.length, 8];
     case 'zc-kills-100': return [totalKills(p), 100];
     case 'zc-kills-1000': return [totalKills(p), 1000];
-    case 'zc-forge-10': return [ctx.armoryWeapons, 10];
-    case 'zc-cartographer': return [ctx.codexCount, 8];
     case 'zc-online': return [ctx.onlineWins, 1];
     case 'zc-coop': return [ctx.coopWins, 1];
     case 'zc-speed': return s.trialBest > 0 ? [s.trialBest, 60] : [0, 60];

@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { MatchConfig, MatchResult, MapId, Settings, WeaponId } from '../shared/types';
 import { ProgressionStore } from './progression/ProgressionStore';
-import type { ArmoryStore } from './armory/ArmoryStore';
 import { MAP_ORDER, MAPS, MODES, WEAPON_ORDER } from '../shared/gameData';
 import { Renderer } from './rendering/Renderer';
 import { createSky } from './rendering/Lighting';
@@ -101,8 +100,7 @@ export class Game implements UIActions {
   private wsJournalOpen = false;
   /** Long-term progression (contracts / mastery / codex). Assigned before UIManager runs. */
   readonly progression: ProgressionStore;
-  /** Armory meta store — assigned by UIManager during construction. */
-  armory?: ArmoryStore;
+
   onlineRole: 'host' | 'guest' | null = null;
   // ---- online lobby practice range (local sim + peer holograms)
   private practiceActive = false;
@@ -542,11 +540,7 @@ export class Game implements UIActions {
       aimAssist: this.settings.data.aimAssist,
       primaryColor: this.profile.data.primaryColor,
       secondaryColor: this.profile.data.secondaryColor,
-      weaponMods: this.ui.armoryWeaponMods(),
       arsenal: this.arsenalLoadout(),
-      weaponAccents: this.ui.armoryWeaponAccents(),
-      characterStyle: this.ui.armoryCharacterStyle(),
-      gearSpeedMult: this.ui.armoryGearSpeedMult(),
     };
     this.destroyPracticeHolograms();
     this.practicePendingPoses.clear();
@@ -633,7 +627,7 @@ export class Game implements UIActions {
       this.audio.startMusic(0);
     }
     this.ui.hide();
-    this.ui.show('armory');
+    this.ui.show('title');
   }
 
   private showPracticeOverlay(): void {
@@ -929,11 +923,7 @@ export class Game implements UIActions {
         aimAssist: this.settings.data.aimAssist,
         primaryColor: this.profile.data.primaryColor,
         secondaryColor: this.profile.data.secondaryColor,
-        weaponMods: this.ui.armoryWeaponMods(),
       arsenal: this.arsenalLoadout(),
-        weaponAccents: this.ui.armoryWeaponAccents(),
-        characterStyle: this.ui.armoryCharacterStyle(),
-        gearSpeedMult: this.ui.armoryGearSpeedMult(),
         online: {
           hostKey: start.you,
           team: mySeat?.team ?? 0,
@@ -1209,11 +1199,7 @@ export class Game implements UIActions {
       aimAssist: this.settings.data.aimAssist,
       primaryColor: this.profile.data.primaryColor,
       secondaryColor: this.profile.data.secondaryColor,
-      weaponMods: this.ui.armoryWeaponMods(),
       arsenal: this.arsenalLoadout(),
-      weaponAccents: this.ui.armoryWeaponAccents(),
-      characterStyle: this.ui.armoryCharacterStyle(),
-      gearSpeedMult: this.ui.armoryGearSpeedMult(),
       story: { stage: stage.id, ng: storyProgress.data.ng && storyProgress.data.ending !== 'none' },
       atmo: storyAtmo(stage),
     };
@@ -1247,11 +1233,7 @@ export class Game implements UIActions {
       aimAssist: this.settings.data.aimAssist,
       primaryColor: this.profile.data.primaryColor,
       secondaryColor: this.profile.data.secondaryColor,
-      weaponMods: this.ui.armoryWeaponMods(),
       arsenal: this.arsenalLoadout(),
-      weaponAccents: this.ui.armoryWeaponAccents(),
-      characterStyle: this.ui.armoryCharacterStyle(),
-      gearSpeedMult: this.ui.armoryGearSpeedMult(),
     };
     this.ui.hide();
     this.startMatch(cfg);
@@ -1528,11 +1510,7 @@ export class Game implements UIActions {
       aimAssist: this.settings.data.aimAssist,
       primaryColor: this.profile.data.primaryColor,
       secondaryColor: this.profile.data.secondaryColor,
-      weaponMods: this.ui.armoryWeaponMods(),
       arsenal: this.arsenalLoadout(),
-      weaponAccents: this.ui.armoryWeaponAccents(),
-      characterStyle: this.ui.armoryCharacterStyle(),
-      gearSpeedMult: this.ui.armoryGearSpeedMult(),
       story: { stage: stage.id, ng: false },
       atmo: storyAtmo(stage),
     };
@@ -1739,7 +1717,7 @@ export class Game implements UIActions {
     }
     try {
       achievementStore.recordMatch(!!result.win && !result.draw, result.mode, !!(this.match?.isOnline || this.remoteMatch));
-      for (const a of achievementStore.sync(this.progression, this.armory)) {
+      for (const a of achievementStore.sync(this.progression)) {
         const ja = this.settings.data.language === 'ja';
         toast(this.uiRoot, ja ? `トロフィー獲得——${achievementName(a, 'ja')}` : `TROPHY UNLOCKED — ${a.name}`, 'good');
       }
@@ -1798,7 +1776,6 @@ export class Game implements UIActions {
           weapons,
           weaponStats: m?.weaponStats,
         },
-        this.armory,
       );
     } catch {
       /* progression must never break the results flow */
