@@ -301,6 +301,15 @@ export class AudioManager {
     this.tone(900, 1500, 0.12, 'sine', 0.09, bus);
   }
 
+  /** Rising ping when charge crosses into a higher tier (1 = 35%, 2 = 70%). */
+  chargeStage(stage: number): void {
+    const bus = this.sfx();
+    if (!bus) return;
+    const f = 480 + stage * 300;
+    this.tone(f, f * 1.6, 0.1, 'sine', 0.08, bus);
+    this.tone(f * 1.6, f * 2.1, 0.07, 'triangle', 0.04, bus, 0.05);
+  }
+
   reload(): void {
     const bus = this.sfx();
     if (!bus) return;

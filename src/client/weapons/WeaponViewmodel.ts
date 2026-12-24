@@ -31,6 +31,9 @@ export class WeaponViewmodel {
   private weaponGroup: THREE.Group | null = null;
   private flash: THREE.Mesh;
   private flashMat: THREE.MeshBasicMaterial;
+  private chargeGlow: THREE.Sprite;
+  private chargeGlowMat: THREE.SpriteMaterial;
+  private readonly white = new THREE.Color(0xffffff);
   private currentWeapon: WeaponId | null = null;
   private currentAccent: number | null = null;
   private currentModelKey = '';
@@ -77,6 +80,33 @@ export class WeaponViewmodel {
     this.flash.visible = false;
     this.flash.renderOrder = 20;
     this.root.add(this.flash);
+
+    // charge glow: additive radial sprite at the muzzle, intensity follows charge tier
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 64;
+    const cg = cv.getContext('2d');
+    if (cg) {
+      const grad = cg.createRadialGradient(32, 32, 2, 32, 32, 30);
+      grad.addColorStop(0, 'rgba(255,255,255,1)');
+      grad.addColorStop(0.4, 'rgba(255,255,255,0.4)');
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      cg.fillStyle = grad;
+      cg.fillRect(0, 0, 64, 64);
+    }
+    this.chargeGlowMat = new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(cv),
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: false,
+      toneMapped: false,
+    });
+    this.chargeGlow = new THREE.Sprite(this.chargeGlowMat);
+    this.chargeGlow.visible = false;
+    this.chargeGlow.renderOrder = 19;
+    this.root.add(this.chargeGlow);
 
     // ---- first-person arms: forearm + glove, origin at the glove ----
     const mkMat = (c: number, metal: number, rough: number, emissive = 0, ei = 0): THREE.MeshStandardMaterial => {
@@ -228,6 +258,22 @@ export class WeaponViewmodel {
       x -= c * 0.02;
       y += Math.sin(t * 38) * 0.003 * c + c * 0.012;
       rx += c * 0.04;
+    }
+    // charge glow sprite: grows/pulses with tier, shifts accent → white-hot
+    const chg = s.charge;
+    const glowOn = chg > 0.02 && this.weaponGroup !== null;
+    this.chargeGlow.visible = glowOn;
+    if (glowOn) {
+      const stage = chg >= 0.7 ? 2 : chg >= 0.35 ? 1 : 0;
+      const pulse = 1 + Math.sin(t * (9 + stage * 9)) * 0.14 * chg;
+      this.chargeGlow.scale.setScalar((0.3 + chg * 0.55 + stage * 0.2) * pulse);
+      this.chargeGlow.position
+        .set(this.muzzleLocal.x, this.muzzleLocal.y, this.muzzleLocal.z)
+        .add(this.root.position);
+      this.chargeGlowMat.opacity = 0.16 + chg * 0.55;
+      this.chargeGlowMat.color
+        .setHex(this.currentAccent ?? 0x2fe6ff)
+        .lerp(this.white, chg * 0.7);
     }
     // SHIFT BLADE-style transform: telescoping blade segments extend with charge
     if (this.weaponGroup) {

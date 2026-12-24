@@ -326,7 +326,8 @@ export class Hud {
     // ---- crosshair & hitmarker
     const wdef = WEAPONS[s.weapon];
     this.setStyle('crosshair', `--ch-color:${s.view === 'first' ? 'var(--ch-c)' : 'var(--ch-c)'};opacity:${s.alive ? 1 : 0.25}`);
-    this.setClass('crosshair', `hud-crosshair${s.view === 'first' ? ' first' : ''}${s.charge > 0.05 ? ' charging' : ''}`);
+    const chargeStage = s.charge >= 0.7 ? 2 : s.charge >= 0.35 ? 1 : 0;
+    this.setClass('crosshair', `hud-crosshair${s.view === 'first' ? ' first' : ''}${s.charge > 0.05 ? ' charging' : ''}${chargeStage > 0 ? ` ch-${chargeStage}` : ''}`);
     const hm = this.hitMarkerEl;
     if (hm) {
       const k = Math.max(0, Math.min(1, x.hitMarker));
@@ -361,7 +362,10 @@ export class Hud {
         chRing.style.opacity = op;
       }
     }
-    this.setText('chargeLabel', s.charge > 0.98 ? 'MAX CHARGE' : '');
+    this.setText(
+      'chargeLabel',
+      s.charge > 0.93 ? 'MAX CHARGE' : chargeStage === 2 ? 'HIGH CHARGE' : chargeStage === 1 ? 'CHARGING' : '',
+    );
 
     // ---- magnet panel
     const magModeLabel = s.magnetMode.toUpperCase();
@@ -394,7 +398,13 @@ export class Hud {
 
     // ---- weapon block
     this.setText('weaponName', s.weaponLabel ?? wdef.name);
-    if (wdef.id === 'pulse') {
+    if (wdef.magSize <= 0) {
+      // melee / ammo-less weapons: no magazine concept
+      this.setText('ammo', '—');
+      this.setText('maxAmmo', '');
+      this.setStyle('heatFill', 'width:0%');
+      this.setClass('reload', 'hud-reload');
+    } else if (wdef.id === 'pulse') {
       this.setText('ammo', '∞');
       this.setText('maxAmmo', '');
       this.setStyle('heatFill', `width:${Math.max(0, Math.min(100, s.heat))}%;background:${s.overheated ? '#ff3b55' : s.heat > 70 ? '#ffa42e' : '#ffe14d'}`);
@@ -407,14 +417,14 @@ export class Hud {
       this.setStyle('heatFill', `width:${reloading ? Math.round(s.reloadProgress * 100) : 0}%;background:#2fe6ff`);
       this.setClass('reload', `hud-reload${reloading ? ' show' : ''}`);
       this.setText('reload', `RELOADING ${Math.round(s.reloadProgress * 100)}%`);
-      if (s.ammo <= Math.max(1, Math.floor(s.maxAmmo * 0.2)) && wdef.magSize < 100) {
+      if (wdef.magSize > 0 && s.ammo <= Math.max(1, Math.floor(s.maxAmmo * 0.2)) && wdef.magSize < 100) {
         this.el['ammo'].classList.add('low');
       } else {
         this.el['ammo'].classList.remove('low');
       }
     }
     this.setText('weaponSub', `[2] ${s.subLabel ?? WEAPONS[s.secondary].name}`);
-    const ammoColor = s.ammo === 0 && wdef.id !== 'pulse' ? '#ff3b55' : '';
+    const ammoColor = s.ammo === 0 && wdef.id !== 'pulse' && wdef.magSize > 0 ? '#ff3b55' : '';
     if (ammoColor !== this.lastAmmoColor) {
       this.lastAmmoColor = ammoColor;
       this.el['ammo'].style.color = ammoColor;

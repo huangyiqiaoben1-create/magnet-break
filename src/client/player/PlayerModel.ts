@@ -453,8 +453,12 @@ export class PlayerModel {
     this.flash = Math.max(0, this.flash - dt);
     const flashAmt = this.flash > 0 ? this.flash / 0.14 : 0;
     const pop = s.spawnFlash ?? 0;
+    // charge tiers: accent glow intensifies and shimmers at HIGH/MAX charge
+    const chg = s.charge ?? 0;
+    const chargeGlow =
+      chg * 4.5 + (chg >= 0.7 ? Math.sin(s.time * 20) * 0.9 : chg >= 0.35 ? Math.sin(s.time * 12) * 0.4 : 0);
     for (const m of this.materials) {
-      m.emissiveIntensity = (m === this.accentMat ? 2.6 + flashAmt * 4 : flashAmt * 1.5) + pop * 1.8;
+      m.emissiveIntensity = (m === this.accentMat ? 2.6 + flashAmt * 4 + chargeGlow : flashAmt * 1.5) + pop * 1.8;
       if (m !== this.accentMat) m.emissive.setRGB(flashAmt * 0.9 + pop * 0.5, flashAmt * 0.95 + pop * 0.7, flashAmt + pop);
     }
 

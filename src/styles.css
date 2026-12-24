@@ -852,6 +852,26 @@ body.motion-blur .hud-speedlines {
 .hud-crosshair.charging .ch-dot {
   fill: #ffd27a;
 }
+/* charge tiers: cyan → amber → blazing white-gold */
+.hud-crosshair.ch-1 .ch-ring {
+  stroke: #6fc9ff;
+  filter: drop-shadow(0 0 6px rgba(111, 201, 255, 0.85));
+}
+.hud-crosshair.ch-2 .ch-ring {
+  stroke: #ffb84d;
+  filter: drop-shadow(0 0 9px rgba(255, 184, 77, 0.95));
+}
+.hud-crosshair.ch-2 .ch-dot {
+  fill: #ffe9b0;
+}
+.hud-crosshair.ch-2 .hud-charge-label {
+  color: #ffe9b0;
+  text-shadow: 0 0 12px rgba(255, 220, 140, 0.9);
+}
+.hud-crosshair.ch-1 .hud-charge-label {
+  color: #a8dcff;
+  text-shadow: 0 0 10px rgba(140, 210, 255, 0.7);
+}
 .hud-charge-label {
   position: absolute;
   top: 70px;

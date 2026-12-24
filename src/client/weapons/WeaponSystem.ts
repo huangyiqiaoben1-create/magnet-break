@@ -83,6 +83,8 @@ export interface WeaponRuntime {
   meleeDashed: boolean;
   /** RAILGUN charge state while fire is held. */
   chargeHeld: boolean;
+  /** Last charge tier shown to the player (0/1/2) for stage-up feedback. */
+  chargeStage: number;
 }
 
 const newRuntime = (id: WeaponId): WeaponRuntime => {
@@ -112,6 +114,7 @@ const newRuntime = (id: WeaponId): WeaponRuntime => {
     meleeHitDone: false,
     meleeDashed: false,
     chargeHeld: false,
+    chargeStage: 0,
   };
 };
 
@@ -265,9 +268,58 @@ export class WeaponSystem {
       reloadProgress: rt.reloading > 0 ? 1 - rt.reloading / Math.max(0.01, rt.reloadTotal) : 1,
       heat: rt.heat,
       overheated: rt.overheated,
-      charge: rt.charging ? rt.charge : 0,
+      charge: this.normalizedCharge(player, rt),
       reloading: rt.reloading > 0,
     };
+  }
+
+  /** 0..1 normalized charge across every charge system: legacy coil/rail/hammer
+   *  (`charging`), v2 railgun hold (`chargeHeld`), and v2 melee charge weapons
+   *  (hammer/axe `hold` vs `chargeTime`). */
+  private normalizedCharge(player: Player, rt: WeaponRuntime): number {
+    if (rt.charging || rt.chargeHeld) return rt.charge;
+    if (isMainId(player.weapon)) {
+      const md = mainDef(player.weapon as MainWeaponId);
+      if (
+        md.kind === 'melee' && md.melee &&
+        (md.flags?.groundSlam || player.weapon === 'axe') &&
+        rt.meleeT <= 0 && rt.hold > 0
+      ) {
+        return Math.min(1, rt.hold / (md.melee.chargeTime ?? 0.7));
+      }
+    }
+    return 0;
+  }
+
+  /** Charge tiers: stage 1 at 35%, stage 2 (HIGH) at 70%, MAX chime at 95%.
+   *  Each upward crossing plays a rising ping + spark burst at the chest. */
+  private tickChargeStage(player: Player, rt: WeaponRuntime): void {
+    const c = this.normalizedCharge(player, rt);
+    const stage = c >= 0.7 ? 2 : c >= 0.35 ? 1 : 0;
+    if (c <= 0.02) rt.chargeNotified = false;
+    else if (stage === 2 && c >= 0.95 && !rt.chargeNotified) {
+      rt.chargeNotified = true;
+      this.ctx.audio.chargeReady();
+    }
+    if (stage > rt.chargeStage) {
+      let accent = 0x2fe6ff;
+      if (isMainId(player.weapon)) {
+        const md = mainDef(player.weapon as MainWeaponId);
+        accent = md.accent ?? md.color ?? accent;
+      } else {
+        accent = WEAPONS[player.weapon]?.color ?? accent;
+      }
+      this.ctx.audio.chargeStage(stage);
+      this.ctx.effects.burst(player.chestPosition, accent, {
+        count: 8 + stage * 8,
+        speed: 2.5 + stage,
+        size: 0.14,
+        life: 0.35,
+        gravity: 0,
+        drag: 3,
+      });
+    }
+    rt.chargeStage = stage;
   }
 
   /** Called by Match when a disc returns to its owner. */
@@ -466,6 +518,8 @@ export class WeaponSystem {
         this.tickKickback(player, rt, intent, aim, def);
         break;
     }
+
+    this.tickChargeStage(player, rt);
 
     // auto reload when empty
     if (rt.reloading <= 0 && rt.burstLeft === 0) {
@@ -1568,6 +1622,7 @@ export class WeaponSystem {
     // melee has no ammo pool — dispatch before the ammo gate
     if (md.kind === 'melee' && md.melee) {
       this.tickMeleeV2(player, rt, intent, aim, md, dt);
+      this.tickChargeStage(player, rt);
       return;
     }
 
@@ -1578,7 +1633,10 @@ export class WeaponSystem {
     if (rt.reloading <= 0 && rt.ammo <= 0 && def.magSize > 0) {
       this.startReload(player, rt, def);
     }
-    if (rt.reloading > 0 || rt.ammo <= 0) return;
+    if (rt.reloading > 0 || rt.ammo <= 0) {
+      this.tickChargeStage(player, rt);
+      return;
+    }
 
     const r = md.ranged!;
 
@@ -1587,7 +1645,10 @@ export class WeaponSystem {
       this.tickCarbineBurst(player, rt, aim, dt);
       if (rt.burstLeft <= 0) rt.cooldown = Math.max(rt.cooldown, r.interval * 0.4);
     }
-    if (rt.cooldown > 0) return;
+    if (rt.cooldown > 0) {
+      this.tickChargeStage(player, rt);
+      return;
+    }
 
     const fire = (dir: THREE.Vector3, dmg: number, opts: Partial<Parameters<ProjectileSystem['spawn']>[0]> = {}): void => {
       const origin = this.muzzle(player, aim);
@@ -1811,6 +1872,7 @@ export class WeaponSystem {
         break;
       }
     }
+    this.tickChargeStage(player, rt);
   }
 
   private tickCarbineBurst(player: Player, rt: WeaponRuntime, aim: AimInfo, dt: number): void {
@@ -1882,8 +1944,9 @@ export class WeaponSystem {
         if (rt.hold > (mp.chargeTime ?? 0.7)) rt.hold = mp.chargeTime ?? 0.7;
         return; // still holding — release triggers the swing
       }
-      // released: swing now (charged if held long enough)
-      if (rt.meleeT <= 0 && rt.hold > 0.03 && !intent.fireHeld) {
+      // released: swing now (charged if held long enough) — any press counts,
+      // a quick tap just produces a weak swing instead of whiffing entirely
+      if (rt.meleeT <= 0 && rt.hold > 0 && !intent.fireHeld) {
         rt.meleeStage = rt.meleeStage >= mp.comboMax ? 0 : rt.meleeStage;
         rt.meleeT = 0.0001;
         rt.meleeHitDone = false;
