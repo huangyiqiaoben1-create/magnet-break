@@ -14,6 +14,7 @@ import type { MagnetSystem } from '../magnet/MagnetSystem';
 import type { MagneticObject } from '../magnet/MagneticObject';
 import type { ProjectileSystem } from './ProjectileSystem';
 import type { ActiveAbility } from '../abilities/AbilitySystem';
+import { meleeKindFor, type AttackAnimState } from './AttackAnim';
 
 export interface WeaponContext {
   physics: PhysicsWorld;
@@ -81,6 +82,8 @@ export interface WeaponRuntime {
   meleeQueued: boolean;
   meleeHitDone: boolean;
   meleeDashed: boolean;
+  /** Whether the in-progress swing was charged (hammer/axe) — drives anim pose. */
+  meleeCharged: boolean;
   /** RAILGUN charge state while fire is held. */
   chargeHeld: boolean;
   /** Last charge tier shown to the player (0/1/2) for stage-up feedback. */
@@ -113,6 +116,7 @@ const newRuntime = (id: WeaponId): WeaponRuntime => {
     meleeQueued: false,
     meleeHitDone: false,
     meleeDashed: false,
+    meleeCharged: false,
     chargeHeld: false,
     chargeStage: 0,
   };
@@ -270,6 +274,27 @@ export class WeaponSystem {
       overheated: rt.overheated,
       charge: this.normalizedCharge(player, rt),
       reloading: rt.reloading > 0,
+    };
+  }
+
+  /** Live melee swing state for viewmodel/PlayerModel animation, or null. */
+  getMeleeAnim(player: Player): AttackAnimState | null {
+    const rts = this.runtimes.get(player.id);
+    if (!rts) return null;
+    const rt = rts[player.activeSlot];
+    if (rt.meleeT <= 0) return null;
+    const id = player.activeWeapon;
+    if (!isMainId(id)) return null;
+    const md = mainDef(id as MainWeaponId);
+    if (!md.melee) return null;
+    const mp = md.melee;
+    const total = mp.startup + mp.active + mp.recovery;
+    return {
+      kind: meleeKindFor(id),
+      phase: Math.min(1, rt.meleeT / total),
+      stage: rt.meleeStage,
+      charged: rt.meleeCharged,
+      dir: rt.meleeStage % 2 === 0 ? 1 : -1,
     };
   }
 
@@ -1948,6 +1973,7 @@ export class WeaponSystem {
       // a quick tap just produces a weak swing instead of whiffing entirely
       if (rt.meleeT <= 0 && rt.hold > 0 && !intent.fireHeld) {
         rt.meleeStage = rt.meleeStage >= mp.comboMax ? 0 : rt.meleeStage;
+        rt.meleeCharged = rt.hold >= (mp.chargeTime ?? 0.7) * 0.8;
         rt.meleeT = 0.0001;
         rt.meleeHitDone = false;
         rt.cooldown = mp.startup + mp.active + mp.recovery + 0.05;
@@ -1986,6 +2012,7 @@ export class WeaponSystem {
           rt.meleeQueued = false;
           rt.meleeStage = (rt.meleeStage + 1) % mp.comboMax;
           rt.meleeT = 0.0001; // restart immediately
+          rt.meleeCharged = false;
           rt.hold = 0;
           this.ctx.audio.meleeSwing(isChargeWeapon ? 'heavy' : 'light');
         } else {
@@ -2002,6 +2029,7 @@ export class WeaponSystem {
     if (rt.cooldown > 0) return;
 
     rt.meleeStage = rt.meleeStage >= mp.comboMax ? 0 : rt.meleeStage;
+    rt.meleeCharged = false;
     rt.meleeT = 0.0001;
     rt.meleeHitDone = false;
     rt.cooldown = mp.startup + mp.active + mp.recovery + 0.05;
@@ -2099,12 +2127,79 @@ export class WeaponSystem {
       }
       hits++;
     }
-    // swing trail effect
-    this.ctx.effects.ring(origin.clone().addScaledVector(flatDir, reach * 0.6), md.color, reach * 0.9, 0.22);
-    if (md.flags?.spin) {
-      this.ctx.effects.ring(player.position.clone(), md.accent, reach * 1.4, 0.4);
-    }
+    // per-weapon swing VFX — the arc/beam shows the actual hitbox shape
+    this.meleeFx(id, player, md, stage, charged, reach, flatDir);
     return hits;
+  }
+
+  /** Weapon-specific melee swing visuals: slash arcs, thrust beams, punch
+   *  jabs, spin rings — sized to the real reach/arc of the swing. */
+  private meleeFx(
+    id: MainWeaponId,
+    player: Player,
+    md: MainWeaponDef,
+    stage: number,
+    charged: boolean,
+    reach: number,
+    flatDir: THREE.Vector3,
+  ): void {
+    const fx = this.ctx.effects;
+    const chest = player.chestPosition;
+    const center = _v.copy(chest).addScaledVector(flatDir, Math.min(reach * 0.55, 1.7));
+    center.y += 0.05;
+    const arcC = center.clone();
+    const color = md.color;
+    const accent = md.accent ?? color;
+    const alt = stage % 2 === 0 ? 1 : -1;
+    switch (meleeKindFor(id)) {
+      case 'slash':
+        // blade: wide horizontal cut, alternating sweep direction per combo
+        fx.slashArc(arcC, flatDir, color, {
+          radius: reach * 0.9, arc: 2.2, plane: 'h', duration: 0.26,
+          sweep: alt * 2.6,
+        });
+        break;
+      case 'thrust':
+        // spear: narrow spike — long thin beam to full reach + small arc at tip
+        {
+          const tip = chest.clone().addScaledVector(flatDir, reach * 0.95);
+          tip.y += 0.05;
+          fx.beam(chest.clone().addScaledVector(flatDir, 0.35), tip, color, 0.1, 0.18);
+          fx.slashArc(arcC, flatDir, accent, { radius: reach * 0.55, arc: 0.9, plane: 'v', duration: 0.18 });
+          fx.burst(tip, accent, { count: 12, speed: 4.5, size: 0.13, life: 0.32, direction: flatDir });
+        }
+        break;
+      case 'smash':
+        // hammer: steep overhead chop + ground ring
+        fx.slashArc(arcC, flatDir, color, {
+          radius: reach * 0.95, arc: 1.8, plane: 'v', tilt: 0.55, duration: 0.28, sweep: 1.6,
+        });
+        fx.ring(player.position.clone().setY(player.position.y + 0.18), color, reach * 0.85, 0.3);
+        break;
+      case 'spin':
+        // scythe: full circular sweep at chest height + rising ring
+        fx.ring(arcC.clone(), color, reach * 1.5, 0.38);
+        fx.ring(arcC.clone().setY(chest.y + 0.9), accent, reach * 1.2, 0.32);
+        break;
+      case 'chop':
+        // axe: heavy diagonal chop, alternating roll per combo stage
+        fx.slashArc(arcC, flatDir, color, {
+          radius: reach * 0.9, arc: 1.6, plane: 'v', tilt: -0.4, duration: 0.26, sweep: alt * 2.2,
+        });
+        break;
+      case 'punch':
+      default:
+        // gauntlets: three snapping jab beams staggered across the fist line
+        for (let i = 0; i < 3; i++) {
+          const side = (i - 1) * 0.24;
+          const from = chest.clone().add(new THREE.Vector3(side * 0.45, -0.18 + i * 0.1, 0));
+          const to = from.clone().addScaledVector(flatDir, reach * (0.7 + i * 0.14));
+          fx.beam(from, to, i === 1 ? accent : color, 0.08, 0.15);
+          fx.burst(to, accent, { count: 9, speed: 3.6, size: 0.11, life: 0.3, direction: flatDir });
+        }
+        break;
+    }
+    if (charged) fx.flash(arcC, accent, 38, 0.24);
   }
 
   /** MAG HAMMER charged ground slam: radial shockwave around the player. */

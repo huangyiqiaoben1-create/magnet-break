@@ -32,6 +32,16 @@ interface Ring {
   active: boolean;
 }
 
+interface SlashArc {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  radius: number;
+  spin: number;
+  active: boolean;
+}
+
 const tmpColor = new THREE.Color();
 const tmpVec = new THREE.Vector3();
 const tmpJitter = new THREE.Vector3();
@@ -59,6 +69,8 @@ export class Effects {
   private cursor = 0;
   private beams: Beam[] = [];
   private rings: Ring[] = [];
+  private arcs: SlashArc[] = [];
+  private arcGeos = new Map<number, THREE.BufferGeometry>();
   private lights: { light: THREE.PointLight; life: number; maxLife: number; intensity: number }[] = [];
   private particleScale = 1;
   private enabled = true;
@@ -166,6 +178,26 @@ export class Effects {
       mesh.frustumCulled = false;
       scene.add(mesh);
       this.rings.push({ mesh, material: mat, life: 0, maxLife: 1, maxScale: 1, active: false });
+    }
+
+    // slash arcs: partial ring sectors for melee swing trails (geometry is
+    // swapped per spawn from arcGeos — the mesh itself is pooled)
+    for (let i = 0; i < 12; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 5;
+      scene.add(mesh);
+      this.arcs.push({ mesh, material: mat, life: 0, maxLife: 1, radius: 1, spin: 0, active: false });
     }
 
     for (let i = 0; i < 4; i++) {
@@ -304,6 +336,72 @@ export class Effects {
     slot.material.opacity = 0.9;
   }
 
+  /**
+   * Melee swing arc: a partial ring sector that flashes, expands and fades.
+   * `plane:'h'` lays the arc flat (horizontal cuts), `'v'` stands it vertical
+   * (slashes/chops); `tilt` tips the vertical plane (overhead vs upward cut).
+   * `sweep` spins the arc around its normal while it fades (rad/s).
+   */
+  slashArc(
+    center: THREE.Vector3,
+    dir: THREE.Vector3,
+    color: number,
+    opts: {
+      radius?: number;
+      arc?: number;
+      duration?: number;
+      plane?: 'h' | 'v';
+      tilt?: number;
+      sweep?: number;
+    } = {},
+  ): void {
+    if (!this.enabled) return;
+    const radius = opts.radius ?? 2;
+    const arcLen = opts.arc ?? 1.9;
+    const duration = opts.duration ?? 0.24;
+    const plane = opts.plane ?? 'v';
+    const tilt = opts.tilt ?? 0;
+
+    // arc basis: e1 = swing direction (arc midpoint), e2 = in-plane "up"
+    const e1 = tmpVec.set(dir.x, 0, dir.z);
+    if (e1.lengthSq() < 0.001) e1.set(0, 0, -1);
+    e1.normalize();
+    let e2: THREE.Vector3;
+    if (plane === 'h') {
+      // horizontal plane: e2 is the horizontal perpendicular, normal ≈ UP
+      e2 = new THREE.Vector3().crossVectors(UP, e1).normalize();
+      if (e2.lengthSq() < 0.001) e2.set(1, 0, 0);
+    } else {
+      // vertical plane: e2 starts as UP, tipped toward/away from e1 by tilt
+      e2 = new THREE.Vector3(0, Math.cos(tilt), 0)
+        .addScaledVector(e1, -Math.sin(tilt))
+        .normalize();
+    }
+    const n = new THREE.Vector3().crossVectors(e1, e2).normalize();
+    // re-orthogonalize e2 against e1/n for a clean right-handed basis
+    e2.crossVectors(n, e1).normalize();
+
+    const geoKey = Math.round(arcLen * 10);
+    let geo = this.arcGeos.get(geoKey);
+    if (!geo) {
+      geo = new THREE.RingGeometry(0.7, 1, 24, 1, -arcLen / 2, arcLen);
+      this.arcGeos.set(geoKey, geo);
+    }
+    const slot = this.arcs.find((a) => !a.active) ?? this.arcs[0];
+    slot.active = true;
+    slot.life = duration;
+    slot.maxLife = duration;
+    slot.radius = radius;
+    slot.spin = opts.sweep ?? 0;
+    slot.mesh.geometry = geo;
+    slot.mesh.position.copy(center);
+    slot.mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(e1, e2, n));
+    slot.mesh.scale.setScalar(radius * 0.3);
+    slot.mesh.visible = true;
+    slot.material.color.setHex(color);
+    slot.material.opacity = 0.95;
+  }
+
   beam(from: THREE.Vector3, to: THREE.Vector3, color: number, width = 0.06, duration = 0.08): void {
     if (!this.enabled) return;
     const slot = this.beams.find((b) => !b.active) ?? this.beams[0];
@@ -416,6 +514,21 @@ export class Effects {
       r.material.opacity = (1 - t) * 0.85;
     }
 
+    for (const a of this.arcs) {
+      if (!a.active) continue;
+      a.life -= dt;
+      if (a.life <= 0) {
+        a.active = false;
+        a.mesh.visible = false;
+        continue;
+      }
+      const t = 1 - a.life / a.maxLife;
+      const grow = 1 - (1 - t) * (1 - t);
+      a.mesh.scale.setScalar(a.radius * (0.3 + 0.7 * grow));
+      a.mesh.rotateZ(a.spin * dt);
+      a.material.opacity = (1 - t) * 0.95;
+    }
+
     for (const l of this.lights) {
       if (l.life <= 0) {
         if (l.light.visible) l.light.visible = false;
@@ -440,6 +553,12 @@ export class Effects {
       this.scene.remove(r.mesh);
       r.material.dispose();
     }
+    for (const a of this.arcs) {
+      this.scene.remove(a.mesh);
+      a.material.dispose();
+    }
+    this.arcGeos.forEach((g) => g.dispose());
+    this.arcGeos.clear();
     for (const l of this.lights) {
       this.scene.remove(l.light);
       l.light.dispose();

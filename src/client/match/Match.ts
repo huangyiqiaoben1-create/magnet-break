@@ -2513,12 +2513,14 @@ export class Match {
         overheated: wh.overheated && wdef.id === 'pulse',
         accent: this.local.slotAccents?.[this.local.activeSlot] ?? this.local.weaponAccents?.[this.local.activeWeapon],
         model: this.local.slotModels?.[this.local.activeSlot] ?? this.local.weaponModels?.[this.local.activeWeapon] ?? null,
+        attack: this.weapons.getMeleeAnim(this.local),
       });
     }
     this.local.hideOwnModel = this.cameraCtrl.isFirstPerson || this.cameraCtrl.blend > 0.72;
     for (const p of this.players) {
       const aiming = p.isLocal ? this.localAiming : !!this.botAim.get(p.id);
       p.chargeAnim = this.weapons.getHud(p).charge;
+      p.attackAnim = this.weapons.getMeleeAnim(p);
       p.updateVisuals(dt, aiming);
     }
     this.effects.update(dt);

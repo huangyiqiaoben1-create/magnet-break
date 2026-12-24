@@ -3,9 +3,8 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import type { WeaponId } from '../../shared/types';
 import type { ArsenalModel } from '../../shared/arsenal';
 import { WEAPONS } from '../../shared/gameData';
-import { isMeleeId } from '../../shared/weapons';
 import { buildWeaponModel } from './WeaponModels';
-import { FORGE_MELEE_CLASSES } from './WeaponForge';
+import { meleePose, createAttackPose, type AttackAnimState, type AttackPose } from './AttackAnim';
 
 export interface ViewmodelState {
   weapon: WeaponId;
@@ -22,6 +21,8 @@ export interface ViewmodelState {
   /** BATTLE EVOLUTION: arsenal accent colour + model params for the active weapon. */
   accent?: number;
   model?: ArsenalModel | null;
+  /** Melee swing animation — per-weapon attack pose. */
+  attack?: AttackAnimState | null;
 }
 
 export class WeaponViewmodel {
@@ -49,6 +50,11 @@ export class WeaponViewmodel {
   // ---- first-person arms/hands (primitive rig matching PlayerModel palette) ----
   private armR: THREE.Group;
   private armL: THREE.Group;
+  private armRBase = new THREE.Quaternion();
+  private armLBase = new THREE.Quaternion();
+  private readonly swingQ = new THREE.Quaternion();
+  private readonly swingE = new THREE.Euler();
+  private readonly attackPose: AttackPose = createAttackPose();
   private gloveMat: THREE.MeshStandardMaterial;
   private readonly armMats: THREE.Material[] = [];
   private readonly armDirR = new THREE.Vector3(0.38, -0.78, 0.42).normalize();
@@ -118,28 +124,43 @@ export class WeaponViewmodel {
     const armor = mkMat(0xd7e6f2, 0.55, 0.34);
     this.gloveMat = mkMat(0x2fe6ff, 0.2, 0.28, 0x2fe6ff, 2.2);
     const knuckleGeo = new RoundedBoxGeometry(0.05, 0.035, 0.06, 2, 0.01);
-    const buildArm = (dir: THREE.Vector3): THREE.Group => {
+    const fingerGeo = new RoundedBoxGeometry(0.028, 0.022, 0.055, 1, 0.008);
+    const thumbGeo = new RoundedBoxGeometry(0.03, 0.045, 0.05, 1, 0.01);
+    const buildArm = (dir: THREE.Vector3, isRight: boolean): THREE.Group => {
       const g = new THREE.Group();
       // +Y points from the glove toward the elbow (off-screen bottom corner)
-      const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.26, 4, 8), suit);
-      fore.position.y = 0.19;
+      const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.3, 4, 8), suit);
+      fore.position.y = 0.22;
       g.add(fore);
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.05, 10), armor);
-      cuff.position.y = 0.06;
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.055, 10), armor);
+      cuff.position.y = 0.07;
       g.add(cuff);
-      const glove = new THREE.Mesh(new RoundedBoxGeometry(0.095, 0.08, 0.12, 2, 0.025), this.gloveMat);
-      glove.position.set(0, -0.015, 0.015);
+      const glove = new THREE.Mesh(new RoundedBoxGeometry(0.115, 0.095, 0.14, 2, 0.03), this.gloveMat);
+      glove.position.set(0, -0.02, 0.01);
       g.add(glove);
       const knuckle = new THREE.Mesh(knuckleGeo, this.gloveMat);
-      knuckle.position.set(0, -0.02, -0.055);
+      knuckle.position.set(0, -0.028, -0.068);
       g.add(knuckle);
+      // fingers wrap over the knuckle ridge — reads as a real gripping hand
+      for (let f = 0; f < 3; f++) {
+        const fin = new THREE.Mesh(fingerGeo, this.gloveMat);
+        fin.position.set((f - 1) * 0.034, -0.045, -0.062);
+        fin.rotation.x = -0.35;
+        g.add(fin);
+      }
+      const thumb = new THREE.Mesh(thumbGeo, this.gloveMat);
+      thumb.position.set(isRight ? -0.062 : 0.062, -0.01, -0.02);
+      thumb.rotation.z = isRight ? 0.5 : -0.5;
+      g.add(thumb);
       g.quaternion.setFromUnitVectors(this.UP, dir);
       this.root.add(g);
       return g;
     };
-    this.armR = buildArm(this.armDirR);
-    this.armL = buildArm(this.armDirL);
-    this.armL.visible = false;
+    this.armR = buildArm(this.armDirR, true);
+    this.armL = buildArm(this.armDirL, false);
+    this.armRBase.copy(this.armR.quaternion);
+    this.armLBase.copy(this.armL.quaternion);
+    this.armL.visible = true;
   }
 
   private setWeapon(id: WeaponId, accent?: number, model?: ArsenalModel | null): void {
@@ -167,17 +188,18 @@ export class WeaponViewmodel {
     this.weaponGroup = g;
     this.holder.add(g);
     this.drawT = 0; // play draw-in animation
-    this.placeArms(g, isMeleeId(id) || (!!model?.cls && FORGE_MELEE_CLASSES.has(model.cls)), acc);
+    this.placeArms(g, acc);
     const m = g.userData.muzzle as THREE.Vector3 | undefined;
     if (m) this.muzzleLocal.set(m.x, m.y, -m.z);
     this.flashMat.color.setHex(acc).lerp(new THREE.Color(0xffffff), 0.5);
   }
 
   /**
-   * Snap the FP gloves onto the weapon's named grip anchors. Weapon-local
-   * anchor coords are converted into holder space (scale 0.82, rotY π).
+   * Snap BOTH FP gloves onto the weapon's named grip anchors — every weapon
+   * is held two-handed. Weapon-local anchor coords are converted into holder
+   * space (scale 0.82, rotY π).
    */
-  private placeArms(g: THREE.Group, melee: boolean, accent: number): void {
+  private placeArms(g: THREE.Group, accent: number): void {
     this.gloveMat.color.setHex(accent);
     this.gloveMat.emissive.setHex(accent);
     const anchors = g.userData.anchors as Record<string, THREE.Object3D> | undefined;
@@ -189,13 +211,11 @@ export class WeaponViewmodel {
     };
     const gripR = toHolder('RightHandGrip', new THREE.Vector3(0, -0.11, -0.06));
     this.armR.position.copy(gripR).add(new THREE.Vector3(0, 0, 0.015));
-    if (melee) {
-      const gripL = toHolder('LeftHandGrip', new THREE.Vector3(0, -0.06, 0.22));
-      this.armL.position.copy(gripL).add(new THREE.Vector3(0, 0, 0.015));
-      this.armL.visible = true;
-    } else {
-      this.armL.visible = false;
-    }
+    // support hand rides the fore grip — melee weapons get their longer
+    // haft anchor automatically, ranged weapons use the default fore grip
+    const gripL = toHolder('LeftHandGrip', new THREE.Vector3(0, -0.08, 0.3));
+    this.armL.position.copy(gripL).add(new THREE.Vector3(0, 0, 0.015));
+    this.armL.visible = true;
   }
 
   /** Signal a shot for viewmodel kick. */
@@ -294,6 +314,33 @@ export class WeaponViewmodel {
     if (!s.grounded) {
       y -= 0.025;
       rx += 0.06;
+    }
+
+    // melee attack pose — the whole viewmodel swings; the weapon gets extra
+    // whip on its holder and the gloves rotate around their grip points
+    const atk = s.attack;
+    if (atk && atk.phase > 0 && atk.phase < 1) {
+      meleePose(atk.kind, atk.phase, atk.stage, atk.charged, this.attackPose);
+      const p = this.attackPose;
+      x += p.hx * 0.7;
+      y += p.hy * 0.7;
+      z += p.hz * 0.7;
+      rx += p.hrx * 0.75;
+      ry += p.hry * 0.75;
+      rz += p.hrz * 0.75;
+      this.holder.rotation.set(p.hrx * 0.4, p.hry * 0.4, p.hrz * 0.4);
+      this.holder.position.set(p.hx * 0.3, p.hy * 0.3, p.hz * 0.3);
+      this.swingE.set(p.arx, 0, p.arz);
+      this.swingQ.setFromEuler(this.swingE);
+      this.armR.quaternion.copy(this.armRBase).multiply(this.swingQ);
+      this.swingE.set(p.alx, 0, p.alz);
+      this.swingQ.setFromEuler(this.swingE);
+      this.armL.quaternion.copy(this.armLBase).multiply(this.swingQ);
+    } else {
+      this.holder.rotation.set(0, 0, 0);
+      this.holder.position.set(0, 0, 0);
+      this.armR.quaternion.copy(this.armRBase);
+      this.armL.quaternion.copy(this.armLBase);
     }
 
     this.root.position.set(x, y, z);

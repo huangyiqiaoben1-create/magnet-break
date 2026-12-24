@@ -6,6 +6,8 @@ import { TEAM_INFO } from '../../shared/constants';
 import { characterStyleColor } from '../../shared/armory';
 import { buildWeaponModel } from '../weapons/WeaponModels';
 import { stanceFor, type WeaponStance } from './WeaponStances';
+import { meleePose, createAttackPose, type AttackAnimState, type AttackPose } from '../weapons/AttackAnim';
+import { isMeleeId } from '../../shared/weapons';
 
 export interface AnimState {
   speed: number;
@@ -19,6 +21,8 @@ export interface AnimState {
   reloading: number;
   /** 0..1 weapon charge — drives transformable blade segments (SHIFT BLADE). */
   charge?: number;
+  /** Melee swing animation — drives per-weapon attack poses. */
+  attack?: AttackAnimState | null;
   time: number;
   /** Spawn-protection seconds remaining — renders the shield bubble. */
   invuln?: number;
@@ -71,6 +75,8 @@ export class PlayerModel {
   private currentModelKey = '';
   private weaponGroup: THREE.Group | null = null;
   private weaponStance: WeaponStance = stanceFor('vector');
+  private weaponIsMelee = false;
+  private readonly attackPose: AttackPose = createAttackPose();
   /** Weapon-draw animation timer — resets on weapon swap. */
   private drawT = 1;
   private ring: THREE.Mesh;
@@ -401,6 +407,7 @@ export class PlayerModel {
       });
     }
     this.weaponStance = stanceFor(id);
+    this.weaponIsMelee = isMeleeId(id);
     this.drawT = 0;
     const g = buildWeaponModel(id, accent, arsenalModel ?? null);
     g.scale.setScalar(0.95);
@@ -560,25 +567,45 @@ export class PlayerModel {
       this.weaponGroup.rotation.z = 0;
     }
 
-    // ---- WEAPON STANCE: per-weapon two-hand hold (aim-scaled deltas)
+    // ---- WEAPON STANCE: per-weapon two-hand hold. Always blended in (not just
+    // while aiming) so characters visibly carry every weapon with both hands;
+    // aiming blends to the full stance on top.
     const st = this.weaponStance;
     const aimK = THREE.MathUtils.clamp(s.aim, 0, 1);
-    if (aimK > 0.01) {
+    const holdK = Math.max(aimK, this.weaponIsMelee ? 0.6 : 0.45);
+    if (holdK > 0.01) {
       // left arm support grip — reaches toward the weapon's fore grip
-      this.armL.rotation.x += st.armL.dx * aimK;
-      this.armL.rotation.z += st.armL.dz * aimK;
-      this.armR.rotation.x += st.armR.dx * aimK;
-      this.armR.rotation.z += st.armR.dz * aimK;
+      this.armL.rotation.x += st.armL.dx * holdK;
+      this.armL.rotation.z += st.armL.dz * holdK;
+      this.armR.rotation.x += st.armR.dx * holdK;
+      this.armR.rotation.z += st.armR.dz * holdK;
       // weapon sits between the hands: holder offset + tilt
-      this.weaponHolder.position.set(0, -0.62 + st.holder.y * aimK, 0.06 + st.holder.z * aimK);
-      this.weaponHolder.rotation.x = Math.PI / 2 + st.holder.rx * aimK;
+      this.weaponHolder.position.set(0, -0.62 + st.holder.y * holdK, 0.06 + st.holder.z * holdK);
+      this.weaponHolder.rotation.x = Math.PI / 2 + st.holder.rx * holdK;
       // torso lean into the weapon's weight/balance
-      this.body.rotation.z += st.lean.z * aimK;
-      this.body.rotation.x += st.lean.x * aimK;
+      this.body.rotation.z += st.lean.z * holdK;
+      this.body.rotation.x += st.lean.x * holdK;
     } else {
       this.weaponHolder.position.set(0, -0.62, 0.06);
       this.weaponHolder.rotation.x = Math.PI / 2;
       this.body.rotation.z *= 0.9;
+    }
+
+    // ---- MELEE ATTACK: per-weapon swing pose (slash/thrust/smash/spin/chop/punch)
+    if (s.attack && s.attack.phase > 0 && s.attack.phase < 1) {
+      meleePose(s.attack.kind, s.attack.phase, s.attack.stage, s.attack.charged, this.attackPose);
+      const p = this.attackPose;
+      this.armR.rotation.x += p.arx;
+      this.armR.rotation.z += p.arz;
+      this.armL.rotation.x += p.alx;
+      this.armL.rotation.z += p.alz;
+      this.weaponHolder.position.x += p.hx;
+      this.weaponHolder.position.y += p.hy;
+      this.weaponHolder.position.z += p.hz;
+      this.weaponHolder.rotation.x += p.hrx;
+      this.weaponHolder.rotation.y += p.hry;
+      this.weaponHolder.rotation.z += p.hrz;
+      this.body.rotation.x += p.hrx * 0.12;
     }
 
     // transformable weapon parts (e.g. SHIFT BLADE telescoping segments)

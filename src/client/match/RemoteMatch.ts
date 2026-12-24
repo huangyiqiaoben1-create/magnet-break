@@ -38,7 +38,8 @@ import {
   type OnlineStartMsg,
 } from '../../shared/net';
 import { ABILITIES, MAPS, MODES, WEAPONS } from '../../shared/gameData';
-import { isSubId, subDef, type SubId } from '../../shared/weapons';
+import { isSubId, isMeleeId, subDef, type SubId } from '../../shared/weapons';
+import { meleeKindFor, meleeAnimDuration, type AttackAnimState, type MeleeAnimKind } from '../weapons/AttackAnim';
 import { arsenalStatBlock, type ArsenalModel } from '../../shared/arsenal';
 import { PLAYER, TEAM_INFO } from '../../shared/constants';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
@@ -99,6 +100,16 @@ interface RemotePlayerView {
   prevRv: number;
   /** local materialize grow-in timer while rv === 5 */
   matT: number;
+}
+
+interface SwingTrack {
+  kind: MeleeAnimKind;
+  t: number;
+  dur: number;
+  stage: number;
+  charged: boolean;
+  dir: number;
+  prevFire: number;
 }
 
 interface RemoteObjectView {
@@ -233,6 +244,9 @@ export class RemoteMatch implements HudHost {
 
   // world mirrors
   private playerViews = new Map<string, RemotePlayerView>();
+  /** Melee swing animation tracks keyed by player key ('me' for the local player). */
+  private swings = new Map<string, SwingTrack>();
+  private mySwingAnim: AttackAnimState | null = null;
   /** Resolved arsenal stat blocks per pick signature (item+skin ids). */
   private arsenalCache = new Map<string, {
     main: ReturnType<typeof arsenalStatBlock>;
@@ -270,6 +284,30 @@ export class RemoteMatch implements HudHost {
       model: r?.model ?? null,
       label: r?.name,
     };
+  }
+
+  /**
+   * Melee swing animation reconstructed from the firingKick edge in snapshots
+   * (guests don't run WeaponSystem). Returns the live pose state or null.
+   */
+  private meleeSwingAnim(key: string, weaponId: WeaponId, firing: number, dt: number): AttackAnimState | null {
+    let sw = this.swings.get(key);
+    if (!sw) {
+      sw = { kind: 'slash', t: 0, dur: 0.6, stage: 0, charged: false, dir: 1, prevFire: 0 };
+      this.swings.set(key, sw);
+    }
+    if (firing > 0.45 && sw.prevFire <= 0.45 && isMeleeId(weaponId)) {
+      sw.kind = meleeKindFor(weaponId);
+      sw.t = 0;
+      sw.dur = meleeAnimDuration(sw.kind);
+      sw.stage = 0;
+      sw.charged = false;
+      sw.dir = 1;
+    }
+    sw.prevFire = firing;
+    sw.t += dt;
+    if (sw.t >= sw.dur) return null;
+    return { kind: sw.kind, phase: Math.min(1, sw.t / sw.dur), stage: sw.stage, charged: sw.charged, dir: sw.dir };
   }
   private playerById = new Map<number, RemotePlayerView>();
   private objectViews = new Map<number, RemoteObjectView>();
@@ -1146,6 +1184,7 @@ export class RemoteMatch implements HudHost {
     // ---- interpolate entities
     const kP = Math.min(1, dt * 16);
     const kO = Math.min(1, dt * 18);
+    this.mySwingAnim = null;
     for (const pv of this.playerViews.values()) {
       pv.pos.lerp(pv.targetPos, kP);
       pv.yaw = pv.key === this.myKey ? this.yaw : lerpAngle(pv.yaw, pv.targetYaw, kP);
@@ -1158,6 +1197,8 @@ export class RemoteMatch implements HudHost {
       pv.model.root.visible = (pv.alive || materializing) && !(isMe && (this.view === 'first' || this.viewBlend > 0.72));
       pv.matT = materializing ? pv.matT + dt : 0;
       pv.respawnFx = Math.max(0, pv.respawnFx - dt * 1.5);
+      const attack = this.meleeSwingAnim(isMe ? 'me' : pv.key, pv.weapon, pv.firing, dt);
+      if (isMe) this.mySwingAnim = attack;
       pv.model.update(dt, {
         speed: Math.hypot(pv.vel.x, pv.vel.z),
         grounded: pv.grounded,
@@ -1168,6 +1209,7 @@ export class RemoteMatch implements HudHost {
         dead: !pv.alive && !materializing,
         firing: pv.firing,
         reloading: 0,
+        attack,
         time: this.time,
         invuln: pv.invuln,
         spawnFlash: pv.respawnFx,
@@ -1281,6 +1323,7 @@ export class RemoteMatch implements HudHost {
         grounded: this.localSelf.grounded,
         time: this.time,
         overheated: this.localSelf.overheated && wdef.id === 'pulse',
+        attack: this.mySwingAnim,
       });
     }
 

@@ -5,6 +5,7 @@ import type { ArsenalModel } from '../../shared/arsenal';
 import { MAGNET, PLAYER, TEAM_INFO } from '../../shared/constants';
 import { REVIVAL_PHASE, type RevivalPhase } from '../../shared/revival';
 import { PlayerModel } from './PlayerModel';
+import type { AttackAnimState } from '../weapons/AttackAnim';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 
 export interface PlayerStats {
@@ -138,6 +139,8 @@ export class Player {
   reloadAnim = 0;
   /** Weapon charge 0..1 mirrored from WeaponSystem for third-person transform parts. */
   chargeAnim = 0;
+  /** Melee swing animation state mirrored from WeaponSystem each frame. */
+  attackAnim: AttackAnimState | null = null;
   time = 0;
   spawnFlash = 0;
   /** Bot AI: id of the enemy this bot is currently focusing (-1 = none).
@@ -454,6 +457,7 @@ export class Player {
       firing: this.firingKick,
       reloading: this.reloadAnim,
       charge: this.chargeAnim,
+      attack: this.attackAnim,
       time: this.time,
       invuln: this.invuln,
       spawnFlash: this.spawnFlash,
