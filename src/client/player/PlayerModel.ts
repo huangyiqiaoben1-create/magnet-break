@@ -572,7 +572,7 @@ export class PlayerModel {
     // aiming blends to the full stance on top.
     const st = this.weaponStance;
     const aimK = THREE.MathUtils.clamp(s.aim, 0, 1);
-    const holdK = Math.max(aimK, this.weaponIsMelee ? 0.6 : 0.45);
+    const holdK = Math.max(aimK, this.weaponIsMelee ? 0.75 : 0.45);
     if (holdK > 0.01) {
       // left arm support grip — reaches toward the weapon's fore grip
       this.armL.rotation.x += st.armL.dx * holdK;
@@ -582,12 +582,16 @@ export class PlayerModel {
       // weapon sits between the hands: holder offset + tilt
       this.weaponHolder.position.set(0, -0.62 + st.holder.y * holdK, 0.06 + st.holder.z * holdK);
       this.weaponHolder.rotation.x = Math.PI / 2 + st.holder.rx * holdK;
+      this.weaponHolder.rotation.y = st.holder.ry * holdK;
+      this.weaponHolder.rotation.z = st.holder.rz * holdK;
       // torso lean into the weapon's weight/balance
       this.body.rotation.z += st.lean.z * holdK;
       this.body.rotation.x += st.lean.x * holdK;
     } else {
       this.weaponHolder.position.set(0, -0.62, 0.06);
       this.weaponHolder.rotation.x = Math.PI / 2;
+      this.weaponHolder.rotation.y = 0;
+      this.weaponHolder.rotation.z = 0;
       this.body.rotation.z *= 0.9;
     }
 

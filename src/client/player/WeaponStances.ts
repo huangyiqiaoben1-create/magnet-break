@@ -14,7 +14,7 @@ export interface WeaponStance {
   /** right-arm fine rotation delta while aiming */
   armR: { dx: number; dz: number };
   /** weapon holder offset/tilt (local space, weapon points +Z→forward) */
-  holder: { y: number; z: number; rx: number };
+  holder: { y: number; z: number; rx: number; ry: number; rz: number };
   /** torso lean while aiming (roll z, pitch x extra) */
   lean: { x: number; z: number };
   /** idle weapon sway amplitude multiplier (heavy weapons sway less) */
@@ -22,8 +22,9 @@ export interface WeaponStance {
 }
 
 const S = (armLdx: number, armLdz: number, armRdx: number, armRdz: number,
-  hy: number, hz: number, hrx: number, lx: number, lz: number, sway: number): WeaponStance =>
-  ({ armL: { dx: armLdx, dz: armLdz }, armR: { dx: armRdx, dz: armRdz }, holder: { y: hy, z: hz, rx: hrx }, lean: { x: lx, z: lz }, sway });
+  hy: number, hz: number, hrx: number, lx: number, lz: number, sway: number,
+  hry = 0, hrz = 0): WeaponStance =>
+  ({ armL: { dx: armLdx, dz: armLdz }, armR: { dx: armRdx, dz: armRdz }, holder: { y: hy, z: hz, rx: hrx, ry: hry, rz: hrz }, lean: { x: lx, z: lz }, sway });
 
 const DEFAULT_STANCE = S(-0.15, 0.55, 0, -0.05, 0, 0, 0, 0, 0, 1);
 
@@ -40,13 +41,14 @@ export const WEAPON_STANCES: Record<string, WeaponStance> = {
   flak:       S(-0.35, 0.7, 0, -0.08, -0.04, 0.04, 0.04, 0, -0.04, 0.7),
   resonance:  S(-0.3, 0.55, 0, -0.06, -0.03, 0.0, 0, 0, 0, 0.8),
   reclaimer:  S(-0.35, 0.65, 0, -0.08, -0.04, 0.03, 0.02, 0, -0.03, 0.75),
-  // ---- melee: both arms forward, weapon between the hands ----
-  blade:      S(-0.9, 0.3, 0, -0.15, -0.03, 0.1, -0.5, 0, 0, 1),
-  gauntlets:  S(-0.7, 0.5, 0, -0.1, -0.02, 0.06, -0.3, 0, 0, 1.1),
-  spear:      S(-0.95, 0.25, 0, -0.2, -0.04, 0.14, -0.6, 0, 0, 0.9),
-  hammer:     S(-0.85, 0.4, 0, -0.15, -0.04, 0.08, -0.45, 0, -0.05, 0.7),
-  scythe:     S(-0.9, 0.35, 0, -0.18, -0.04, 0.12, -0.55, 0, 0, 0.75),
-  axe:        S(-0.85, 0.45, 0, -0.15, -0.04, 0.1, -0.4, 0, -0.04, 0.8),
+  // ---- melee: both arms forward, weapon held at a natural diagonal between
+  // the hands — hry yaws the weapon slightly inward, hrz rolls it diagonal
+  blade:      S(-1.05, 0.22, 0, -0.18, -0.03, 0.12, -0.5, 0, 0, 1, -0.16, 0.5),
+  gauntlets:  S(-0.85, 0.4, 0, -0.12, -0.02, 0.08, -0.3, 0, 0, 1.1, -0.1, 0.15),
+  spear:      S(-1.1, 0.18, 0, -0.22, -0.04, 0.16, -0.6, 0, 0, 0.9, -0.12, 0.18),
+  hammer:     S(-1.0, 0.3, 0, -0.18, -0.04, 0.1, -0.45, 0, -0.05, 0.7, -0.14, 0.45),
+  scythe:     S(-1.05, 0.25, 0, -0.2, -0.04, 0.14, -0.55, 0, 0, 0.75, -0.15, 0.55),
+  axe:        S(-1.0, 0.32, 0, -0.18, -0.04, 0.12, -0.4, 0, -0.04, 0.8, -0.14, 0.48),
 };
 
 /** Resolve stance by the equipped v2 weapon id (PlayerModel receives the
