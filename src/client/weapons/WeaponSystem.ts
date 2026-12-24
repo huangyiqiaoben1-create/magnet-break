@@ -2008,6 +2008,13 @@ export class WeaponSystem {
     this.ctx.audio.meleeSwing(isChargeWeapon ? 'heavy' : 'light');
   }
 
+  /** True when static level geometry blocks the segment. Dynamic bodies
+   *  (players, magnet props) are ignored so melee isn't eaten by clutter. */
+  private wallBetween(from: THREE.Vector3, dir: THREE.Vector3, dist: number): boolean {
+    return !!this.ctx.physics.raycast(from, dir, dist, null, true,
+      (c) => c.parent() === this.ctx.physics.levelBody);
+  }
+
   /** Resolve one melee swing: sector hit test vs players, objects, world. */
   private meleeStrike(
     player: Player,
@@ -2056,9 +2063,9 @@ export class WeaponSystem {
       const cos = _v2.dot(dir);
       const need = Math.cos(arc / 2);
       if (arc < Math.PI * 1.9 && cos < need) continue;
-      // wall check: a solid surface between us and the target blocks the hit
-      const wall = this.ctx.physics.raycast(origin, _v2, Math.max(0.1, dist - 0.45));
-      if (wall) continue;
+      // wall check: only static level geometry blocks melee — player
+      // capsules, props and loose magnet objects must not eat the swing
+      if (this.wallBetween(origin, _v2, Math.max(0.1, dist - 0.45))) continue;
       const dealt = this.ctx.damageEnemy(target, player, damage, label, target.chestPosition.clone());
       if (dealt > 0) {
         hits++;
@@ -2079,8 +2086,7 @@ export class WeaponSystem {
       if (dist > reach + Math.max(obj.spec.half[0], obj.spec.half[2])) continue;
       _v2.divideScalar(Math.max(0.001, dist));
       if (arc < Math.PI * 1.9 && _v2.dot(dir) < Math.cos(arc / 2)) continue;
-      const wall = this.ctx.physics.raycast(origin, _v2, Math.max(0.1, dist - 0.4));
-      if (wall) continue;
+      if (this.wallBetween(origin, _v2, Math.max(0.1, dist - 0.4))) continue;
       if (obj.breakable) this.ctx.damageObject(obj, damage * 0.8, player);
       if (!obj.spec.fixed && obj.body.isDynamic()) {
         const imp = obj.mass * mp.launchPower * (charged ? 1.8 : 1);
@@ -2119,8 +2125,7 @@ export class WeaponSystem {
       const c = target.chestPosition;
       const d = c.distanceTo(origin);
       if (d > radius + 0.5) continue;
-      const wall = this.ctx.physics.raycast(origin.clone().add(new THREE.Vector3(0, 1, 0)), _v.copy(c).sub(origin).normalize(), d - 0.4);
-      if (wall) continue;
+      if (this.wallBetween(origin.clone().add(new THREE.Vector3(0, 1, 0)), _v.copy(c).sub(origin).normalize(), d - 0.4)) continue;
       const fall = THREE.MathUtils.clamp(1 - d / (radius + 0.5), 0.4, 1);
       this.ctx.damageEnemy(target, player, damage * fall, 'GROUND SLAM', c.clone());
       _v.copy(c).sub(origin).setY(0);
