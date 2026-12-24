@@ -20,7 +20,8 @@ export type ProjectileKind =
   | 'thrum'
   | 'tag'
   | 'vortex'
-  | 'charge';
+  | 'charge'
+  | 'wave';
 
 export interface Projectile {
   active: boolean;
@@ -287,12 +288,17 @@ export class ProjectileSystem {
     p.accentColor = opts.accentColor ?? opts.color;
     p.trackId = opts.trackId ?? -1;
     p.trackTime = opts.trackTime ?? 0;
-    p.mesh.geometry = opts.kind === 'disc' ? this.torusGeo : this.sphereGeo;
+    p.mesh.geometry = (opts.kind === 'disc' || opts.kind === 'wave') ? this.torusGeo : this.sphereGeo;
     p.mesh.material = this.getMat(opts.color);
     p.mesh.position.copy(opts.origin);
     if (opts.kind === 'disc') {
       p.mesh.scale.setScalar(1);
       p.mesh.lookAt(_p.copy(opts.origin).add(p.dir));
+    } else if (opts.kind === 'wave') {
+      // crescent slash-wave: elongated arc blade, edge leading the travel dir
+      p.mesh.scale.set(2.1, 0.62, 0.5);
+      p.mesh.lookAt(_p.copy(opts.origin).add(p.dir));
+      p.mesh.rotateX(Math.PI / 2 * 0.92);
     } else if (opts.kind === 'anchorProj') {
       p.mesh.scale.setScalar(0.19);
     } else if (opts.kind === 'pellet') {
@@ -1223,7 +1229,10 @@ export class ProjectileSystem {
     if (p.active) {
       p.pos.copy(finalPos);
       p.mesh.position.copy(p.pos);
-      if (p.kind === 'bolt') p.mesh.lookAt(_p.copy(p.pos).add(_dir));
+      if (p.kind === 'bolt' || p.kind === 'wave') {
+        p.mesh.lookAt(_p.copy(p.pos).add(_dir));
+        if (p.kind === 'wave') p.mesh.rotateX(Math.PI / 2 * 0.92);
+      }
     }
   }
 

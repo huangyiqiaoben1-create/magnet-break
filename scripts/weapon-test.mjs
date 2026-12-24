@@ -197,6 +197,57 @@ const profRun = async (wid, itemId, hold, press, release = 0) => {
   const r = await profRun('hammer', 'warhammer_judgment', 90, 0, 8); // point judgment
   check('EVOLVE judgment releases', r.statShots > 0 || r.kick > 0 || r.meleeT > 0 || r.projs > 0, JSON.stringify(r));
 }
+console.log('== BLADE rework — magnetic splatana ==');
+{
+  const r = await profRun('blade', 'blade_rapier', 0, 4, 12);   // tap: slash + wave
+  check('SPLATANA rapier tap fires wave', r.kick > 0 && (r.active > 0 || r.projs > 0), JSON.stringify(r));
+}
+{
+  const r = await profRun('blade', 'blade_rapier', 70, 0, 12);  // ~full charge release
+  check('SPLATANA rapier charge release', r.kick > 0 && (r.active > 0 || r.projs > 0), JSON.stringify(r));
+}
+{
+  const r = await profRun('blade', 'blade_slash', 80, 0, 12);   // charged triple fan
+  check('SPLATANA slash fans waves', r.active >= 2 || r.projs >= 2, JSON.stringify(r));
+}
+{
+  const r = await profRun('blade', 'blade_stiletto', 90, 0, 12); // max-charge kill window
+  check('SPLATANA stiletto max charge swings', r.kick > 0 || r.meleeT > 0, JSON.stringify(r));
+}
+{
+  const r = await profRun('blade', 'blade_edge', 40, 0, 12);    // fast counter charge
+  check('SPLATANA edge counter charge', r.kick > 0 && (r.active > 0 || r.projs > 0 || r.meleeT > 0), JSON.stringify(r));
+}
+{
+  // airborne attack must use the dedicated airSlash motion, not the ground one
+  const kind = await G(() => {
+    const m = window.__magnetBreak.match;
+    const me = m.local;
+    me.arsenalPick = { main: 'blade_rapier', sub: 'warhammer_anvil' };
+    me.weapon = 'blade'; me.secondary = 'hammer'; me.activeSlot = 0;
+    me.grounded = false;
+    m.weapons.resetPlayer(me);
+    me.alive = true; me.invuln = 9999;
+    const THREE_V = me.position.constructor;
+    const dir = new THREE_V(0, 0, 1);
+    const aimInfo = { dir, aimPoint: me.chestPosition.clone().add(new THREE_V(0, 0, 10)), hasAimPoint: true, aiming: false, scoped: false };
+    let kind = null;
+    for (let i = 0; i < 30; i++) {
+      m.weapons.tick(me, {
+        fireHeld: false, firePressed: i === 0, fireReleased: i === 2,
+        altHeld: false, altPressed: false, reloadPressed: false,
+      }, aimInfo, 1 / 60);
+      const a = m.weapons.getMeleeAnim(me);
+      if (a) kind = a.kind;
+      m.projectiles.update(1 / 60, m.time);
+      m.gadgets.setTime(m.time); m.gadgets.update(1 / 60);
+      m.time += 1 / 60;
+    }
+    me.arsenalPick = undefined; me.grounded = true;
+    return kind;
+  });
+  check('SPLATANA air attack uses airSlash anim', kind === 'airSlash', String(kind));
+}
 console.log('== SUB gadgets (alt fire) ==');
 for (const s of SUBS) {
   const r = await G((sid) => {

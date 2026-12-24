@@ -309,7 +309,9 @@ export class RemoteMatch implements HudHost {
       this.swings.set(key, sw);
     }
     if (firing > 0.45 && sw.prevFire <= 0.45 && isMeleeId(weaponId)) {
-      sw.kind = (itemId ? arsenalProfile(itemId)?.melee?.anim : undefined) ?? meleeKindFor(weaponId);
+      const prof = itemId ? arsenalProfile(itemId) : undefined;
+      // BLADE rework: splatana swings read as the signature wave cut remotely
+      sw.kind = prof?.blade ? 'wave' : (prof?.melee?.anim ?? meleeKindFor(weaponId));
       sw.t = 0;
       sw.dur = meleeAnimDuration(sw.kind);
       sw.stage = 0;
@@ -708,12 +710,14 @@ export class RemoteMatch implements HudHost {
       let pv = this.projViews.get(ps.i);
       if (!pv) {
         const mat = new THREE.MeshBasicMaterial({ color: ps.color, toneMapped: false });
-        const geo = ps.kind === 'disc' ? this.discGeo : this.projGeo;
+        const geo = ps.kind === 'disc' || ps.kind === 'wave' ? this.discGeo : this.projGeo;
         const mesh = new THREE.Mesh(geo, mat);
         mesh.scale.setScalar(
           ps.kind === 'disc'
             ? 1
-            : ps.kind === 'pellet'
+            : ps.kind === 'wave'
+              ? 1.9
+              : ps.kind === 'pellet'
               ? 0.08
               : ps.kind === 'mortar'
                 ? 0.22

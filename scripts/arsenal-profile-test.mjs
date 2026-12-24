@@ -108,6 +108,11 @@ try {
       ['smg_wasp', (p) => p.ranged?.behavior?.burstCount === 4],
       ['siege_magnetar', (p) => (p.ranged?.behavior?.multiShard ?? 0) >= 5],
       ['siege_bastion', (p) => true], // pierce checked via params below
+      // BLADE rework — all four items carry splatana tuning
+      ['blade_rapier', (p) => !!p.blade && p.blade.waveRange > 5],
+      ['blade_edge', (p) => (p.blade?.counterMult ?? 0) > 1],
+      ['blade_slash', (p) => (p.blade?.fanWaves ?? 0) >= 3],
+      ['blade_stiletto', (p) => p.blade?.meleeOnlyCharge === true && (p.blade?.maxMult ?? 0) > 1],
     ];
     for (const [id, fn] of checks) {
       const p = profOf(id);

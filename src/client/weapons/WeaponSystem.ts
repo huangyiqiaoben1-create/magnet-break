@@ -7,7 +7,7 @@ import {
 } from '../../shared/weapons';
 import {
   arsenalProfile, effectiveMeleeParams, effectiveRangedParams,
-  type WeaponProfile, type MeleeBehavior,
+  type WeaponProfile, type MeleeBehavior, type BladeTuning,
 } from '../../shared/weaponProfiles';
 import { arsenalItem } from '../../shared/arsenal';
 import { MAGNET } from '../../shared/constants';
@@ -103,6 +103,14 @@ export interface WeaponRuntime {
   chargeHeld: boolean;
   /** Last charge tier shown to the player (0/1/2) for stage-up feedback. */
   chargeStage: number;
+  /** BLADE rework: seconds remaining of the EDGE counter window. */
+  counterT: number;
+  /** BLADE rework: last seen health — a drop arms the counter window. */
+  prevHp: number;
+  /** BLADE rework: anim kind of the in-progress swing ('slash'/'wave'/'airSlash'). */
+  swingKind: MeleeAnimKind | null;
+  /** BLADE rework: charge level (0..1) carried into the active hit frame. */
+  bladeCharge: number;
 }
 
 const newRuntime = (id: WeaponId): WeaponRuntime => {
@@ -139,6 +147,10 @@ const newRuntime = (id: WeaponId): WeaponRuntime => {
     meleeCharged: false,
     chargeHeld: false,
     chargeStage: 0,
+    counterT: 0,
+    prevHp: -1,
+    swingKind: null,
+    bladeCharge: 0,
   };
 };
 
@@ -367,20 +379,35 @@ export class WeaponSystem {
     };
   }
 
-  /** Live melee swing state for viewmodel/PlayerModel animation, or null. */
+  /** Live melee swing/charge state for viewmodel/PlayerModel animation. */
   getMeleeAnim(player: Player): AttackAnimState | null {
     const rts = this.runtimes.get(player.id);
     if (!rts) return null;
     const rt = rts[player.activeSlot];
-    if (rt.meleeT <= 0) return null;
     const id = player.activeWeapon;
     if (!isMainId(id)) return null;
     const { md, prof } = this.effectiveMainDef(player);
     if (!md?.melee) return null;
+
+    // BLADE rework: charge poses are persistent states, not swings — report
+    // them whenever energy is converging (phase carries the charge level,
+    // clamped inside (0,1) because both renderers gate on that range)
+    if (prof?.blade && rt.charging && rt.charge > 0.01) {
+      const air = !player.grounded;
+      return {
+        kind: air ? 'airCharge' : 'charge',
+        phase: Math.min(0.98, Math.max(0.02, rt.charge)),
+        stage: rt.meleeStage,
+        charged: rt.charge >= 0.98,
+        dir: 1,
+      };
+    }
+
+    if (rt.meleeT <= 0) return null;
     const mp = md.melee;
     const total = mp.startup + mp.active + mp.recovery;
     return {
-      kind: (prof?.melee?.anim as AttackAnimState['kind'] | undefined) ?? meleeKindFor(id),
+      kind: (prof?.blade && rt.swingKind ? rt.swingKind : (prof?.melee?.anim as AttackAnimState['kind'] | undefined)) ?? meleeKindFor(id),
       phase: Math.min(1, rt.meleeT / total),
       stage: rt.meleeStage,
       charged: rt.meleeCharged,
@@ -1741,7 +1768,12 @@ export class WeaponSystem {
 
     // melee has no ammo pool — dispatch before the ammo gate
     if (md.kind === 'melee' && md.melee) {
-      this.tickMeleeV2(player, rt, intent, aim, md, dt);
+      // BLADE CLASS REWORK: magnetic splatana items run their own kit
+      if (prof?.blade) {
+        this.tickBlade(player, rt, intent, aim, md, prof, dt);
+      } else {
+        this.tickMeleeV2(player, rt, intent, aim, md, dt);
+      }
       this.tickChargeStage(player, rt);
       return;
     }
@@ -2447,6 +2479,230 @@ export class WeaponSystem {
     this.ctx.audio.meleeSwing(isChargeWeapon ? 'heavy' : 'light');
   }
 
+  // ------------------------------------------------- BLADE: MAGNETIC SPLATANA
+  //
+  // Dedicated kit for the 4 blade-class items. Normal attack = fast horizontal
+  // slash whose arc also launches a travelling slash-wave projectile. Hold =
+  // converge magnetic energy on the blade (telegraphed by particles + rising
+  // charge ticks); release = an empowered slash-wave (or, for STILETTO, a
+  // blade-only max-charge kill). Airborne attacks use entirely different
+  // motions; air charging is per-item.
+
+  private tickBlade(
+    player: Player,
+    rt: WeaponRuntime,
+    intent: WeaponIntent,
+    aim: AimInfo,
+    md: MainWeaponDef,
+    prof: WeaponProfile,
+    dt: number,
+  ): void {
+    const mp = md.melee!;
+    const tune = prof.blade!;
+    const air = !player.grounded;
+    const airCharge = tune.airCharge !== false;
+    const id = player.activeWeapon as MainWeaponId;
+
+    // EDGE counter window: taking damage recently empowers the next release
+    rt.counterT = Math.max(0, rt.counterT - dt);
+    if (rt.prevHp < 0) rt.prevHp = player.health;
+    else if (player.health < rt.prevHp - 0.01 && rt.counterT <= 0) rt.counterT = 1.4;
+    rt.prevHp = player.health;
+
+    // ---- charge: hold converges energy on the blade
+    if (intent.fireHeld && rt.meleeT <= 0 && rt.cooldown <= 0 && (!air || airCharge)) {
+      rt.charging = true;
+      rt.charge = Math.min(1, rt.charge + dt / tune.chargeTime);
+      player.moveSlow = air ? 0.55 : 0.7;
+      // telegraph: magnetic motes stream into the blade line
+      if (Math.random() < dt * 30) {
+        const o = this.muzzle(player, aim);
+        o.y -= 0.35;
+        this.ctx.effects.burst(o, md.accent ?? md.color, {
+          count: 2, speed: 3.2, size: 0.09, life: 0.28, gravity: -5,
+          direction: aim.dir.clone(),
+        });
+      }
+      return; // release resolves below once fire is let go
+    }
+    if (rt.charging) {
+      rt.charging = false;
+      const c = rt.charge;
+      rt.charge = 0;
+      // quick taps fall through to a normal slash — only a real hold charges
+      if (c > 0.12) {
+        this.bladeRelease(player, aim, md, tune, c, air, rt);
+        this.ctx.onShotFired(player, id as WeaponId, c >= 0.98);
+      } else {
+        this.startBladeSwing(player, aim, md, rt, false);
+        this.ctx.onShotFired(player, id as WeaponId, false);
+      }
+      return;
+    }
+
+    // ---- swing in progress
+    if (rt.meleeT > 0) {
+      if (intent.fireReleased) rt.meleeQueued = true;
+      rt.meleeT += dt;
+      const t = rt.meleeT;
+      const total = mp.startup + mp.active + mp.recovery;
+      if (!rt.meleeHitDone && t >= mp.startup && t <= mp.startup + mp.active) {
+        rt.meleeHitDone = true;
+        const c = rt.bladeCharge;
+        const airNow = !player.grounded;
+        // direct blade contact — always present at close range
+        let dmgMult = 1;
+        if (c > 0.5) {
+          // STILETTO: the kill belongs to the blade itself
+          dmgMult = tune.meleeOnlyCharge
+            ? tune.chargeMult * (0.6 + 0.4 * c) * (c >= 0.98 ? (tune.maxMult ?? 1.3) : 1)
+            : tune.chargeMult * (0.55 + 0.45 * c) * (c >= 0.98 ? (tune.maxMult ?? 1.15) : 1);
+          if (rt.counterT > 0 && tune.counterMult) dmgMult *= tune.counterMult;
+        }
+        const hits = this.meleeStrike(player, aim, md, rt.meleeStage, c > 0.85, dmgMult);
+        if (hits > 0) {
+          this.ctx.audio.hit();
+          this.ctx.addShake(c >= 0.98 ? 0.4 : 0.16);
+        }
+        // slash-wave: every attack launches one (charged = empowered/fan)
+        this.spawnBladeWave(player, aim, md, mp, tune, c, airNow, rt);
+        this.ctx.audio.meleeSwing(c >= 0.98 ? 'heavy' : 'light');
+        rt.bladeCharge = 0;
+      }
+      if (t >= total) {
+        rt.meleeT = 0;
+        rt.meleeHitDone = false;
+        rt.swingKind = null;
+        if (rt.meleeQueued && rt.cooldown <= 0) {
+          rt.meleeQueued = false;
+          rt.meleeStage = (rt.meleeStage + 1) % Math.max(1, mp.comboMax);
+          this.startBladeSwing(player, aim, md, rt, false);
+        } else {
+          rt.meleeStage = 0;
+          rt.hold = 0;
+        }
+      }
+      return;
+    }
+
+    // ---- idle: tap = quick slash, charge release handled above
+    if (!intent.fireReleased || rt.cooldown > 0) return;
+    this.startBladeSwing(player, aim, md, rt, false);
+  }
+
+  /** Begin a blade swing (normal tap or queued combo follow-up). */
+  private startBladeSwing(
+    player: Player,
+    aim: AimInfo,
+    md: MainWeaponDef,
+    rt: WeaponRuntime,
+    charged: boolean,
+  ): void {
+    const mp = md.melee!;
+    const air = !player.grounded;
+    rt.meleeStage = rt.meleeStage >= mp.comboMax ? 0 : rt.meleeStage;
+    rt.meleeCharged = charged;
+    rt.meleeHitDone = false;
+    rt.meleeT = 0.0001;
+    rt.bladeCharge = 0;
+    rt.swingKind = charged ? 'wave' : air ? 'airSlash' : 'slash';
+    rt.cooldown = mp.startup + mp.active + mp.recovery + 0.05;
+    this.ctx.audio.meleeSwing(charged ? 'heavy' : 'light');
+  }
+
+  /** Charged release: empowered slash + wave(s), with whiff recovery. */
+  private bladeRelease(
+    player: Player,
+    aim: AimInfo,
+    md: MainWeaponDef,
+    tune: BladeTuning,
+    charge: number,
+    air: boolean,
+    rt: WeaponRuntime,
+  ): void {
+    const mp = md.melee!;
+    rt.bladeCharge = charge;
+    rt.meleeCharged = charge >= 0.98;
+    rt.meleeHitDone = false;
+    rt.meleeT = 0.0001;
+    rt.swingKind = 'wave';
+    const total = mp.startup + mp.active + mp.recovery;
+    // whiff penalty: no enemy in the wave lane → long recovery (hard stagger)
+    const laneHot = this.waveLaneHot(player, aim, tune.waveRange);
+    rt.cooldown = total * (charge >= 0.5 && !laneHot ? 2.4 : 1) + 0.08;
+    // release impulse — the splatana lunges into the cut
+    _v.copy(aim.dir).setY(0).normalize();
+    if (_v.lengthSq() > 0.01) {
+      const lunge = (charge >= 0.98 ? 8 : 4) * (tune.meleeOnlyCharge ? 1.4 : 1);
+      player.velocity.x += _v.x * lunge;
+      player.velocity.z += _v.z * lunge;
+      if (air) player.velocity.y = Math.min(player.velocity.y, -2);
+    }
+    if (charge >= 0.98) this.ctx.audio.chargeReady();
+    this.ctx.addShake(charge >= 0.98 ? 0.3 : 0.15);
+  }
+
+  /** True when an enemy stands inside the wave's travel corridor — used to
+   *  decide whether a charged release whiffs (long recovery) or connects. */
+  private waveLaneHot(player: Player, aim: AimInfo, range: number): boolean {
+    const origin = player.chestPosition;
+    const dir = aim.dir.clone(); dir.y *= 0.35; dir.normalize();
+    for (const t of this.ctx.getPlayers()) {
+      if (!t.alive || t === player || !this.ctx.isEnemy(player, t)) continue;
+      _v2.copy(t.chestPosition).sub(origin);
+      const dist = _v2.length();
+      if (dist > range + 1 || dist < 0.5) continue;
+      _v2.divideScalar(Math.max(0.001, dist));
+      if (_v2.dot(dir) > 0.55) return true;
+    }
+    return false;
+  }
+
+  /** Launch the slash-wave projectile(s) at the swing's active frame. */
+  private spawnBladeWave(
+    player: Player,
+    aim: AimInfo,
+    md: MainWeaponDef,
+    mp: MeleeParams,
+    tune: BladeTuning,
+    charge: number,
+    air: boolean,
+    rt: WeaponRuntime,
+  ): void {
+    const charged = charge > 0.5;
+    const full = charge >= 0.98;
+    // damage scaling: partial charge interpolates, full charge adds maxMult —
+    // STILETTO waves never receive the max-charge bonus (blade-only kill)
+    let mult = tune.waveDamage;
+    if (charged) {
+      mult *= tune.chargeMult * (0.55 + 0.45 * charge);
+      if (full && !tune.meleeOnlyCharge) mult *= tune.maxMult ?? 1.15;
+      if (rt.counterT > 0 && tune.counterMult) mult *= tune.counterMult;
+    }
+    if (air) mult *= tune.airWaveMult ?? 0.8;
+
+    const n = charged ? Math.max(1, tune.fanWaves ?? 1) : 1;
+    const fan = n > 1 ? 0.34 : 0;
+    const origin = this.muzzle(player, aim);
+    origin.y -= 0.3;
+    for (let k = 0; k < n; k++) {
+      const off = n === 1 ? 0 : (k - (n - 1) / 2) * fan;
+      const dir = rotateAroundY(aim.dir.clone().normalize(), off);
+      dir.y *= air ? 1.15 : 1; // air waves climb slightly — reads as a rising arc
+      dir.normalize();
+      this.ctx.projectiles.spawn({
+        kind: 'wave', owner: player, origin: origin.clone(), dir,
+        speed: tune.waveSpeed, damage: mp.damage * mult,
+        color: md.color, accentColor: md.accent,
+        life: tune.waveRange / tune.waveSpeed,
+        label: md.role, radius: 0.42, size: 0.55,
+        pierce: tune.wavePierce ?? 0,
+      });
+    }
+    this.muzzleFx(origin, aim.dir, md.accent ?? md.color, charged);
+    if (charged) this.ctx.audio.explosion();
+  }
+
   /** Forward impulse on swing start for lunging/spinning weapons. */
   private swingLunge(player: Player, aim: AimInfo, b: MeleeBehavior | undefined): void {
     const l = (b?.lunge ?? 0) + (b?.spinDash ? 9 : 0);
@@ -2472,6 +2728,7 @@ export class WeaponSystem {
     md: MainWeaponDef,
     stage: number,
     charged: boolean,
+    dmgMult = 1,
   ): number {
     const mp = md.melee!;
     const id = player.activeWeapon as MainWeaponId;
@@ -2496,7 +2753,7 @@ export class WeaponSystem {
     if (md.flags?.spin || b?.spinDash) dir = baseDir; // spin attacks are omnidirectional
 
     const reach = mp.reach * (charged ? (mp.chargeMult ?? 1.4) : 1) + (md.flags?.dash ? 0.6 : 0);
-    let damage = mp.damage * (stage === mp.comboMax - 1 ? 1.35 : 1) * (charged ? (mp.chargeMult ?? 1.5) : 1);
+    let damage = mp.damage * (stage === mp.comboMax - 1 ? 1.35 : 1) * (charged ? (mp.chargeMult ?? 1.5) : 1) * dmgMult;
     if (charged && b?.guard) damage *= b.counterMult ?? 1.5;
     if (!player.grounded && prof?.air?.damageMult) damage *= prof.air.damageMult;
     const flatDir = _v.copy(dir).setY(0);

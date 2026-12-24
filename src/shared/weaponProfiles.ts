@@ -70,6 +70,38 @@ export interface MeleeBehavior {
   lunge?: number;
 }
 
+/** BLADE CLASS REWORK — MAGNETIC SPLATANA tuning. When present, the item
+ *  bypasses the generic melee swing system entirely and runs the dedicated
+ *  blade system: quick slash + travelling slash-wave projectile, hold-to-
+ *  charge converging energy, release slash, and distinct aerial attacks. */
+export interface BladeTuning {
+  /** slash-wave projectile speed (units/s) — travel time is part of the kit */
+  waveSpeed: number;
+  /** wave travel distance before it dissipates */
+  waveRange: number;
+  /** wave damage as a multiple of the melee damage stat */
+  waveDamage: number;
+  /** seconds of hold to reach full charge */
+  chargeTime: number;
+  /** charged-release damage multiplier (wave and/or direct hit) */
+  chargeMult: number;
+  /** extra multiplier applied only at 100% charge */
+  maxMult?: number;
+  /** can the weapon charge while airborne (default true) */
+  airCharge?: boolean;
+  /** wave damage multiplier while airborne (default 0.8) */
+  airWaveMult?: number;
+  /** charged release fans this many waves (SLASH) */
+  fanWaves?: number;
+  /** wave pierce count (SLASH cuts through) */
+  wavePierce?: number;
+  /** charged release is a blade-only hit — the wave never gets max-charge
+   *  bonus (STILETTO 一確は刃本体の直接命中のみ) */
+  meleeOnlyCharge?: boolean;
+  /** EDGE: damage taken within the window empowers the next release */
+  counterMult?: number;
+}
+
 export interface WeaponProfile {
   /** unique behaviour id, e.g. 'assault.vandal' */
   behaviorId: string;
@@ -91,6 +123,8 @@ export interface WeaponProfile {
     /** preferred melee anim kind for this item (viewmodel + third person) */
     anim?: 'slash' | 'thrust' | 'smash' | 'spin' | 'chop' | 'punch';
   };
+  /** BLADE class only: magnetic splatana tuning (replaces melee behavior) */
+  blade?: BladeTuning;
   /** aerial combat modifiers (applied when !player.grounded) */
   air?: {
     spreadMult?: number;
@@ -305,25 +339,32 @@ export const ARSENAL_PROFILES: Record<string, WeaponProfile> = Object.fromEntrie
   }),
 
   // ============================= BLADE =======================================
+  // MAGNETIC SPLATANA — all four items bypass the generic melee system and
+  // run the dedicated blade kit (slash + travelling wave + charge release).
   P('blade', 'rapier', {
-    role: 'STANDARD BLADE', gimmick: '3-HIT COMBO', rangeLabel: 'REACH', difficulty: 1,
+    role: 'STANDARD SPLATANA', gimmick: 'SLASH & WAVE', rangeLabel: 'REACH', difficulty: 1,
     melee: M({ damage: 0.95, reach: 1.05 }, undefined, 'slash'),
+    blade: { waveSpeed: 30, waveRange: 10, waveDamage: 0.95, chargeTime: 0.9, chargeMult: 1.9, maxMult: 1.15 },
+    air: { damageMult: 1.15 },
   }),
   P('blade', 'edge', {
-    role: 'GUARD COUNTER', gimmick: 'BRACE & RIPOSTE', rangeLabel: 'REACH', difficulty: 3,
+    role: 'COUNTER SPLATANA', gimmick: 'RIPOSTE WAVE', rangeLabel: 'REACH', difficulty: 3,
     melee: M({ damage: 0.85, startup: 0.12, recovery: 0.3, arc: 1.0 },
       { guard: true, counterMult: 1.8 }, 'slash'),
+    blade: { waveSpeed: 26, waveRange: 7, waveDamage: 0.8, chargeTime: 0.55, chargeMult: 1.7, counterMult: 2.0, airCharge: false },
   }),
   P('blade', 'slash', {
-    role: 'WIDE COMBO', gimmick: 'CROWD CUTTER', rangeLabel: 'REACH', difficulty: 1,
+    role: 'WIDE REAVER', gimmick: 'TRIPLE WAVE', rangeLabel: 'REACH', difficulty: 2,
     melee: M({ damage: 0.9, reach: 1.15, arc: 1.9, recovery: 0.4, comboMax: 4, comboWindow: 0.6 },
       undefined, 'spin'),
+    blade: { waveSpeed: 24, waveRange: 8, waveDamage: 0.7, chargeTime: 1.15, chargeMult: 1.6, fanWaves: 3, wavePierce: 1 },
     air: { damageMult: 1.2 },
   }),
   P('blade', 'stiletto', {
-    role: 'PRECISION LUNGE', gimmick: 'DASH THRUST', rangeLabel: 'REACH', difficulty: 2,
+    role: 'DUELIST LUNGE', gimmick: 'MAX-CHARGE KILL', rangeLabel: 'REACH', difficulty: 3,
     melee: M({ damage: 1.3, reach: 0.85, arc: 0.3, startup: 0.08, comboMax: 1, comboWindow: 0.3, knockback: 8 },
       { dash: true }, 'thrust'),
+    blade: { waveSpeed: 34, waveRange: 5, waveDamage: 0.7, chargeTime: 1.3, chargeMult: 3.2, maxMult: 1.6, meleeOnlyCharge: true, airCharge: false },
     air: { damageMult: 1.3 },
   }),
 

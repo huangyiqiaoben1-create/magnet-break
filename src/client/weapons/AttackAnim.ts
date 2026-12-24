@@ -11,7 +11,13 @@
 // thrust) → recover, driven by smoothstep windows per phase.
 // ---------------------------------------------------------------------------
 
-export type MeleeAnimKind = 'slash' | 'thrust' | 'smash' | 'spin' | 'chop' | 'punch';
+export type MeleeAnimKind =
+  | 'slash' | 'thrust' | 'smash' | 'spin' | 'chop' | 'punch'
+  // BLADE CLASS REWORK — magnetic splatana dedicated motions
+  | 'wave'        // charged slash-wave release (two-hand wide cut)
+  | 'charge'      // ground charge: energy converging on the blade
+  | 'airSlash'    // airborne vertical/diagonal slash
+  | 'airCharge';  // airborne charge hover
 
 export interface AttackAnimState {
   kind: MeleeAnimKind;
@@ -49,7 +55,15 @@ export const meleeKindFor = (id: string): MeleeAnimKind => KIND_BY_ID[id] ?? 'sl
 
 /** Approximate swing duration per kind (matches MeleeParams totals roughly). */
 export const meleeAnimDuration = (kind: MeleeAnimKind): number =>
-  kind === 'smash' ? 1.0 : kind === 'spin' ? 0.95 : kind === 'chop' ? 0.9 : kind === 'thrust' ? 0.8 : kind === 'slash' ? 0.7 : 0.55;
+  kind === 'smash' ? 1.0
+  : kind === 'spin' ? 0.95
+  : kind === 'chop' ? 0.9
+  : kind === 'thrust' ? 0.8
+  : kind === 'wave' ? 0.85
+  : kind === 'airSlash' ? 0.75
+  : kind === 'slash' ? 0.7
+  : kind === 'charge' || kind === 'airCharge' ? 1.2
+  : 0.55;
 
 const ss = (a: number, b: number, x: number): number => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -176,6 +190,82 @@ export function meleePose(
       out.brz = (right ? 1 : -1) * 0.35 * jab;
       out.bry = (right ? -1 : 1) * 0.15 * jab;
       out.brx = 0.1 * jab;
+      break;
+    }
+    case 'wave': {
+      // splatana charged release: blade cocked high across the body, then a
+      // huge two-hand horizontal sweep that finishes low — reads as a wave
+      // launcher rather than a saber cut
+      const sweep = (-1.15 * wind + 2.3 * hit) * relax * pow;
+      out.hrz = d * sweep;
+      out.hry = d * (-0.6 * wind + 1.05 * hit) * relax;
+      out.hx = (-0.22 * wind + 0.42 * hit - 0.14 * rel) * d;
+      out.hy = (-0.12 * wind + 0.24 * hit) * pow;
+      out.hz = (0.18 * wind - 0.26 * hit) * d * 0.6;
+      out.hrx = (0.16 * hit - 0.12 * wind) * relax;
+      out.brz = d * (-0.4 * wind + 0.72 * hit) * relax;
+      out.bry = -out.brz * 0.5;
+      out.brx = 0.12 * hit;
+      out.arz = out.hrz * 0.85;
+      out.arx = (-0.5 * hit + 0.45 * wind) * relax;
+      out.alx = -0.55 * hit;
+      out.alz = -out.hrz * 0.4;
+      break;
+    }
+    case 'charge': {
+      // splatana charge: blade drawn back beside the hip, edge angled up,
+      // torso coiled — u IS the charge level so the pose tightens as energy
+      // converges (the glow/particles are driven by WeaponSystem)
+      const k = Math.min(1, Math.max(0, u));
+      const tremble = Math.sin(k * 40) * 0.02 * k;
+      out.hrz = d * (-0.55 - 0.35 * k) + tremble;
+      out.hry = d * (-0.3 - 0.2 * k);
+      out.hx = (-0.1 - 0.12 * k) * d;
+      out.hy = -0.06 * k;
+      out.hrx = (-0.25 - 0.3 * k);
+      out.brz = d * (-0.22 - 0.3 * k);
+      out.bry = -out.brz * 0.4;
+      out.brx = 0.06 * k;
+      out.arz = out.hrz * 0.8;
+      out.arx = (-0.3 - 0.35 * k);
+      out.alx = -0.35 - 0.3 * k;
+      out.alz = -out.hrz * 0.35;
+      break;
+    }
+    case 'airSlash': {
+      // airborne splatana: rising diagonal cut — blade sweeps down across
+      // the body while the legs tuck; used for jump attacks AND the strike
+      // right after an air dash
+      const chop = ss(0.18, 0.62, u);
+      out.hrx = (-0.7 * wind + 1.5 * chop - 0.25 * rel) * relax * pow;
+      out.hrz = d * (0.9 * wind - 1.15 * chop) * relax;
+      out.hry = d * (-0.4 * wind + 0.7 * chop) * relax;
+      out.hx = (0.1 * wind - 0.28 * chop) * pow;
+      out.hy = (-0.08 * wind + 0.16 * chop) * pow;
+      out.hz = -0.14 * chop;
+      out.brx = (-0.2 * wind + 0.42 * chop) * relax;
+      out.bry = d * (0.2 * wind - 0.35 * chop) * relax;
+      out.arx = out.hrx * 0.75;
+      out.arz = out.hrz * 0.75;
+      out.alx = -0.5 * chop + 0.3 * wind;
+      out.alz = -out.hrz * 0.4;
+      break;
+    }
+    case 'airCharge': {
+      // airborne splatana charge: weapon leveled forward, body leaning back
+      // into the hover — u is the charge level
+      const k = Math.min(1, Math.max(0, u));
+      const tremble = Math.sin(k * 36) * 0.025 * k;
+      out.hz = -0.42 - 0.18 * k + tremble;
+      out.hrx = 0.18 + 0.22 * k;
+      out.hy = -0.05 * k;
+      out.hx = 0.04 * k;
+      out.brx = 0.16 + 0.14 * k;
+      out.bry = -0.06 * k;
+      out.arx = -0.85 - 0.35 * k;   // both arms reach forward
+      out.alx = out.arx;
+      out.arz = 0.15 * k;
+      out.alz = -0.15 * k;
       break;
     }
   }
