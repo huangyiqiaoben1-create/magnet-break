@@ -520,14 +520,32 @@ export class PlayerModel {
       this.armL.rotation.x = 0.9;
       this.armR.rotation.x = 0.5;
     } else if (!s.grounded) {
+      // ---- AIRBORNE: real jump/fall pose. Legs tuck on the way up and reach
+      // on the way down; arms spread for balance with a light flutter so the
+      // silhouette reads as flying instead of arms rotating in place.
+      const rising = s.vy > 1.2;
+      const falling = s.vy < -1.2;
+      const flutter = Math.sin(s.time * 6.5) * 0.07 + Math.sin(s.time * 11.3) * 0.04;
       this.body.position.y = THREE.MathUtils.lerp(this.body.position.y, 0.02, 1 - Math.exp(-dt * 8));
-      this.body.rotation.x = THREE.MathUtils.lerp(this.body.rotation.x, s.vy > 0 ? -0.12 : 0.1, 1 - Math.exp(-dt * 8));
-      this.legL.rotation.x = THREE.MathUtils.lerp(this.legL.rotation.x, s.vy > 0 ? -0.7 : -0.25, 1 - Math.exp(-dt * 10));
-      this.legR.rotation.x = THREE.MathUtils.lerp(this.legR.rotation.x, s.vy > 0 ? 0.35 : 0.55, 1 - Math.exp(-dt * 10));
-      this.shinL.rotation.x = THREE.MathUtils.lerp(this.shinL.rotation.x, 0.85, 1 - Math.exp(-dt * 10));
-      this.shinR.rotation.x = THREE.MathUtils.lerp(this.shinR.rotation.x, 0.35, 1 - Math.exp(-dt * 10));
-      this.armL.rotation.x = THREE.MathUtils.lerp(this.armL.rotation.x, -0.55, 1 - Math.exp(-dt * 8));
-      this.armR.rotation.x = THREE.MathUtils.lerp(this.armR.rotation.x, -0.9, 1 - Math.exp(-dt * 8));
+      this.body.rotation.x = THREE.MathUtils.lerp(
+        this.body.rotation.x,
+        (rising ? -0.16 : falling ? 0.14 : 0.02) + speedFactor * 0.16,
+        1 - Math.exp(-dt * 8),
+      );
+      // legs: symmetric tuck while rising, reaching while falling
+      const legTuck = rising ? -0.95 : falling ? 0.12 : -0.35;
+      const shinTuck = rising ? 1.25 : falling ? 0.15 : 0.6;
+      this.legL.rotation.x = THREE.MathUtils.lerp(this.legL.rotation.x, legTuck, 1 - Math.exp(-dt * 10));
+      this.legR.rotation.x = THREE.MathUtils.lerp(this.legR.rotation.x, legTuck * 0.85, 1 - Math.exp(-dt * 10));
+      this.shinL.rotation.x = THREE.MathUtils.lerp(this.shinL.rotation.x, shinTuck, 1 - Math.exp(-dt * 10));
+      this.shinR.rotation.x = THREE.MathUtils.lerp(this.shinR.rotation.x, shinTuck * 0.8, 1 - Math.exp(-dt * 10));
+      // arms out for balance, trailing slightly; flutter keeps it alive
+      const armOut = 0.85;
+      const armBack = rising ? -0.35 : falling ? -0.15 : -0.5;
+      this.armL.rotation.x = THREE.MathUtils.lerp(this.armL.rotation.x, armBack + flutter, 1 - Math.exp(-dt * 8));
+      this.armR.rotation.x = THREE.MathUtils.lerp(this.armR.rotation.x, armBack - flutter, 1 - Math.exp(-dt * 8));
+      this.armL.rotation.z = THREE.MathUtils.lerp(this.armL.rotation.z, -armOut + flutter * 0.5, 1 - Math.exp(-dt * 8));
+      this.armR.rotation.z = THREE.MathUtils.lerp(this.armR.rotation.z, armOut - flutter * 0.5, 1 - Math.exp(-dt * 8));
     } else {
       this.body.position.y = Math.sin(this.phase * 2) * 0.028 * speedFactor;
       this.body.rotation.x = THREE.MathUtils.lerp(this.body.rotation.x, speedFactor * 0.1, 1 - Math.exp(-dt * 8));

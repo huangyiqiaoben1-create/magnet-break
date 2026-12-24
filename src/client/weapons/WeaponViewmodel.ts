@@ -314,8 +314,11 @@ export class WeaponViewmodel {
       y += Math.sin(t * 31) * 0.008;
     }
     if (!s.grounded) {
-      y -= 0.025;
-      rx += 0.06;
+      // airborne: weapon dips and drifts with a slow sway instead of freezing
+      y -= 0.045;
+      rx += 0.1;
+      rz += Math.sin(t * 2.2) * 0.012;
+      x += Math.sin(t * 1.7) * 0.006;
     }
 
     // melee attack pose — the weapon HOLDER carries the whole swing (weapon
