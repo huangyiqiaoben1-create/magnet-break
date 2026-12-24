@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 
@@ -98,7 +99,233 @@ const sanitizeLoadout = (raw) => {
 };
 
 // ---------------------------------------------------------------------------
-// HTTP: static dist + /health
+// ACCOUNTS + CLOUD SAVE + FEEDBACK (JSON file store)
+// ---------------------------------------------------------------------------
+// NOTE: the store is a single JSON file. On hosts with an ephemeral filesystem
+// (e.g. Render free tier) it resets on redeploy — set MB_DATA_DIR to a mounted
+// persistent disk for production durability.
+const DATA_DIR = process.env.MB_DATA_DIR || path.join(__dirname, 'data');
+const DATA_FILE = path.join(DATA_DIR, 'store.json');
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+const SAVE_MAX_BYTES = 900 * 1024;
+
+/** @type {{ accounts: Object<string, any>, sessions: Object<string, string>, feedback: any[] }} */
+let store = { accounts: {}, sessions: {}, feedback: [] };
+try {
+  if (fs.existsSync(DATA_FILE)) store = { ...store, ...JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) };
+} catch (err) {
+  log(`store load failed (starting fresh): ${err?.message || err}`);
+}
+let saveTimer = null;
+function persistStore() {
+  // Writes are small and infrequent — flush synchronously so a crash never
+  // loses an account/feedback/reward that was already acknowledged.
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = DATA_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(store));
+    fs.renameSync(tmp, DATA_FILE);
+  } catch (err) {
+    log(`store save failed: ${err?.message || err}`);
+  }
+}
+
+const hashPassword = (pw) => {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(pw), salt, 32).toString('hex');
+  return `${salt}:${hash}`;
+};
+const verifyPassword = (pw, stored) => {
+  try {
+    const [salt, hash] = String(stored).split(':');
+    const test = crypto.scryptSync(String(pw), salt, 32);
+    return crypto.timingSafeEqual(test, Buffer.from(hash, 'hex'));
+  } catch {
+    return false;
+  }
+};
+const newToken = () => crypto.randomBytes(24).toString('hex');
+const normEmail = (v) => String(v ?? '').trim().toLowerCase().slice(0, 120);
+const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+
+function accountView(acc) {
+  return {
+    uid: acc.uid,
+    email: acc.email,
+    name: acc.name,
+    createdAt: acc.createdAt,
+    rewards: acc.rewards,
+    saveUpdatedAt: acc.save ? acc.save.updatedAt : null,
+  };
+}
+function grantReward(acc, kind, amount, label) {
+  acc.rewards.push({ id: `r${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, kind, amount, label, claimed: false, createdAt: Date.now() });
+  persistStore();
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > SAVE_MAX_BYTES + 4096) {
+        reject(new Error('body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+const jsonRes = (res, code, obj) => {
+  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*' });
+  res.end(JSON.stringify(obj));
+  return true;
+};
+function authAccount(req) {
+  const h = String(req.headers.authorization || '');
+  const token = h.startsWith('Bearer ') ? h.slice(7) : '';
+  const uid = store.sessions[token];
+  return uid ? store.accounts[uid] : null;
+}
+
+async function handleApi(req, res, pathname) {
+  // ---- auth ----
+  if (pathname === '/api/auth/register' && req.method === 'POST') {
+    const body = JSON.parse(await readBody(req) || '{}');
+    const email = normEmail(body.email);
+    const password = String(body.password ?? '');
+    const name = sanitizeName(body.name, 'PILOT');
+    if (!validEmail(email)) return jsonRes(res, 400, { ok: false, msg: 'INVALID EMAIL' });
+    if (password.length < 6 || password.length > 128) return jsonRes(res, 400, { ok: false, msg: 'PASSWORD 6-128 CHARS' });
+    if (Object.values(store.accounts).some((a) => a.email === email)) return jsonRes(res, 409, { ok: false, msg: 'EMAIL ALREADY REGISTERED' });
+    const uid = `u${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
+    const acc = {
+      uid, email,
+      name,
+      passHash: hashPassword(password),
+      createdAt: Date.now(),
+      rewards: [],
+      save: null,
+    };
+    store.accounts[uid] = acc;
+    const token = newToken();
+    store.sessions[token] = uid;
+    grantReward(acc, 'credits', 2000, 'EMAIL LINK BONUS — welcome aboard');
+    persistStore();
+    log(`account registered: ${email}`);
+    return jsonRes(res, 200, { ok: true, token, account: accountView(acc) });
+  }
+  if (pathname === '/api/auth/login' && req.method === 'POST') {
+    const body = JSON.parse(await readBody(req) || '{}');
+    const email = normEmail(body.email);
+    const password = String(body.password ?? '');
+    const acc = Object.values(store.accounts).find((a) => a.email === email);
+    if (!acc || !verifyPassword(password, acc.passHash)) return jsonRes(res, 401, { ok: false, msg: 'INVALID EMAIL OR PASSWORD' });
+    const token = newToken();
+    store.sessions[token] = acc.uid;
+    persistStore();
+    return jsonRes(res, 200, { ok: true, token, account: accountView(acc) });
+  }
+  if (pathname === '/api/auth/logout' && req.method === 'POST') {
+    const h = String(req.headers.authorization || '');
+    const token = h.startsWith('Bearer ') ? h.slice(7) : '';
+    delete store.sessions[token];
+    persistStore();
+    return jsonRes(res, 200, { ok: true });
+  }
+  if (pathname === '/api/me') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    return jsonRes(res, 200, { ok: true, account: accountView(acc) });
+  }
+
+  // ---- cloud save (opaque client blob) ----
+  if (pathname === '/api/save') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    if (req.method === 'GET') {
+      return jsonRes(res, 200, { ok: true, data: acc.save?.data ?? null, updatedAt: acc.save?.updatedAt ?? null });
+    }
+    if (req.method === 'PUT') {
+      const body = JSON.parse(await readBody(req) || '{}');
+      const data = typeof body.data === 'string' ? body.data : null;
+      if (!data || data.length > SAVE_MAX_BYTES) return jsonRes(res, 400, { ok: false, msg: 'SAVE TOO LARGE' });
+      acc.save = { data, updatedAt: Date.now() };
+      persistStore();
+      return jsonRes(res, 200, { ok: true, updatedAt: acc.save.updatedAt });
+    }
+  }
+
+  // ---- feedback ----
+  if (pathname === '/api/feedback' && req.method === 'POST') {
+    const body = JSON.parse(await readBody(req) || '{}');
+    const text = String(body.text ?? '').trim().slice(0, 2000);
+    const category = String(body.category ?? 'GENERAL').slice(0, 40);
+    if (text.length < 5) return jsonRes(res, 400, { ok: false, msg: 'FEEDBACK TOO SHORT' });
+    const acc = authAccount(req);
+    const fb = {
+      id: `f${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`,
+      text, category,
+      uid: acc?.uid ?? null,
+      email: acc?.email ?? null,
+      name: acc?.name ?? sanitizeName(body.name, 'ANON'),
+      status: 'open',
+      createdAt: Date.now(),
+    };
+    store.feedback.push(fb);
+    if (store.feedback.length > 5000) store.feedback = store.feedback.slice(-5000);
+    persistStore();
+    return jsonRes(res, 200, { ok: true, id: fb.id });
+  }
+  if (pathname === '/api/feedback/mine') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    const mine = store.feedback.filter((f) => f.uid === acc.uid).map((f) => ({
+      id: f.id, text: f.text, category: f.category, status: f.status, createdAt: f.createdAt,
+    }));
+    return jsonRes(res, 200, { ok: true, feedback: mine });
+  }
+  const adoptMatch = pathname.match(/^\/api\/admin\/feedback\/([^/]+)\/adopt$/);
+  if (adoptMatch && req.method === 'POST') {
+    if (!ADMIN_TOKEN || req.headers['x-admin-token'] !== ADMIN_TOKEN) {
+      return jsonRes(res, 403, { ok: false, msg: 'FORBIDDEN' });
+    }
+    const fb = store.feedback.find((f) => f.id === adoptMatch[1]);
+    if (!fb) return jsonRes(res, 404, { ok: false, msg: 'NOT FOUND' });
+    fb.status = 'adopted';
+    fb.adoptedAt = Date.now();
+    if (fb.uid && store.accounts[fb.uid]) {
+      grantReward(store.accounts[fb.uid], 'credits', 1500, `FEEDBACK ADOPTED — "${fb.text.slice(0, 40)}${fb.text.length > 40 ? '…' : ''}"`);
+    }
+    persistStore();
+    return jsonRes(res, 200, { ok: true, rewarded: !!fb.uid });
+  }
+
+  // ---- rewards ----
+  if (pathname === '/api/rewards/claim' && req.method === 'POST') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    const body = JSON.parse(await readBody(req) || '{}');
+    const rw = acc.rewards.find((r) => r.id === body.id);
+    if (!rw) return jsonRes(res, 404, { ok: false, msg: 'NOT FOUND' });
+    if (rw.claimed) return jsonRes(res, 409, { ok: false, msg: 'ALREADY CLAIMED' });
+    rw.claimed = true;
+    rw.claimedAt = Date.now();
+    persistStore();
+    return jsonRes(res, 200, { ok: true, reward: rw });
+  }
+
+  return null; // not an API route
+}
+
+// ---------------------------------------------------------------------------
+// HTTP: static dist + /health + /api/*
 // ---------------------------------------------------------------------------
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -132,7 +359,7 @@ function gzipFor(target, stat) {
   return buf;
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname === '/health') {
@@ -149,6 +376,18 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
       res.end(body);
       return;
+    }
+    // JSON API (accounts / cloud save / feedback) — handled before static files.
+    if (url.pathname.startsWith('/api/')) {
+      try {
+        const handled = await handleApi(req, res, url.pathname);
+        if (handled !== null && handled !== undefined) return;
+        jsonRes(res, 404, { ok: false, msg: 'NOT FOUND' });
+        return;
+      } catch (err) {
+        jsonRes(res, 400, { ok: false, msg: String(err?.message || err).slice(0, 120) });
+        return;
+      }
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, { 'content-type': 'text/plain' });

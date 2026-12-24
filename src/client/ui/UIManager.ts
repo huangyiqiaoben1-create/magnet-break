@@ -40,6 +40,7 @@ import { WildsDiorama } from './WildsDiorama';
 import { StagePreviews } from './StagePreview';
 import { achievementStore } from '../story/AchievementStore';
 import { ACHIEVEMENTS, achievementName, achievementDesc, achievementProgress, achievementUnlocked, type AchievementCtx } from '../../shared/achievements';
+import { accountApi, AccountApi, type FeedbackItem } from '../net/Account';
 
 export interface UIActions {
   audio: AudioManager;
@@ -84,7 +85,7 @@ export interface UIActions {
   progression?: ProgressionStore;
 }
 
-export type MenuScreen = 'none' | 'title' | 'play' | 'mode' | 'loadout' | 'collection' | 'settings' | 'help' | 'online' | 'pause' | 'results' | 'story' | 'stagesel' | 'crew' | 'dossier' | 'achievements' | 'wildshift';
+export type MenuScreen = 'none' | 'title' | 'play' | 'mode' | 'loadout' | 'collection' | 'settings' | 'help' | 'online' | 'pause' | 'results' | 'story' | 'stagesel' | 'crew' | 'dossier' | 'achievements' | 'wildshift' | 'account' | 'feedback';
 export type ReturnTo = 'title' | 'pause';
 
 export interface PanelCtx {
@@ -436,6 +437,12 @@ export class UIManager {
       case 'wildshift':
         this.layer.appendChild(this.buildWildshiftHub());
         break;
+      case 'account':
+        this.layer.appendChild(this.buildAccount());
+        break;
+      case 'feedback':
+        this.layer.appendChild(this.buildFeedback());
+        break;
     }
   }
 
@@ -528,6 +535,8 @@ export class UIManager {
       this.btn('BATTLE ROYALE', 'btn-secondary btn-br', () => this.enterBattleRoyale(), 'ONLINE ONLY — LAST ONE STANDING · UP TO 99'),
       this.btn(this.uiT('nav.loadout'), 'btn-secondary', () => this.show('loadout'), 'ASSAULT / TACTICAL / ABILITY'),
       this.btn(this.uiT('nav.operator'), 'btn-ghost', () => this.show('collection'), 'カスタマイズ・実績・統計'),
+      this.btn('ACCOUNT', 'btn-ghost', () => this.show('account'), 'メール連携・クラウドセーブ・特典'),
+      this.btn('FEEDBACK', 'btn-ghost', () => this.show('feedback'), 'ご意見・ご要望——採用で報酬'),
       this.btn(this.uiT('nav.settings'), 'btn-ghost', () => this.show('settings'), '設定'),
       this.btn(this.uiT('nav.help'), 'btn-ghost', () => this.show('help'), '遊び方'),
     );
@@ -2114,6 +2123,233 @@ export class UIManager {
         ));
       }
       wrap.appendChild(grid);
+    }
+
+    screen.append(header, wrap);
+    return screen;
+  }
+
+  // =========================================================================
+  // ACCOUNT — email link, cloud save, rewards
+  // =========================================================================
+
+  private buildAccount(): HTMLElement {
+    const a = this.actions;
+    const ja = a.settings.data.language === 'ja';
+    // kick off session restore in the background, then repaint once known
+    if (accountApi.token && !accountApi.account) {
+      void accountApi.restore().then(() => {
+        if (this.screen === 'account') this.show('account');
+      });
+    }
+    const acc = accountApi.account;
+    const screen = el('div', { class: 'screen screen-account' });
+    const header = el(
+      'div',
+      { class: 'panel-head' },
+      this.btn(this.uiT('nav.back'), 'btn-ghost btn-sm', () => this.show('title')),
+      el('div', { class: 'panel-title' },
+        el('h2', {}, ja ? 'アカウント' : 'ACCOUNT'),
+        el('span', {}, ja ? 'メール連携・クラウドセーブ・特典' : 'EMAIL LINK · CLOUD SAVE · PERKS'),
+      ),
+      el('div', { class: 'panel-head-right' },
+        el('span', { class: `chip ${acc ? 'chip-cyan' : ''}` }, acc ? (ja ? '連携済み' : 'LINKED') : (ja ? '未連携' : 'GUEST')),
+      ),
+    );
+    const wrap = el('div', { class: 'account-wrap' });
+
+    if (!acc) {
+      // ---- guest: login / register ----
+      wrap.appendChild(el('div', { class: 'account-card' },
+        el('div', { class: 'dash-card-label' }, ja ? 'メールアドレス連携' : 'EMAIL LINK'),
+        el('p', { class: 'account-note' },
+          ja
+            ? 'アカウント連携でもらえる特典：登録時クレジット +2,000、クラウドセーブ（機種変更・再インストールでも進行を引き継ぎ）、フィードバック採用報酬の受け取り。'
+            : 'Link your email for perks: +2,000 credits on signup, cloud save (progress survives reinstalls / new devices), and feedback adoption rewards.'),
+        el('input', { class: 'ui-input', type: 'email', placeholder: 'pilot@example.com', id: 'acc-email' }),
+        el('input', { class: 'ui-input', type: 'password', placeholder: ja ? 'パスワード（6文字以上）' : 'Password (6+ chars)', id: 'acc-pass' }),
+        el('input', { class: 'ui-input', type: 'text', placeholder: ja ? 'パイロット名（任意）' : 'Pilot name (optional)', id: 'acc-name' }),
+        el('div', { class: 'account-btns' },
+          this.btn(ja ? 'ログイン' : 'LOG IN', 'btn-primary', () => {
+            const email = (wrap.querySelector('#acc-email') as HTMLInputElement).value.trim();
+            const password = (wrap.querySelector('#acc-pass') as HTMLInputElement).value;
+            void accountApi.login(email, password)
+              .then(() => { toast(this.root, ja ? 'ログインしました' : 'Logged in', 'good'); this.show('account'); })
+              .catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+          }),
+          this.btn(ja ? '新規登録' : 'REGISTER', 'btn-secondary', () => {
+            const email = (wrap.querySelector('#acc-email') as HTMLInputElement).value.trim();
+            const password = (wrap.querySelector('#acc-pass') as HTMLInputElement).value;
+            const name = (wrap.querySelector('#acc-name') as HTMLInputElement).value.trim();
+            void accountApi.register(email, password, name || a.profile.data.name || 'PILOT')
+              .then(() => { toast(this.root, ja ? '登録完了！特典を受け取りました' : 'Registered — perk granted!', 'good'); this.show('account'); })
+              .catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+          }),
+        ),
+        el('div', { class: 'account-status', id: 'acc-status' },
+          accountApi.online ? '' : (ja ? 'サーバーに接続できません（オフライン？）' : 'Server unreachable (offline?)')),
+      ));
+    } else {
+      // ---- linked account ----
+      wrap.appendChild(el('div', { class: 'account-card' },
+        el('div', { class: 'dash-card-label' }, ja ? '連携中のアカウント' : 'LINKED ACCOUNT'),
+        el('div', { class: 'account-id' },
+          el('b', {}, acc.name || acc.email),
+          el('span', {}, acc.email),
+        ),
+        el('div', { class: 'account-meta' },
+          ja ? `登録日 ${new Date(acc.createdAt).toLocaleDateString()}` : `Member since ${new Date(acc.createdAt).toLocaleDateString()}`,
+          acc.saveUpdatedAt ? (ja ? ` · クラウドセーブ ${new Date(acc.saveUpdatedAt).toLocaleString()}` : ` · cloud save ${new Date(acc.saveUpdatedAt).toLocaleString()}`) : '',
+        ),
+      ));
+
+      // rewards
+      const rewards = acc.rewards ?? [];
+      wrap.appendChild(el('div', { class: 'account-card' },
+        el('div', { class: 'dash-card-label' }, ja ? `特典・報酬（${rewards.filter((r) => !r.claimed).length}件未受取）` : `REWARDS (${rewards.filter((r) => !r.claimed).length} unclaimed)`),
+        rewards.length
+          ? el('div', { class: 'account-rewards' },
+              ...rewards.map((r) => el('div', { class: `account-reward${r.claimed ? ' claimed' : ''}` },
+                el('div', { class: 'ar-info' },
+                  el('b', {}, `+${r.amount.toLocaleString()} ${ja ? 'クレジット' : 'CREDITS'}`),
+                  el('span', {}, r.label),
+                ),
+                r.claimed
+                  ? el('span', { class: 'chip' }, ja ? '受取済み' : 'CLAIMED')
+                  : this.btn(ja ? '受け取る' : 'CLAIM', 'btn-secondary btn-xs', () => {
+                      void accountApi.claimReward(r.id).then((rw) => {
+                        a.profile.data.credits += rw.amount;
+                        a.profile.save();
+                        a.onProfileChanged?.();
+                        toast(this.root, `+${rw.amount.toLocaleString()} ${ja ? 'クレジット獲得！' : 'credits!'}`, 'good');
+                        void accountApi.refresh().then(() => { if (this.screen === 'account') this.show('account'); });
+                      }).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+                    }),
+              )),
+            )
+          : el('p', { class: 'account-note' }, ja ? 'まだ特典はありません。フィードバックが採用されると報酬が届きます。' : 'No rewards yet — adopted feedback grants credits.'),
+      ));
+
+      // cloud save
+      wrap.appendChild(el('div', { class: 'account-card' },
+        el('div', { class: 'dash-card-label' }, ja ? 'クラウドセーブ' : 'CLOUD SAVE'),
+        el('p', { class: 'account-note' },
+          ja
+            ? '進行データ全体をサーバーに保存します。機種変更・再インストール後に復元できます。'
+            : 'Backs up your entire save (profile, loadouts, progression) to the server for new devices / reinstalls.'),
+        el('div', { class: 'account-btns' },
+          this.btn(ja ? '今すぐクラウドに保存' : 'SAVE TO CLOUD', 'btn-secondary', () => {
+            void accountApi.pushSave()
+              .then((t) => { toast(this.root, ja ? 'クラウドに保存しました' : 'Saved to cloud', 'good'); void accountApi.refresh().then(() => { if (this.screen === 'account') this.show('account'); }); })
+              .catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+          }),
+          this.btn(ja ? 'クラウドから復元' : 'RESTORE CLOUD', 'btn-ghost', () => {
+            void accountApi.pullSave().then((r) => {
+              if (!r.data) { toast(this.root, ja ? 'クラウドセーブはまだありません' : 'No cloud save yet', 'warn'); return; }
+              if (!window.confirm(ja ? 'ローカルの進行データをクラウドの内容で上書きします。よろしいですか？' : 'Overwrite local progress with the cloud save?')) return;
+              AccountApi.restoreSave(r.data);
+              toast(this.root, ja ? '復元しました——再読み込みします' : 'Restored — reloading', 'good');
+              setTimeout(() => location.reload(), 600);
+            }).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+          }),
+        ),
+      ));
+
+      wrap.appendChild(el('div', { class: 'account-card account-actions' },
+        this.btn('FEEDBACK ▸', 'btn-secondary btn-wide', () => this.show('feedback'), ja ? 'ご意見・ご要望を送る' : 'Send feedback'),
+        this.btn(ja ? 'ログアウト' : 'LOG OUT', 'btn-ghost btn-wide', () => {
+          void accountApi.logout().then(() => this.show('account'));
+        }),
+      ));
+    }
+
+    screen.append(header, wrap);
+    return screen;
+  }
+
+  // =========================================================================
+  // FEEDBACK — suggestions & bug reports; adopted ideas grant rewards
+  // =========================================================================
+
+  private buildFeedback(): HTMLElement {
+    const a = this.actions;
+    const ja = a.settings.data.language === 'ja';
+    const screen = el('div', { class: 'screen screen-feedback' });
+    const header = el(
+      'div',
+      { class: 'panel-head' },
+      this.btn(this.uiT('nav.back'), 'btn-ghost btn-sm', () => this.show(accountApi.account ? 'account' : 'title')),
+      el('div', { class: 'panel-title' },
+        el('h2', {}, ja ? 'フィードバック' : 'FEEDBACK'),
+        el('span', {}, ja ? 'ご意見・不具合報告——採用で報酬' : 'SUGGESTIONS & BUGS — REWARDS FOR ADOPTED IDEAS'),
+      ),
+      el('div', { class: 'panel-head-right' },
+        accountApi.account ? el('span', { class: 'chip chip-cyan' }, accountApi.account.email) : null,
+      ),
+    );
+    const wrap = el('div', { class: 'account-wrap' });
+
+    wrap.appendChild(el('div', { class: 'account-card' },
+      el('div', { class: 'dash-card-label' }, ja ? 'メッセージを送る' : 'SEND A MESSAGE'),
+      el('p', { class: 'account-note' },
+        ja
+          ? '採用されたアイデアにはクレジット報酬が届きます（アカウント連携が必要）。不具合報告も歓迎です。'
+          : 'Adopted ideas earn credit rewards (account link required). Bug reports welcome too.'),
+      el('select', { class: 'ui-input', id: 'fb-cat' },
+        el('option', { value: 'IDEA' }, ja ? 'アイデア・要望' : 'IDEA / SUGGESTION'),
+        el('option', { value: 'BUG' }, ja ? '不具合報告' : 'BUG REPORT'),
+        el('option', { value: 'OTHER' }, ja ? 'その他' : 'OTHER'),
+      ),
+      el('textarea', {
+        class: 'ui-input fb-text', id: 'fb-text', rows: '5', maxlength: '2000',
+        placeholder: ja ? '詳しく教えてください（再現手順・期待する動作など）' : 'Tell us more (steps to reproduce, expected behavior...)',
+      }),
+      el('div', { class: 'account-btns' },
+        this.btn(ja ? '送信する' : 'SUBMIT', 'btn-primary', () => {
+          const text = (wrap.querySelector('#fb-text') as HTMLTextAreaElement).value.trim();
+          const category = (wrap.querySelector('#fb-cat') as HTMLSelectElement).value;
+          if (text.length < 5) { toast(this.root, ja ? 'もう少し詳しく入力してください' : 'Please write a bit more', 'warn'); return; }
+          void accountApi.sendFeedback(text, category, a.profile.data.name || 'PILOT')
+            .then(() => {
+              toast(this.root, ja ? '送信しました——ありがとうございます！' : 'Sent — thank you!', 'good');
+              (wrap.querySelector('#fb-text') as HTMLTextAreaElement).value = '';
+              if (accountApi.account) void accountApi.myFeedback().then((list) => { if (this.screen === 'feedback') this.show('feedback'); });
+            })
+            .catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+        }),
+        !accountApi.account
+          ? this.btn(ja ? 'アカウント連携で報酬対象に' : 'LINK ACCOUNT FOR REWARDS', 'btn-ghost', () => this.show('account'))
+          : null,
+      ),
+    ));
+
+    if (accountApi.account) {
+      const listBox = el('div', { class: 'account-card', id: 'fb-list' },
+        el('div', { class: 'dash-card-label' }, ja ? 'あなたのフィードバック' : 'YOUR FEEDBACK'),
+        el('p', { class: 'account-note' }, ja ? '読み込み中…' : 'Loading…'),
+      );
+      wrap.appendChild(listBox);
+      void accountApi.myFeedback().then((list) => {
+        if (this.screen !== 'feedback') return;
+        clear(listBox);
+        listBox.appendChild(el('div', { class: 'dash-card-label' }, ja ? 'あなたのフィードバック' : 'YOUR FEEDBACK'));
+        if (!list.length) {
+          listBox.appendChild(el('p', { class: 'account-note' }, ja ? 'まだ送信はありません。' : 'Nothing submitted yet.'));
+          return;
+        }
+        for (const f of list as FeedbackItem[]) {
+          const adopted = f.status === 'adopted';
+          listBox.appendChild(el('div', { class: `fb-item${adopted ? ' adopted' : ''}` },
+            el('div', { class: 'fb-item-head' },
+              el('span', { class: `chip ${adopted ? 'chip-cyan' : ''}` }, f.category),
+              el('span', { class: 'fb-date' }, new Date(f.createdAt).toLocaleDateString()),
+              adopted ? el('span', { class: 'chip chip-cyan' }, ja ? '採用！報酬あり' : 'ADOPTED — REWARD!') : el('span', { class: 'chip' }, ja ? '検討中' : 'UNDER REVIEW'),
+            ),
+            el('div', { class: 'fb-item-text' }, f.text),
+            adopted ? el('div', { class: 'account-note' }, ja ? '報酬はアカウント画面の「特典・報酬」から受け取れます。' : 'Claim your reward under ACCOUNT → REWARDS.') : null,
+          ));
+        }
+      });
     }
 
     screen.append(header, wrap);

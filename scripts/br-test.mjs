@@ -144,31 +144,34 @@ const shardOk = await G((i) => {
 const resNow = await G(() => window.__magnetBreak.match.local.battleRes);
 check('shard magnet-gather grants RES', typeof resNow === 'number' && resNow >= chestRes.res, `res=${resNow}`);
 
-// ---- build: grant res, stand on the ground, pitch down-forward, place a floor ----
+// ---- build: grant res, stand on open ground, pitch down-forward, place a floor ----
 const buildRes = await G(() => {
   const m = window.__magnetBreak.match;
   const lp = m.local;
   lp.battleRes = 100;
   lp.battleBuild = 1; // FLOOR — places on the terrain hit point
-  // make sure we're standing on the ground (not inside the opened chest spot)
-  const chests = m.built.result.chests;
-  let cx = lp.position.x, cz = lp.position.z;
-  // nudge away from any chest so tryInteract doesn't re-open one
-  for (const c of chests) {
-    if (Math.hypot(c[0] - cx, c[2] - cz) < 4) { cx += 4; cz += 4; }
-  }
-  // find ground height via a downward raycast
   const eye = lp.getEyePosition(new lp.position.constructor());
   const down = new lp.position.constructor(0, -1, 0);
-  const gh = m.physics.raycast(eye, down, 60, lp.collider);
-  lp.position.set(cx, (gh ? gh.point.y : lp.position.y) + 0.9, cz);
-  lp.prevPosition.copy(lp.position);
-  lp.velocity.set(0, 0, 0);
-  lp.pitch = -0.5;
-  const before = m.mode.structs.length;
-  const ok = m.mode.tryInteract(lp);
+  // try a few spots: a drop point + the current spot — the denser cover means
+  // the first ray can legitimately hit a wall, so rotate until one lands.
+  const spots = [lp.position.x, lp.position.z];
+  const dps = m.built.result.dropPoints ?? [];
+  for (let i = 0; i < 6; i++) spots.push(dps[(i * 17 + 3) % dps.length].pos[0] + 2.5, dps[(i * 17 + 3) % dps.length].pos[2] + 2.5);
+  for (let s = 0; s < spots.length; s += 2) {
+    const cx = spots[s], cz = spots[s + 1];
+    const gh = m.physics.raycast(eye.set(cx, lp.position.y + 30, cz), down, 80, lp.collider);
+    if (!gh) continue;
+    lp.position.set(cx, gh.point.y + 0.9, cz);
+    lp.prevPosition.copy(lp.position);
+    lp.velocity.set(0, 0, 0);
+    lp.pitch = -0.45;
+    lp.yaw = 0.3;
+    const before = m.mode.structs.length;
+    m.mode.tryInteract(lp);
+    if (m.mode.structs.length > before) { lp.pitch = 0; return { ok: true, before, after: m.mode.structs.length, built: lp.battleBuilt, res: lp.battleRes, spot: s / 2 }; }
+  }
   lp.pitch = 0;
-  return { ok, before, after: m.mode.structs.length, built: lp.battleBuilt, res: lp.battleRes };
+  return { ok: false, before: 0, after: m.mode.structs.length, built: lp.battleBuilt, res: lp.battleRes };
 });
 check('build piece places + costs RES', buildRes.ok === true && buildRes.after === buildRes.before + 1 && buildRes.res < 100,
   JSON.stringify(buildRes));

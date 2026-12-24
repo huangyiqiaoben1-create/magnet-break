@@ -48,6 +48,8 @@ export interface ModeHost {
   storyCourse?: import('../story/StageCourse').StageCourse | null;
   /** UI language ('ja' | 'en') for localized mode text. */
   lang?: string;
+  /** BATTLE ROYALE two-team variant (team-biased drop zones). */
+  brTeams?: boolean;
   /** BATTLE ROYALE: grant a weapon id into a slot (chest loot). Implemented by Match. */
   grantWeapon?(p: Player, weaponId: import('../../shared/types').WeaponId, slot: 0 | 1): void;
 }
@@ -2101,10 +2103,25 @@ class BattleroyaleMode implements ModeRuntime {
     this.zone.ncz = this.zone.cz;
     this.zone.nr = this.zone.r;
 
+    // TEAM ROYALE: each squad deploys toward its own half so rail lines exit
+    // toward home territory instead of crossing the whole island.
+    const allIdx = pts.map((_, i) => i);
+    const northIdx: number[] = [];
+    const southIdx: number[] = [];
+    pts.forEach((pt, i) => (pt.pos[2] < this.zone.cz ? northIdx : southIdx).push(i));
+    const teamPools: [number[], number[]] = [northIdx.length ? northIdx : allIdx, southIdx.length ? southIdx : allIdx];
+    const poolCursor: [number, number] = [0, 0];
+
     for (const p of host.players) {
       let idx: number;
-      if (p.isBot) idx = humans + botIdx++;
-      else idx = humanIdx++;
+      if (host.brTeams === true) {
+        const pool = teamPools[p.team === 1 ? 1 : 0];
+        idx = pool[poolCursor[p.team === 1 ? 1 : 0]++ % pool.length];
+      } else {
+        if (p.isBot) idx = humans + botIdx++;
+        else idx = humanIdx++;
+        idx = idx % Math.max(1, pts.length);
+      }
       const pt = pts[idx % Math.max(1, pts.length)];
       if (!pt) continue;
       p.battleDrop = idx % Math.max(1, pts.length);
@@ -2148,7 +2165,15 @@ class BattleroyaleMode implements ModeRuntime {
   onLateJoin(p: Player): void {
     const pts = this.host.mapResult.dropPoints ?? [];
     if (!pts.length) return;
-    const idx = Math.floor(Math.random() * pts.length);
+    let idx: number;
+    if (this.host.brTeams === true) {
+      // team royale drop-ins land toward their own half
+      const pool = pts.map((pt, i) => ({ pt, i })).filter(({ pt }) => (pt.pos[2] < this.zone.cz) === (p.team !== 1));
+      const pick = pool.length ? pool[Math.floor(Math.random() * pool.length)] : { i: Math.floor(Math.random() * pts.length) };
+      idx = pick.i;
+    } else {
+      idx = Math.floor(Math.random() * pts.length);
+    }
     const pt = pts[idx];
     p.battleDrop = idx;
     p.battleRes = 10;

@@ -4,3 +4,4 @@ test-output/
 *.log
 FO*.mp4
 .DS_Store
+server/data/

@@ -49,7 +49,7 @@ export const PLAYER = {
   maxHealth: 100,
   regenDelay: 6.0,
   regenRate: 15,
-  respawnTime: 4.0,
+  respawnTime: 2.6,
   spawnProtection: 2.2,
   stepHeight: 0.52,
   wallClingSpeed: 7,

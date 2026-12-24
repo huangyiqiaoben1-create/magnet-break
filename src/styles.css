@@ -7376,3 +7376,29 @@ body.reduce-motion .story-detail-ov { transition: none; }
   background: rgba(128, 224, 243, 0.14);
   border-color: rgba(128, 224, 243, 0.55);
 }
+
+/* account / feedback screens */
+.account-wrap { max-width: 640px; margin: 0 auto; padding: 18px 8px 60px; display: flex; flex-direction: column; gap: 14px; }
+.account-card { background: rgba(10, 20, 34, 0.82); border: 1px solid rgba(128, 224, 243, 0.16); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+.account-card.account-actions { flex-direction: row; gap: 10px; }
+.account-note { color: rgba(210, 230, 245, 0.72); font-size: 13px; line-height: 1.55; margin: 0; }
+.account-id { display: flex; flex-direction: column; gap: 2px; }
+.account-id b { font-size: 18px; color: #dff6ff; }
+.account-id span { color: rgba(160, 200, 225, 0.75); font-size: 13px; }
+.account-meta { color: rgba(160, 200, 225, 0.65); font-size: 12px; }
+.account-btns { display: flex; gap: 10px; flex-wrap: wrap; }
+.account-status { color: rgba(255, 200, 120, 0.85); font-size: 12px; min-height: 14px; }
+.account-rewards { display: flex; flex-direction: column; gap: 8px; }
+.account-reward { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid rgba(128, 224, 243, 0.2); border-radius: 8px; background: rgba(128, 224, 243, 0.05); }
+.account-reward.claimed { opacity: 0.55; }
+.account-reward .ar-info { display: flex; flex-direction: column; }
+.account-reward .ar-info b { color: #9bf6ff; font-size: 14px; }
+.account-reward .ar-info span { color: rgba(190, 220, 240, 0.7); font-size: 12px; }
+.ui-input { background: rgba(6, 14, 24, 0.9); border: 1px solid rgba(128, 224, 243, 0.25); border-radius: 8px; color: #e8f6ff; padding: 10px 12px; font-size: 14px; font-family: inherit; width: 100%; box-sizing: border-box; }
+.ui-input:focus { outline: none; border-color: rgba(128, 224, 243, 0.6); }
+.fb-text { resize: vertical; min-height: 110px; }
+.fb-item { border: 1px solid rgba(128, 224, 243, 0.14); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.fb-item.adopted { border-color: rgba(90, 230, 160, 0.45); background: rgba(90, 230, 160, 0.06); }
+.fb-item-head { display: flex; gap: 8px; align-items: center; }
+.fb-date { color: rgba(160, 200, 225, 0.6); font-size: 11px; margin-left: auto; }
+.fb-item-text { color: rgba(215, 235, 248, 0.85); font-size: 13px; line-height: 1.5; white-space: pre-wrap; }

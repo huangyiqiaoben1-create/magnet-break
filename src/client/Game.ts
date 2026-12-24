@@ -14,6 +14,7 @@ import { saveSystem } from './core/SaveSystem';
 import { Match } from './match/Match';
 import { RemoteMatch } from './match/RemoteMatch';
 import { NetClient } from './net/NetClient';
+import { accountApi } from './net/Account';
 import type { NetLoadout, NetPracticePose, OnlineStartMsg } from '../shared/net';
 import { Hud } from './ui/Hud';
 import { LabOverlay } from './ui/LabOverlay';
@@ -174,6 +175,14 @@ export class Game implements UIActions {
 
     this.ui = new UIManager(this.uiRoot, this);
     this.ui.show('title');
+
+    // Account: restore session; while logged in, periodically push a cloud save.
+    void accountApi.restore();
+    setInterval(() => {
+      if (accountApi.account && !this.match && !this.remoteMatch) {
+        void accountApi.pushSave().catch(() => { /* offline */ });
+      }
+    }, 90000);
 
     this.lockHint = el('div', { class: 'lock-hint', id: 'lock-hint' }, 'クリックでマウスをキャプチャ  ·  CLICK TO CAPTURE MOUSE');
     this.uiRoot.appendChild(this.lockHint);

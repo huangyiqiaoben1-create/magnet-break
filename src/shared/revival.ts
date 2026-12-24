@@ -59,9 +59,9 @@ export interface RevivalLayout {
 export const REVIVAL_TIMING = {
   /** brief death-cam beat before the energy pipeline begins */
   preDeath: 1.05,
-  prep: 0.6,
+  prep: 0.4,
   /** auto-confirm countdown for human players while selecting a rail */
-  select: 3,
+  select: 2.2,
   /** rail travel speed (world units / second) */
   railSpeed: 26,
   /** base exit-flight duration (scaled by distance) */

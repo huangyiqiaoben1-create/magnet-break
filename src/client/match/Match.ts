@@ -611,6 +611,7 @@ export class Match {
       spawnAdds: (count, wave) => this.spawnAdds(count, wave),
       storyCourse: this.storyCourse,
       lang: this.deps.settings.language,
+      brTeams: config.battle?.teams === true,
     };
     this.mode = createMode(config.mode, this.modeHost);
 
