@@ -5088,6 +5088,7 @@ const cityLamp = (b: MapBuilder, x: number, z: number, color: number, disposable
   halo.position.set(x, 4.45, z);
   halo.rotation.x = Math.PI / 2;
   b.root.add(halo);
+  b.staticCyl(x, 2.3, z, 2.3, 0.14);
 };
 
 /** Plaza bench with backrest. */
@@ -5108,6 +5109,7 @@ const cityBench = (b: MapBuilder, x: number, z: number, rotY: number): void => {
   g.rotation.y = rotY;
   g.traverse((o) => { o.userData.mbStatic = true; });
   b.root.add(g);
+  b.staticBox(x, 0.45, z, 0.95, 0.45, 0.3, rotY);
 };
 
 /** Square planter with a glowing shrub. */
@@ -5131,6 +5133,7 @@ const cityBillboard = (b: MapBuilder, x: number, z: number, rotY: number, text: 
   b.cyl(0.09, 0.14, 3.4, x, 1.7, z, m.darkMetal, 8);
   const sign = b.sign(text, sub, x, 4.6, z, 7.5, 1.9, rotY, color);
   sign.userData.mbDynamic = true;
+  b.staticCyl(x, 1.7, z, 1.7, 0.16);
   void disposables;
 };
 
@@ -5263,11 +5266,12 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
   // reception desk + side holo columns + ceiling light ring
   b.box(4.5, 1.05, 0.9, 21.5, 0.53, -21, m.panelDark, { rounded: 0.1 });
   b.glowStrip(21.5, 1.12, -20.6, 4.5, 0.06, 0.06);
-  for (const hx of [19, 33]) {
+  for (const hx of [20.5, 31.5]) {
     const col = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.45, 4.4, 10, 1, true), m.glass);
     col.position.set(hx, 2.2, -28.5);
     col.userData.mbStatic = true;
     b.root.add(col);
+    b.staticCyl(hx, 2.2, -28.5, 2.2, 0.42);
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.12, 10), new THREE.MeshBasicMaterial({ color: 0xb46bff, toneMapped: false }));
     cap.position.set(hx, 4.45, -28.5);
     b.root.add(cap);
