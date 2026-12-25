@@ -250,7 +250,7 @@ export const ARSENAL: ArsenalItem[] = [
 
   // WARHAMMER (hammer chassis, charge nuke)
   W('warhammer', 'anvil', 'WH-1 ANVIL', 'ダブリューエイチワン アンビル', { damage: 1.3, fireRate: 1.2, range: 1.0 }, { barrel: 0.7, fins: 0, panels: 2, core: 0.8, shape: 1 }, 0xffd27a, 0xfff0c0, '溜めた一撃が戦場を割る。'),
-  W('warhammer', 'meteor', 'WH-4 METEOR', 'ダブリューエイチフォー メテオ', { damage: 1.6, fireRate: 1.4, range: 1.1 }, { barrel: 0.9, fins: 4, panels: 3, core: 0.9, shape: 1 }, 0xff4d8d, 0xffb3d0, '最大の破壊力を持つ槌。'),
+  W('warhammer', 'meteor', 'WH-4 TYPHOON', 'ダブリューエイチフォー タイフーン・フォール', { damage: 0.9, fireRate: 1.2, range: 1.0 }, { barrel: 0.9, fins: 4, panels: 3, core: 0.9, shape: 1 }, 0xff4d8d, 0xffb3d0, '誰にも止められない嵐となる。強力な叩きつけは地面を揺らす。'),
   W('warhammer', 'seismic', 'WH-7 SEISMIC', 'ダブリューエイチセブン サイミック', { damage: 1.4, range: 1.2, fireRate: 1.1 }, { barrel: 0.8, fins: 2, panels: 2, core: 0.75, shape: 3 }, 0xb46bff, 0xe0ccff, '地震を起こすような一撃。'),
   W('warhammer', 'judgment', 'WH-9 JUDGMENT', 'ダブリューエイチナイン ジャッジメント', { damage: 1.5, fireRate: 1.3, range: 0.9 }, { barrel: 0.75, fins: 3, panels: 3, core: 0.85, shape: 1 }, 0xff6b8a, 0xffd0d0, '断罪の一撃。'),
 ];
@@ -335,7 +335,7 @@ export const ARSENAL_SKINS: Record<ArsenalClassId, ArsenalSkin[]> = {
   ],
   warhammer: [
     SKIN('warhammer_std', 'STANDARD', '標準', {}, 0xffd27a, 0xfff0c0),
-    SKIN('warhammer_meteor', 'METEOR', 'メテオ', { fins: 5, panels: 3, core: 0.9, shape: 1 }, 0xff4d8d, 0xffb3d0),
+    SKIN('warhammer_meteor', 'TYPHOON', 'タイフーン', { fins: 5, panels: 3, core: 0.9, shape: 1 }, 0xff4d8d, 0xffb3d0),
     SKIN('warhammer_tide', 'TIDE', 'タイド', { fins: 1, panels: 2, barrel: 0.8, shape: 3 }, 0x6fd8ff, 0xbfe8ff),
   ],
 };

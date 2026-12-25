@@ -22,6 +22,30 @@ const MATS = {
 
 const mz = (g: THREE.Group, x: number, y: number, z: number): void => { g.userData.muzzle = v(x, y, z); };
 
+/** Small engraved maker's mark — a lit plate with lettered text, used for
+ *  signature details like the "ES" stamp on TYPHOON FALL. */
+const engrave = (g: THREE.Group, text: string, w: number, h: number, x: number, y: number, z: number): void => {
+  const cv = document.createElement('canvas');
+  cv.width = 128;
+  cv.height = 64;
+  const c = cv.getContext('2d');
+  if (c) {
+    c.clearRect(0, 0, 128, 64);
+    c.font = 'bold 40px monospace';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillStyle = 'rgba(200,235,255,0.95)';
+    c.fillText(text, 64, 34);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  const plate = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, h),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }),
+  );
+  plate.position.set(x, y, z);
+  g.add(plate);
+};
+
 // shared gun furniture -------------------------------------------------------
 const gripAt = (g: THREE.Group, z: number, len = 0.15): void => {
   g.add(box(0.06, len, 0.08, rubber(), 0, -len / 2 - 0.02, z));
@@ -678,12 +702,23 @@ const forgeWarhammer = (g: THREE.Group, vIdx: number, a: number, m: ArsenalModel
       g.add(box(0.35 * head, 0.05, 0.25 * head, glowDim(a), 0, 0.2 - 0.11 * head, 0.5));
       g.add(torus(0.07, 0.015, glow(a), 0, 0.32 * head, 0.5));
       break;
-    case 1: // WH-4 METEOR — colossal head
+    case 1: {
+      // WH-4 TYPHOON FALL — colossal storm head ringed by the typhoon eye,
+      // small "ES" maker's stamp on the striking face
       hw = 0.26 * head;
       g.add(box(hw * 2, hw * 1.7, hw * 2, MATS.dark(), 0, 0.22, 0.55));
       g.add(box(hw * 2.1, 0.05, hw * 2.1, glow(a), 0, 0.22 + hw * 0.85, 0.55));
       for (const sx of [-1, 1]) g.add(box(0.05, hw * 1.6, hw * 2, glowDim(a), sx * hw, 0.22, 0.55));
+      // storm-eye rings around the head
+      for (let i = 0; i < 2; i++) {
+        const ring = torus(hw * (1.45 + i * 0.3), 0.012, i === 0 ? glow(a) : glowDim(a), 0, 0.22, 0.55 - hw * 0.5 - i * 0.08);
+        ring.rotation.x = Math.PI / 2;
+        g.add(ring);
+      }
+      // "ES" stamp on the striking face
+      engrave(g, 'ES', 0.085, 0.042, 0, 0.22, 0.55 + hw + 0.004);
       break;
+    }
     case 2: // WH-7 SEISMIC — wide shock head + ground fins
       g.add(box(0.4 * head, 0.18 * head, 0.2 * head, body(), 0, 0.2, 0.5));
       for (let i = 0; i < 5; i++) {

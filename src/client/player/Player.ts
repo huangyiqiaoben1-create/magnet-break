@@ -65,6 +65,8 @@ export class Player {
   invuln = 0;
   timeSinceDamage = 99;
   timeSinceEnergyUse = 99;
+  /** seconds during which magnet energy cannot regenerate (TYPHOON FALL fumble) */
+  energyLockout = 0;
 
   grounded = false;
   sliding = false;
@@ -321,7 +323,8 @@ export class Player {
 
   regenEnergy(dt: number): void {
     this.timeSinceEnergyUse += dt;
-    if (this.timeSinceEnergyUse > MAGNET.regenDelay) {
+    this.energyLockout = Math.max(0, this.energyLockout - dt);
+    if (this.energyLockout <= 0 && this.timeSinceEnergyUse > MAGNET.regenDelay) {
       this.energy = Math.min(MAGNET.maxEnergy, this.energy + MAGNET.regen * dt);
     }
   }
@@ -403,6 +406,7 @@ export class Player {
     this.invuln = PLAYER.spawnProtection;
     this.timeSinceDamage = 99;
     this.timeSinceEnergyUse = 99;
+    this.energyLockout = 0;
     this.respawnTimer = 0;
     this.airJumpUsed = false;
     this.sliding = false;

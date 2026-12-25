@@ -378,7 +378,7 @@ export class BotController {
     if (rstats?.automatic === true) v2auto = true;
     if (rstats?.automatic === false || rb?.freeFire) { v2auto = false; v2charge = false; }
     if (rb?.charge || rb?.converge) { v2charge = true; v2auto = false; }
-    if (mb?.guard || mb?.chargePunch || mb?.dash || mb?.leap || mb?.spinDash || mb?.pointStrike || mb?.diveSlam || prof?.blade) {
+    if (mb?.guard || mb?.chargePunch || mb?.dash || mb?.leap || mb?.spinDash || mb?.pointStrike || mb?.diveSlam || mb?.typhoon || prof?.blade) {
       v2charge = true; v2auto = false;
     }
     let wantFire = false;
@@ -426,6 +426,7 @@ export class BotController {
             : mb?.leap ? 1.1
             : mb?.dash ? 1.0
             : mb?.spinDash ? 0.85
+            : mb?.typhoon ? 0.7
             : rb?.converge ? 0.55
             : targetDist < 4.4 ? 0.93 : 0.5;
           if (this.holdTime >= need) {

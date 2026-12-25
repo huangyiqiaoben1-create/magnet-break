@@ -248,6 +248,46 @@ console.log('== BLADE rework — magnetic splatana ==');
   });
   check('SPLATANA air attack uses airSlash anim', kind === 'airSlash', String(kind));
 }
+console.log('== TYPHOON FALL (warhammer_meteor) ==');
+{
+  const r = await profRun('hammer', 'warhammer_meteor', 0, 4, 12); // tap: weak swing
+  check('TYPHOON tap swings', r.statShots > 0 || r.meleeT > 0 || r.kick > 0, JSON.stringify(r));
+}
+{
+  const r = await profRun('hammer', 'warhammer_meteor', 50, 0, 80); // hold→release→spin→auto FALL
+  check('TYPHOON spin resolves into slam', r.meleeT > 0 || r.kick > 0, JSON.stringify(r));
+}
+{
+  // held all the way through the spin → storm collapses: magnet -50, regen
+  // locked for 5s, and no slam is produced
+  const res = await G(() => {
+    const m = window.__magnetBreak.match;
+    const me = m.local;
+    me.arsenalPick = { main: 'warhammer_meteor', sub: 'warhammer_anvil' };
+    me.weapon = 'hammer'; me.secondary = 'hammer'; me.activeSlot = 0;
+    m.weapons.resetPlayer(me);
+    me.alive = true; me.invuln = 9999;
+    me.energy = 100; me.energyLockout = 0;
+    const THREE_V = me.position.constructor;
+    const dir = new THREE_V(0, 0, 1);
+    const aimInfo = { dir, aimPoint: me.chestPosition.clone().add(new THREE_V(0, 0, 10)), hasAimPoint: true, aiming: false, scoped: false };
+    const shotsBefore = me.stats.shotsFired;
+    for (let i = 0; i < 130; i++) {
+      m.weapons.tick(me, {
+        fireHeld: true, firePressed: i === 0, fireReleased: false,
+        altHeld: false, altPressed: false, reloadPressed: false,
+      }, aimInfo, 1 / 60);
+      m.projectiles.update(1 / 60, m.time);
+      m.gadgets.setTime(m.time); m.gadgets.update(1 / 60);
+      m.time += 1 / 60;
+    }
+    const rt = m.weapons.ensure(me)[0];
+    const out = { energy: me.energy, lockout: me.energyLockout, shots: me.stats.shotsFired - shotsBefore, spin: rt.typhoonSpin, meleeT: rt.meleeT };
+    me.arsenalPick = undefined;
+    return out;
+  });
+  check('TYPHOON held spin fumbles (energy-50, lockout, storm re-spins)', res.energy <= 55 && res.lockout >= 4.5 && res.shots === 0 && res.spin > 0, JSON.stringify(res));
+}
 console.log('== SUB gadgets (alt fire) ==');
 for (const s of SUBS) {
   const r = await G((sid) => {

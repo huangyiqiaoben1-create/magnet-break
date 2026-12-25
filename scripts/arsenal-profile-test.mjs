@@ -71,6 +71,7 @@ try {
     if (rb?.deploy && rb.deploy !== 'flakzone' && rb.deploy !== 'drone') badStats.push(`${item.id}: bad deploy ${rb.deploy}`);
     if (mb?.throwReturn && !(mb.throwReturn.speed > 0 && mb.throwReturn.damageMult > 0)) badStats.push(`${item.id}: bad throwReturn`);
     if (mb?.pointStrike && !(mb.pointStrike.radius > 0 && mb.pointStrike.mult > 0)) badStats.push(`${item.id}: bad pointStrike`);
+    if (mb?.typhoon && !(mb.typhoon.spinTime > 0 && mb.typhoon.spinStart >= 0 && mb.typhoon.directDamage > 0 && mb.typhoon.slamRadius > 0 && mb.typhoon.fumbleCost > 0)) badStats.push(`${item.id}: bad typhoon`);
   }
   check('64 items resolve to valid MAIN + sane merged params', badStats.length === 0, badStats.slice(0, 5).join(' | '));
   check('melee/ranged split covers all items', meleeCount + rangedCount === 64, `${meleeCount} melee / ${rangedCount} ranged`);
@@ -89,7 +90,7 @@ try {
       ['scythe_widow', (p) => p.melee?.behavior?.hookPull > 0],
       ['spear_trident', (p) => p.melee?.behavior?.tripleArc === true],
       ['warhammer_judgment', (p) => !!p.melee?.behavior?.pointStrike],
-      ['warhammer_meteor', (p) => p.melee?.behavior?.diveSlam === true],
+      ['warhammer_meteor', (p) => !!p.melee?.behavior?.typhoon && (p.melee?.behavior?.typhoon?.directDamage ?? 0) >= 50],
       ['spear_javelin', (p) => !!p.melee?.behavior?.throwReturn],
       ['gauntlet_breaker', (p) => p.melee?.behavior?.chargePunch === true],
       ['blade_edge', (p) => p.melee?.behavior?.guard === true],

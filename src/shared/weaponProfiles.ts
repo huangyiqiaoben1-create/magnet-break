@@ -68,6 +68,35 @@ export interface MeleeBehavior {
   wave?: boolean;
   /** extra forward impulse when the swing starts (piston/spark) */
   lunge?: number;
+  /** TYPHOON FALL: hold-to-spin storm hammer — dedicated kit (see WeaponSystem.tickTyphoon) */
+  typhoon?: TyphoonTuning;
+}
+
+/** TYPHOON FALL tuning. Tap = weak swing; hold = storm spin that keeps
+ *  turning after release; spin end or a second click = the FALL slam.
+ *  Holding all the way through the spin collapses the storm: magnet energy
+ *  is lost and regen is locked out — no slam. */
+export interface TyphoonTuning {
+  /** seconds of hold before the spin starts */
+  spinStart: number;
+  /** total spin duration in seconds */
+  spinTime: number;
+  /** seconds between spin contact ticks */
+  spinTick: number;
+  /** spin contact damage as a multiple of melee damage */
+  spinDamage: number;
+  /** weak splash damage of the FALL slam (absolute) */
+  slamDamage: number;
+  /** FALL slam splash radius */
+  slamRadius: number;
+  /** direct hammer-head hit damage before the missing-HP bonus (absolute) */
+  directDamage: number;
+  /** direct hit range — the 'hard to land' hammer connect */
+  directRadius: number;
+  /** magnet energy lost when the spin is held to the end */
+  fumbleCost: number;
+  /** seconds without magnet regen after a fumble */
+  fumbleLockout: number;
 }
 
 /** BLADE CLASS REWORK — MAGNETIC SPLATANA tuning. When present, the item
@@ -508,10 +537,15 @@ export const ARSENAL_PROFILES: Record<string, WeaponProfile> = Object.fromEntrie
     melee: M({ damage: 1.2 }, undefined, 'smash'),
   }),
   P('warhammer', 'meteor', {
-    role: 'AERIAL METEOR', gimmick: 'DIVE SLAM', rangeLabel: 'AIR', difficulty: 3,
-    melee: M({ damage: 1.5, startup: 0.3, recovery: 0.7, reach: 1.1, chargeTime: 0.7 },
-      { diveSlam: true }, 'smash'),
-    air: { damageMult: 1.3 },
+    role: 'STORM TYCOON', gimmick: 'SPIN → TYCOON FALL', rangeLabel: 'CLOSE', difficulty: 3,
+    melee: M({ damage: 0.35, reach: 0.6, startup: 0.12, active: 0.1, recovery: 0.4,
+        arc: 2.4, comboMax: 2, knockback: 8, launchPower: 12, chargeMult: 1.3, chargeTime: 1.1 },
+      { typhoon: {
+        spinStart: 0.18, spinTime: 1.5, spinTick: 0.3, spinDamage: 0.5,
+        slamDamage: 14, slamRadius: 5.2, directDamage: 60, directRadius: 2.0,
+        fumbleCost: 50, fumbleLockout: 5,
+      }, noCharge: true }, 'smash'),
+    air: { damageMult: 1.1 },
   }),
   P('warhammer', 'seismic', {
     role: 'GROUND WAVE', gimmick: 'DIRECTIONAL WAVE', rangeLabel: 'REACH', difficulty: 2,
