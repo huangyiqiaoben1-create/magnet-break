@@ -2256,6 +2256,21 @@ export class Game implements UIActions {
         }
       }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // A Rapier WASM panic poisons the shared physics world permanently —
+      // every later call throws "recursive use of an object". The only real
+      // recovery is a reload (profile/save data is already persisted).
+      if (/recursive use|unreachable|null pointer passed to rust/i.test(msg)) {
+        console.error('[MagnetBreak] FATAL physics panic — reloading', err);
+        try {
+          if (!sessionStorage.getItem('mb_physics_reload')) {
+            sessionStorage.setItem('mb_physics_reload', '1');
+            location.reload();
+            return;
+          }
+          // already reloaded once this session — don't loop; just log
+        } catch { /* storage unavailable — fall through to plain log */ }
+      }
       console.error('[MagnetBreak] frame error', err);
     }
     this.input.endFrame();
