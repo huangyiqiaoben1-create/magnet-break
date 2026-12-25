@@ -91,6 +91,8 @@ export interface MatchDeps {
   requestPause: () => void;
   /** ZERO CURRENT dialogue line callback (speaker + text). */
   onStorySay?: (who: string, text: string) => void;
+  /** CITYCORE: district terminal activated inside the city hub. */
+  onCityAction?: (id: string) => void;
 }
 
 export interface RadarBlip {
@@ -652,6 +654,7 @@ export class Match {
       grantWeapon: (p, weaponId, slot) => this.grantBattleWeapon(p, weaponId, slot),
       boom: (x, y, z, color, r) => this.pushNetEvent({ k: 'boom', x, y, z, color, r }),
       say: (who, text) => this.deps.onStorySay?.(who, text),
+      cityAction: (id) => this.deps.onCityAction?.(id),
       storyStage: config.story?.stage,
       storyNg: config.story?.ng === true,
       spawnAdds: (count, wave) => this.spawnAdds(count, wave),
@@ -712,7 +715,8 @@ export class Match {
     for (const p of this.players) this.weapons.ensure(p);
 
     this.announce(`${MAPS[config.map].name} — ${def.name}`, '#9bf6ff');
-    this.countdown = config.mode === 'sandbox' || config.mode === 'training' ? 1.5 : 3.2;
+    // CITYCORE is a hub, not a round — skip the pre-round freeze entirely.
+    this.countdown = config.mode === 'city' ? 0 : config.mode === 'sandbox' || config.mode === 'training' ? 1.5 : 3.2;
 
     // ---- REVIVAL RAIL: the opening deploy rides the same energy pipeline.
     // Players start as energy bodies at their side's revival point while the
@@ -1040,8 +1044,8 @@ export class Match {
       return;
     }
 
-    if (cfg.mode === 'base') {
-      // STORY BASE: solo hub walk, no bots
+    if (cfg.mode === 'base' || cfg.mode === 'city') {
+      // STORY BASE / CITYCORE: solo hub walk, no bots
       return;
     }
 

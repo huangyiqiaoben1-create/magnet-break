@@ -431,6 +431,32 @@ export const DEFAULT_SPECIAL = 'overload';
 /** Every arsenal item id — STANDARD unlocks all of them. */
 export const ALL_ARSENAL_IDS: string[] = ARSENAL.map((i) => i.id);
 
+// ---------------------------------------------------------------------------
+// CITYCORE economy — weapons are purchased at the MAGNET SHOP.
+// Ownership lives in Profile.unlocked as `arsenal:<itemId>` entries so no
+// save-schema migration is required. Legacy saves (no arsenal keys at all)
+// are grandfathered into full ownership by the profile sanitizer.
+// ---------------------------------------------------------------------------
+
+/** Flat credit price for every STANDARD arsenal item. */
+export const ARSENAL_PRICE = 1000;
+
+export const arsenalKey = (id: string): string => `arsenal:${id}`;
+
+/** Items every new Operator starts with (main + sub). */
+export const STARTER_ARSENAL: string[] = [DEFAULT_MAIN, DEFAULT_SUB];
+
+export const ownsArsenal = (unlocked: readonly string[], id: string): boolean =>
+  unlocked.includes(arsenalKey(id));
+
+/** Add an ownership key; returns false when already owned. */
+export const grantArsenal = (unlocked: string[], id: string): boolean => {
+  const k = arsenalKey(id);
+  if (unlocked.includes(k)) return false;
+  unlocked.push(k);
+  return true;
+};
+
 /** Preferred migration target per legacy chassis WeaponId. */
 const CHASSIS_TO_ITEM: Record<string, string> = {
   coil: 'assault_vandal',

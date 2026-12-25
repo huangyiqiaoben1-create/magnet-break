@@ -75,14 +75,14 @@ export type AbilityId =
 export const BR_ITEM_KINDS = ['medkit', 'shield', 'bomb'] as const;
 export type BrItemKind = (typeof BR_ITEM_KINDS)[number];
 
-export type ModeId = 'relay' | 'duel' | 'taiman' | 'circuit' | 'mega' | 'free' | 'chase' | 'training' | 'sandbox' | 'convoy' | 'titan' | 'dominion' | 'story' | 'rush' | 'survival' | 'trial' | 'base' | 'battleroyale';
+export type ModeId = 'relay' | 'duel' | 'taiman' | 'circuit' | 'mega' | 'free' | 'chase' | 'training' | 'sandbox' | 'convoy' | 'titan' | 'dominion' | 'story' | 'rush' | 'survival' | 'trial' | 'base' | 'battleroyale' | 'city';
 
 /** BUILD LAB test modes (run inside a sandbox match; never affect saved weapon data). */
 export type LabTestId = 'free' | 'damage' | 'trajectory' | 'magnet' | 'tuning' | 'compare';
 
 export type MapId =
   | 'skyline' | 'factory' | 'ocean' | 'plaza' | 'summit' | 'ironharbor' | 'vanta' | 'frostline' | 'foundry'
-  | 'terraces' | 'clockwork' | 'glasshouse' | 'bazaar' | 'reactor' | 'canyon' | 'tidal' | 'metro' | 'monolith' | 'helios' | 'abyss' | 'battleroyale';
+  | 'terraces' | 'clockwork' | 'glasshouse' | 'bazaar' | 'reactor' | 'canyon' | 'tidal' | 'metro' | 'monolith' | 'helios' | 'abyss' | 'battleroyale' | 'citycore';
 
 export type Difficulty = 'easy' | 'normal' | 'hard' | 'expert';
 

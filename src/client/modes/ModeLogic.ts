@@ -12,6 +12,7 @@ import type { MagneticObject } from '../magnet/MagneticObject';
 import { StoryMode } from '../story/StoryMode';
 import { BossRushMode, SurvivalMode, TrialMode } from '../story/ChallengeModes';
 import { BaseHubMode } from '../story/BaseHubMode';
+import { CityHubMode } from '../city/CityHubMode';
 
 export interface ModeHost {
   scene: THREE.Scene;
@@ -56,6 +57,8 @@ export interface ModeHost {
   grantWeapon?(p: Player, weaponId: import('../../shared/types').WeaponId, slot: 0 | 1): void;
   /** BATTLE ROYALE: broadcast a world-space explosion event to guests. */
   boom?(x: number, y: number, z: number, color: number, r: number): void;
+  /** CITYCORE: a district terminal was activated — routed to Game. */
+  cityAction?(id: string): void;
 }
 
 /** Host-side bot context for CORE CONVOY (next objective + pushable core). */
@@ -3274,6 +3277,8 @@ export const createMode = (id: ModeId, host: ModeHost): ModeRuntime => {
       return new TrialMode(host);
     case 'base':
       return new BaseHubMode(host);
+    case 'city':
+      return new CityHubMode(host);
     case 'battleroyale':
       return new BattleroyaleMode(host);
     case 'relay':

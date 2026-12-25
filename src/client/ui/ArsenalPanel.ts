@@ -15,7 +15,9 @@ import {
   ARSENAL_CLASS_ORDER,
   ARSENAL_SKINS,
   arsenalItem,
+  ownsArsenal,
   resolveArsenalWeapon,
+  ARSENAL_PRICE,
   type ArsenalClassId,
   type ArsenalItem,
 } from '../../shared/arsenal';
@@ -52,6 +54,12 @@ export function renderArsenal(ctx: PanelCtx): HTMLElement {
 
   const equip = (slot: 'main' | 'sub'): void => {
     const it = item();
+    // CITYCORE: unowned arsenal items must be bought at the MAGNET SHOP first.
+    if (!ownsArsenal(p.data.unlocked, it.id)) {
+      ctx.actions.audio.uiBack();
+      ctx.toast(`${it.name} — LOCKED · ${ARSENAL_PRICE.toLocaleString()} CR AT MAGNET SHOP`, 'warn');
+      return;
+    }
     const skin = skinPick || undefined;
     if (slot === 'main') {
       p.loadout.mainItem = it.id;
@@ -133,8 +141,9 @@ export function renderArsenal(ctx: PanelCtx): HTMLElement {
       const prof = arsenalProfile(cand.id);
       const isMain = p.loadout.mainItem === cand.id;
       const isSub = p.loadout.subItem === cand.id;
+      const owned = ownsArsenal(p.data.unlocked, cand.id);
       centre.appendChild(el('button', {
-        class: `ars-item ui-interactive${itemId === cand.id ? ' focused' : ''}`,
+        class: `ars-item ui-interactive${itemId === cand.id ? ' focused' : ''}${owned ? '' : ' locked'}`,
         type: 'button',
         style: `--ic:${hexCss(cand.color)}`,
         onclick: () => { ctx.actions.audio.uiClick(); itemId = cand.id; inheritSkin(cand.cls); paint(); },
@@ -152,6 +161,7 @@ export function renderArsenal(ctx: PanelCtx): HTMLElement {
         ),
         isMain ? el('div', { class: 'ic-equipped' }, 'MAIN') : null,
         isSub ? el('div', { class: 'ic-equipped' }, 'SUB') : null,
+        owned ? null : el('div', { class: 'ars-item-locked' }, `LOCKED · ${ARSENAL_PRICE.toLocaleString()} CR — MAGNET SHOP`),
       ));
     }
 

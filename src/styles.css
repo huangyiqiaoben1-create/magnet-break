@@ -7726,3 +7726,15 @@ body.reduce-motion .story-detail-ov { transition: none; }
     font-size: 11px;
   }
 }
+
+/* CITYCORE — arsenal ownership locks + magnet shop */
+.ars-item.locked { opacity: 0.55; }
+.ars-item-locked { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; color: #ffb35c; }
+.shop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+.shop-card { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid #1d2c3d; border-left: 3px solid var(--ic, #2fe6ff); border-radius: 10px; background: #0b1520; color: #d7ecf7; cursor: pointer; text-align: left; }
+.shop-card:hover { border-color: var(--ic, #2fe6ff); }
+.shop-card.owned { opacity: 0.6; cursor: default; }
+.shop-card-name { font-size: 13px; font-weight: 800; letter-spacing: 0.05em; }
+.shop-card-jp { font-size: 10px; color: #7d93a6; }
+.shop-card-price { font-size: 11px; font-weight: 800; color: #ffd27a; }
+.shop-card-owned { font-size: 11px; font-weight: 800; color: #4dffa8; }

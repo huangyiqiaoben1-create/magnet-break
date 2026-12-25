@@ -5,6 +5,9 @@ import { TEAM_INFO } from '../../shared/constants';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import { MapBuilder } from './MapBuilder';
 import { buildRevivalLayout } from '../../shared/revival';
+import { CITY_SPOTS } from '../../shared/city';
+import { resolveArsenalWeapon } from '../../shared/arsenal';
+import { buildWeaponModel } from '../weapons/WeaponModels';
 
 export interface BuiltMap {
   result: MapBuildResult;
@@ -4776,6 +4779,373 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
 
 // ===========================================================================
 
+// ---------------------------------------------------------------------------
+// CITYCORE — the walkable home city (mode 'city', map 'citycore').
+// Every system lives inside one district: shops, the online lobby, ZERO
+// CURRENT ops, the WILDSHIFT gate, a training wing and the style studio.
+// Terminal positions come from shared/city.ts so CityHubMode and the
+// visuals always agree.
+// ---------------------------------------------------------------------------
+
+const CITY_WALL_H = 5;
+
+interface CityDoorOut {
+  x: number;
+  z: number;
+  nx: number;
+  nz: number;
+}
+
+/**
+ * Axis-aligned city block: interior floor pad, four walls with a centred door
+ * gap on `door`, lintel, corner pillars, roof rim and a lit entrance sign.
+ * `door` names the wall facing the plaza ('N' = -z, 'S' = +z, 'E' = +x, 'W' = -x).
+ */
+const cityBlock = (
+  b: MapBuilder,
+  cx: number,
+  cz: number,
+  w: number,
+  d: number,
+  door: 'N' | 'S' | 'E' | 'W',
+  label: string,
+  jp: string,
+  trim: number,
+  disposables: (THREE.Material | THREE.Texture)[],
+): CityDoorOut => {
+  const m = b.mats;
+  const t = 0.55;
+  const h = CITY_WALL_H;
+  const hw = w / 2;
+  const hd = d / 2;
+  const doorW = 3.4;
+  const doorH = 3.1;
+
+  // interior floor pad (visual only — the city ground collider is underneath)
+  b.box(w - t * 2, 0.14, d - t * 2, cx, 0.07, cz, m.panelLight, { collide: false, cast: false, rounded: 0.06 });
+
+  const segX = (z: number, x0: number, x1: number, y0: number, y1: number): void => {
+    const len = x1 - x0;
+    if (len <= 0.05) return;
+    b.box(len, y1 - y0, t, (x0 + x1) / 2, (y0 + y1) / 2, z, m.panelDark, { rounded: 0.04 });
+  };
+  const segZ = (x: number, z0: number, z1: number, y0: number, y1: number): void => {
+    const len = z1 - z0;
+    if (len <= 0.05) return;
+    b.box(t, y1 - y0, len, x, (y0 + y1) / 2, (z0 + z1) / 2, m.panelDark, { rounded: 0.04 });
+  };
+
+  // N/S walls run along X (fixed z); E/W walls run along Z (fixed x).
+  const doorC = door === 'N' || door === 'S' ? cx : cz;
+  const g0 = doorC - doorW / 2;
+  const g1 = doorC + doorW / 2;
+  if (door === 'N' || door === 'S') {
+    const zN = cz - hd;
+    const zS = cz + hd;
+    for (const [z, isDoor] of [[zN, door === 'N'], [zS, door === 'S']] as const) {
+      if (!isDoor) {
+        segX(z, cx - hw, cx + hw, 0, h);
+        continue;
+      }
+      segX(z, cx - hw, g0, 0, h);
+      segX(z, g1, cx + hw, 0, h);
+      segX(z, g0, g1, doorH, h);
+    }
+  } else {
+    const xE = cx + hw;
+    const xW = cx - hw;
+    for (const [x, isDoor] of [[xE, door === 'E'], [xW, door === 'W']] as const) {
+      if (!isDoor) {
+        segZ(x, cz - hd, cz + hd, 0, h);
+        continue;
+      }
+      segZ(x, cz - hd, g0, 0, h);
+      segZ(x, g1, cz + hd, 0, h);
+      segZ(x, g0, g1, doorH, h);
+    }
+  }
+
+  // corner pillars + roof rim
+  for (const [px, pz] of [
+    [cx - hw + t / 2, cz - hd + t / 2],
+    [cx + hw - t / 2, cz - hd + t / 2],
+    [cx - hw + t / 2, cz + hd - t / 2],
+    [cx + hw - t / 2, cz + hd - t / 2],
+  ] as const) {
+    b.box(0.8, h, 0.8, px, h / 2, pz, m.steel, { rounded: 0.06 });
+  }
+  const rimMat = new THREE.MeshBasicMaterial({ color: trim, toneMapped: false });
+  disposables.push(rimMat);
+  const rim = (w2: number, d2: number, x: number, z: number): void => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w2, 0.16, d2), rimMat);
+    mesh.position.set(x, h + 0.08, z);
+    b.root.add(mesh);
+  };
+  rim(w + 0.7, 0.35, cx, cz - hd);
+  rim(w + 0.7, 0.35, cx, cz + hd);
+  rim(0.35, d + 0.7, cx - hw, cz);
+  rim(0.35, d + 0.7, cx + hw, cz);
+
+  // door position + outward normal (toward the plaza)
+  const out: CityDoorOut =
+    door === 'N' ? { x: cx, z: cz - hd, nx: 0, nz: -1 }
+    : door === 'S' ? { x: cx, z: cz + hd, nx: 0, nz: 1 }
+    : door === 'E' ? { x: cx + hw, z: cz, nx: 1, nz: 0 }
+    : { x: cx - hw, z: cz, nx: -1, nz: 0 };
+
+  // glowing door frame + linter strip
+  const frameMat = new THREE.MeshBasicMaterial({ color: trim, toneMapped: false, transparent: true, opacity: 0.85 });
+  disposables.push(frameMat);
+  const post = (along: boolean, fixed: number, c0: number, c1: number): void => {
+    for (const c of [c0, c1]) {
+      const mesh = new THREE.Mesh(
+        along ? new THREE.BoxGeometry(0.14, doorH, 0.2) : new THREE.BoxGeometry(0.2, doorH, 0.14),
+        frameMat,
+      );
+      mesh.position.set(along ? c : fixed, doorH / 2, along ? fixed : c);
+      b.root.add(mesh);
+    }
+  };
+  const topBar = (along: boolean, fixed: number, c0: number, c1: number): void => {
+    const mesh = new THREE.Mesh(
+      along ? new THREE.BoxGeometry(c1 - c0, 0.14, 0.2) : new THREE.BoxGeometry(0.2, 0.14, c1 - c0),
+      frameMat,
+    );
+    mesh.position.set(along ? (c0 + c1) / 2 : fixed, doorH + 0.05, along ? fixed : (c0 + c1) / 2);
+    b.root.add(mesh);
+  };
+  if (door === 'N' || door === 'S') {
+    const z = door === 'N' ? cz - hd : cz + hd;
+    post(true, z, g0, g1);
+    topBar(true, z, g0, g1);
+  } else {
+    const x = door === 'E' ? cx + hw : cx - hw;
+    post(false, x, g0, g1);
+    topBar(false, x, g0, g1);
+  }
+
+  // entrance sign floating on the plaza-facing side
+  const sx = out.x + out.nx * 0.9;
+  const sz = out.z + out.nz * 0.9;
+  const faceYaw = Math.atan2(-out.nx, -out.nz);
+  b.sign(label, jp, sx, h + 1.6, sz, Math.min(w * 0.6, 9), 1.7, faceYaw, trim);
+
+  return out;
+};
+
+/** Glowing wayfinding pylon marking an interactable city spot. */
+const cityTerminal = (b: MapBuilder, x: number, z: number, color: number, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const glow = new THREE.MeshBasicMaterial({ color, toneMapped: false });
+  const dark = new THREE.MeshBasicMaterial({ color: 0x0a1622, toneMapped: false });
+  disposables.push(glow, dark);
+  const g = new THREE.Group();
+  const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.5, 3.0, 8), dark);
+  pylon.position.y = 1.5;
+  const core = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 2.4, 8), glow);
+  core.position.y = 1.5;
+  const halo = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.055, 8, 40), glow);
+  halo.position.y = 3.3;
+  halo.rotation.x = Math.PI / 2;
+  const beam = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.24, 0.5, 22, 10, 1, true),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }),
+  );
+  beam.position.y = 11;
+  const ring = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.5, 40), glow);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.06;
+  g.add(pylon, core, halo, beam, ring);
+  g.position.set(x, 0, z);
+  g.userData.mbDynamic = true;
+  b.root.add(g);
+  disposables.push(beam.material as THREE.Material);
+};
+
+/** Real 3D weapon model on a display pedestal (shop floor). */
+const cityWeaponDisplay = (b: MapBuilder, itemId: string, x: number, y: number, z: number, rotY: number): void => {
+  const r = resolveArsenalWeapon(itemId);
+  if (!r) return;
+  const m = b.mats;
+  b.box(1.15, 1.05, 1.15, x, y + 0.52, z, m.darkMetal, { rounded: 0.08 });
+  b.glowStrip(x, y + 1.08, z, 1.2, 0.05, 1.2);
+  const wm = buildWeaponModel(r.item.chassis, r.color, r.model);
+  wm.scale.setScalar(1.5);
+  wm.position.set(x, y + 1.15, z);
+  wm.rotation.y = rotY;
+  wm.traverse((o) => {
+    o.userData.mbDynamic = true;
+  });
+  b.root.add(wm);
+};
+
+const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+
+  // ---- ground & boundary -------------------------------------------------
+  b.platform(92, 92, 0, 0, 0, 2.4, m.panel, { rounded: 0.1 });
+  // plaza medallion
+  b.disc(9, 0, 0.1, 0, 0.2, m.panelLight, 48);
+  const medRing = new THREE.Mesh(
+    new THREE.TorusGeometry(9.2, 0.09, 8, 72),
+    new THREE.MeshBasicMaterial({ color: 0x54e0ff, toneMapped: false }),
+  );
+  medRing.rotation.x = Math.PI / 2;
+  medRing.position.y = 0.12;
+  b.root.add(medRing);
+  disposables.push(medRing.material as THREE.Material);
+
+  boundary(b, 46, 46, m.darkMetal);
+
+  // ---- streets: glowing guide lines from plaza to each building -----------
+  for (const [x1, z1, x2, z2] of [
+    [-16.8, -14, -16.8, -22],
+    [17.2, -14, 17.2, -22],
+    [-20, 4, -25, 4],
+    [20, 4, 25, 4],
+    [0, -14, 0, -28],
+    [0, 14, 0, 29],
+  ] as const) {
+    const len = Math.hypot(x2 - x1, z2 - z1);
+    const ang = Math.atan2(x2 - x1, z2 - z1);
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.04, len), m.accentSoft);
+    strip.position.set((x1 + x2) / 2, 0.03, (z1 + z2) / 2);
+    strip.rotation.y = ang;
+    strip.userData.mbStatic = true;
+    b.root.add(strip);
+  }
+
+  // ---- central MB monument ------------------------------------------------
+  const coreG = new THREE.Group();
+  const corePylon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.9, 1.4, 11, 10),
+    new THREE.MeshStandardMaterial({ color: 0x0c2c42, emissive: 0x2fe6ff, emissiveIntensity: 0.9, metalness: 0.7, roughness: 0.3 }),
+  );
+  corePylon.position.y = 5.5;
+  const coreOrb = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(1.5, 1),
+    new THREE.MeshBasicMaterial({ color: 0x7df9ff, toneMapped: false }),
+  );
+  coreOrb.position.y = 12.4;
+  const coreRing = new THREE.Mesh(
+    new THREE.TorusGeometry(3.4, 0.1, 8, 64),
+    new THREE.MeshBasicMaterial({ color: 0xb46bff, toneMapped: false, transparent: true, opacity: 0.7 }),
+  );
+  coreRing.position.y = 8.6;
+  coreRing.rotation.x = Math.PI / 2;
+  coreG.add(corePylon, coreOrb, coreRing);
+  coreG.name = 'citycore-monument';
+  coreRing.name = 'citycore-ring';
+  coreG.position.set(0, 0, 0);
+  coreG.userData.mbDynamic = true;
+  b.root.add(coreG);
+  disposables.push(corePylon.material as THREE.Material, coreOrb.material as THREE.Material, coreRing.material as THREE.Material);
+
+  // ---- buildings ----------------------------------------------------------
+  // MAGNET SHOP — west-north block; interior holds real weapon displays.
+  cityBlock(b, -26, -24, 16, 14, 'E', 'MAGNET SHOP', 'アーセナル', 0x54e0ff, disposables);
+  // display pedestals along the back (west) wall, facing the door
+  const shopItems = ['assault_vandal', 'scatter_mauler', 'marksman_deadeye', 'launcher_lobber'];
+  shopItems.forEach((id, i) => {
+    cityWeaponDisplay(b, id, -24.2, 0, -28.5 + i * 3.1, Math.PI / 2);
+  });
+  // test-range back bar (cosmetic firing lane)
+  b.box(10, 0.5, 0.4, -24.6, 1.1, -18.2, m.steel, { rounded: 0.05 });
+  b.glowStrip(-24.6, 1.42, -18.2, 10, 0.08, 0.1);
+
+  // ONLINE LOBBY — east-north, the biggest block.
+  cityBlock(b, 26, -24, 18, 16, 'W', 'ONLINE LOBBY', 'ネットワーク', 0xb46bff, disposables);
+  // lounge furniture + uplink board inside
+  b.box(6, 0.9, 2.2, 24, 0.45, -29, m.panelDark, { rounded: 0.15 });
+  b.box(6, 0.9, 2.2, 28, 0.45, -29, m.panelDark, { rounded: 0.15 });
+  const uplink = new THREE.Mesh(
+    new THREE.PlaneGeometry(7, 3.4),
+    new THREE.MeshBasicMaterial({ color: 0xb46bff, transparent: true, opacity: 0.85, toneMapped: false, side: THREE.DoubleSide }),
+  );
+  uplink.position.set(26, 3.4, -31.4);
+  uplink.rotation.y = Math.PI;
+  b.root.add(uplink);
+  disposables.push(uplink.material as THREE.Material);
+  b.box(7.4, 3.8, 0.3, 26, 3.4, -31.6, m.panelDark, { collide: false });
+
+  // ZERO CURRENT OPS — west block.
+  cityBlock(b, -34, 4, 14, 14, 'E', 'ZERO CURRENT OPS', '作戦本部', 0xff4d8d, disposables);
+  b.box(5, 3.2, 0.4, -36.5, 1.9, 4, m.panelDark, { rounded: 0.08 });
+  b.glowStrip(-36.5, 3.55, 4, 5, 0.1, 0.5);
+  b.box(2.2, 1.1, 0.8, -35.5, 0.55, 8.5, m.steel, { rounded: 0.08 });
+
+  // TRAINING FACILITY — east block.
+  cityBlock(b, 34, 4, 14, 14, 'W', 'TRAINING FACILITY', '訓練施設', 0x4dffa8, disposables);
+  // target dummies inside
+  for (const [dx, dz] of [[-2, -2], [1.5, -1], [-0.5, 2.5]] as const) {
+    const px = 34 + dx;
+    const pz = 4 + dz;
+    b.cyl(0.5, 0.62, 1.7, px, 0.85, pz, m.panelDark, 10);
+    b.staticCyl(px, 1.7, pz, 0.85, 0.55);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10), new THREE.MeshBasicMaterial({ color: 0x4dffa8, toneMapped: false }));
+    head.position.set(px, 2.1, pz);
+    b.root.add(head);
+    disposables.push(head.material as THREE.Material);
+  }
+
+  // STYLE STUDIO — north block.
+  cityBlock(b, 0, -38, 16, 12, 'S', 'STYLE STUDIO', 'スタイル', 0xff8ad8, disposables);
+  // mannequin pedestals
+  for (const dx of [-4, 0, 4]) {
+    b.cyl(0.55, 0.7, 1.15, dx, 0.58, -41, m.darkMetal, 10);
+    const fig = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.42, 1.3, 4, 10),
+      new THREE.MeshStandardMaterial({ color: 0x2a2033, emissive: 0xff8ad8, emissiveIntensity: 0.25, metalness: 0.6, roughness: 0.4 }),
+    );
+    fig.position.set(dx, 2.1, -41);
+    b.root.add(fig);
+    disposables.push(fig.material as THREE.Material);
+  }
+
+  // WILDSHIFT GATE — south edge arch with a living portal.
+  {
+    const gz = 40;
+    const trim = 0x7dff6a;
+    for (const sx of [-4.5, 4.5]) {
+      b.box(1.4, 9, 1.4, sx, 4.5, gz, m.darkMetal, { rounded: 0.1 });
+      b.glowStrip(sx, 4.5, gz - 0.75, 0.16, 8.4, 0.16);
+    }
+    b.box(11.5, 1.2, 1.6, 0, 9.4, gz, m.panelDark, { rounded: 0.12 });
+    b.glowStrip(0, 8.7, gz - 0.85, 10.6, 0.14, 0.14);
+    const portalMat = new THREE.MeshBasicMaterial({
+      color: 0x7dff6a, transparent: true, opacity: 0.4,
+      blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false, toneMapped: false,
+    });
+    const portal = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 7.6), portalMat);
+    portal.position.set(0, 4.4, gz);
+    portal.rotation.y = Math.PI;
+    b.root.add(portal);
+    const portal2 = portal.clone();
+    portal2.rotation.y = 0;
+    portal2.position.z = gz + 0.05;
+    b.root.add(portal2);
+    disposables.push(portalMat);
+    b.sign('WILDSHIFT', 'VAELORA', 0, 11.4, gz - 1.2, 8, 1.6, Math.PI, trim);
+    void trim;
+  }
+
+  // ---- terminals (positions from shared/city.ts) --------------------------
+  for (const spot of CITY_SPOTS) {
+    cityTerminal(b, spot.x, spot.z, spot.color, disposables);
+    // small ground label under each terminal
+    const lbl = b.sign(spot.label, '', spot.x, 3.6, spot.z, Math.min(spot.label.length * 0.62, 7), 0.9, 0, spot.color);
+    lbl.userData.mbDynamic = true;
+    void lbl;
+  }
+
+  // ---- spawn: plaza south edge, facing the monument ------------------------
+  b.spawn(0, 0.05, 20, Math.PI, 'any');
+  b.respawn(0, 0.05, 20, Math.PI, 'any');
+  b.setBounds(44, 44);
+
+  // gentle ambience: slow orbit rings on the monument are animated by mode.
+  b.result.coreSpawn = null;
+}
+
 export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, opts?: { dropCount?: number }): BuiltMap => {
   let result: MapBuildResult;
   let b: MapBuilder;
@@ -4937,6 +5307,22 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
       const t = kitThemes[id];
       b = new MapBuilder(scene, physics, t, t.scale, t.zs);
       buildKitMap(id, b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'citycore': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0x54e0ff,
+        sunDir: [0.35, 0.8, -0.4],
+        ambientColor: 0x5a6a8a,
+        sunColor: 0xffe0c0,
+        fogColor: 0x2a3a5a,
+        fogDensity: 0.0035,
+        skyTop: 0x060d1c,
+        skyBottom: 0x8a5ac8,
+        killY: -12,
+      }, 1, 1);
+      buildCityCore(b, disposables);
       result = b.finish();
       break;
     }

@@ -639,6 +639,18 @@ export const MODES: Record<ModeId, ModeDef> = {
     label: 'CAMPAIGN HUB',
     icon: '⌂',
   },
+  city: {
+    id: 'city',
+    name: 'CITYCORE',
+    jp: 'シティコア',
+    desc: 'MAGNET BREAKの中心都市。ショップ、オンラインロビー、ZERO CURRENT、WILDSHIFT——すべてのシステムへ歩いてアクセスする。',
+    teamSize: 4,
+    timeLimit: 0,
+    scoreLimit: 0,
+    teams: true,
+    label: 'HOME CITY',
+    icon: '◈',
+  },
   story: {
     id: 'story',
     name: 'ZERO CURRENT',
@@ -860,6 +872,14 @@ export const MAPS: Record<MapId, MapDef> = {
     desc: '都市と自然が混在する広大な島。120の降下ポイントからsky bundleを滑降し、宝箱と資材で武装せよ。',
     gradient: 'linear-gradient(135deg,#0c1a12,#4dff7a 55%,#2fe6ff)',
     tag: 'BATTLE ROYALE',
+  },
+  citycore: {
+    id: 'citycore',
+    name: 'CITYCORE',
+    jp: 'シティコア',
+    desc: 'MAGNET BREAKの中心都市。全システムがひとつの街に——歩いて、調べて、出撃しよう。',
+    gradient: 'linear-gradient(135deg,#06121f,#54e0ff 55%,#b46bff)',
+    tag: 'HOME CITY',
   },
 };
 

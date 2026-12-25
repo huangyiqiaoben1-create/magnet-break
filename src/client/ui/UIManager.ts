@@ -19,6 +19,7 @@ import type { AudioManager } from '../audio/AudioManager';
 import { clear, el, escapeHtml, fmtTime, hexCss, toast } from './dom';
 import { renderCollection } from './LoadoutPanel';
 import { renderArsenal } from './ArsenalPanel';
+import { renderMagnetShop } from './MagnetShopPanel';
 import type { ArmoryStore } from '../armory/ArmoryStore';
 import type { ProgressionStore } from '../progression/ProgressionStore';
 import { renderSettings } from './SettingsPanel';
@@ -67,12 +68,20 @@ export interface UIActions {
   onStoryLaunch(stageId: string): void;
   /** True while inside the STORY BASE hub match. */
   isStoryBase?: boolean;
+  /** True while inside the CITYCORE home-city match. */
+  isCity?: boolean;
   /** Leave STORY BASE and open the campaign mission log. */
   onStoryHub?(): void;
   /** Enter STORY BASE from the campaign hub. */
   onEnterStoryBase?(): void;
   /** WILDSHIFT: enter / continue the VAELORA expedition. */
   onWildshiftLaunch?(): void;
+  /** CITYCORE: enter the walkable home city. */
+  onEnterCity?(): void;
+  /** CITYCORE: leave an overlay screen and resume the paused city match. */
+  onCityReturn?(): void;
+  /** CITYCORE: veto hook — return false to cancel a screen change. */
+  onScreenChange?(screen: MenuScreen): boolean | void;
   /** WILDSHIFT: wipe expedition progress. */
   onWildshiftReset?(): void;
   /** True while inside the WILDSHIFT open-world session. */
@@ -85,7 +94,7 @@ export interface UIActions {
   progression?: ProgressionStore;
 }
 
-export type MenuScreen = 'none' | 'title' | 'play' | 'mode' | 'loadout' | 'collection' | 'settings' | 'help' | 'online' | 'pause' | 'results' | 'story' | 'stagesel' | 'crew' | 'dossier' | 'achievements' | 'wildshift' | 'account' | 'feedback';
+export type MenuScreen = 'none' | 'title' | 'play' | 'mode' | 'loadout' | 'collection' | 'settings' | 'help' | 'online' | 'pause' | 'results' | 'story' | 'stagesel' | 'crew' | 'dossier' | 'achievements' | 'wildshift' | 'account' | 'feedback' | 'shop';
 export type ReturnTo = 'title' | 'pause';
 
 export interface PanelCtx {
@@ -345,6 +354,9 @@ export class UIManager {
   }
 
   show(screen: MenuScreen, returnTo?: ReturnTo): void {
+    // CITYCORE: the city match stays alive (paused) behind overlay screens;
+    // navigating "back to title" from an overlay resumes the city instead.
+    if (this.actions.onScreenChange?.(screen) === false) return;
     if (screen === 'none') {
       this.hide();
       return;
@@ -443,6 +455,9 @@ export class UIManager {
       case 'feedback':
         this.layer.appendChild(this.buildFeedback());
         break;
+      case 'shop':
+        this.layer.appendChild(renderMagnetShop(this.ctx()));
+        break;
     }
   }
 
@@ -529,7 +544,8 @@ export class UIManager {
     const menu = el(
       'div',
       { class: 'title-menu title-nav' },
-      this.btn(this.uiT('nav.play'), 'btn-primary btn-xl', () => this.show('play'), '対戦・ゲームプレイ'),
+      this.btn('CITYCORE', 'btn-primary btn-xl', () => this.actions.onEnterCity?.(), 'HOME CITY — SHOP · LOBBY · ZERO CURRENT · WILDSHIFT'),
+      this.btn(this.uiT('nav.play'), 'btn-secondary btn-xl', () => this.show('play'), '対戦・ゲームプレイ'),
       this.btn('ZERO CURRENT', 'btn-secondary btn-story', () => this.enterStoryHub(), 'STORY — ' + STORY_STAGES.length + ' STAGES · MAGNET BREAK: ZERO CURRENT'),
       this.btn('WILDSHIFT', 'btn-secondary btn-wild', () => this.enterWildshiftHub(), 'OPEN WORLD — VAELORA · THE LIVING FIELD'),
       this.btn('BATTLE ROYALE', 'btn-secondary btn-br', () => this.enterBattleRoyale(), 'ONLINE ONLY — LAST ONE STANDING · UP TO 99'),
@@ -1014,6 +1030,7 @@ export class UIManager {
   private buildPause(): HTMLElement {
     const online = this.actions.isOnlineMatch;
     const wild = !!this.actions.isWildshift;
+    const city = !!this.actions.isCity;
     const screen = el('div', { class: 'screen screen-pause' });
     const card = el(
       'div',
@@ -1033,8 +1050,8 @@ export class UIManager {
         this.btn(this.uiT('pause.resume'), 'btn-primary btn-wide', () => this.actions.onResume(), '再開'),
         this.btn(this.uiT('nav.settings'), 'btn-secondary btn-wide', () => this.show('settings', 'pause'), '設定'),
         this.btn(this.uiT('nav.help'), 'btn-ghost btn-wide', () => this.show('help', 'pause'), '操作説明'),
-        online ? null : this.btn(this.uiT('pause.restart'), 'btn-ghost btn-wide', () => this.actions.onRestart(), wild ? '遠征を再開する' : '同じ設定でやり直す'),
-        online || wild ? null : this.btn(this.uiT('pause.end'), 'btn-ghost btn-wide', () => this.actions.onEndSession(), 'リザルト画面へ'),
+        online || city ? null : this.btn(this.uiT('pause.restart'), 'btn-ghost btn-wide', () => this.actions.onRestart(), wild ? '遠征を再開する' : '同じ設定でやり直す'),
+        online || wild || city ? null : this.btn(this.uiT('pause.end'), 'btn-ghost btn-wide', () => this.actions.onEndSession(), 'リザルト画面へ'),
         this.actions.isStoryBase ? this.btn(this.actions.settings.data.language === 'ja' ? 'ミッションログ' : 'STORY MISSION LOG', 'btn-secondary btn-wide', () => this.actions.onStoryHub?.(), 'ZERO CURRENT — ステージ選択へ') : null,
         wild
           ? this.btn('EXPEDITION LOG ▸', 'btn-secondary btn-wide', () => this.actions.onEndSession(), 'VAELORA ハブへ戻る')

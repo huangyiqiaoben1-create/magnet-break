@@ -255,11 +255,29 @@ export const defaultProfile = (): Profile => ({
   primaryColor: 0x2fe6ff,
   secondaryColor: 0x0a6d80,
   emblem: 2,
-  unlocked: ['weapon:coil', 'weapon:pulse', 'weapon:hammer', 'weapon:tether', 'ability:overload'],
+  unlocked: [
+    'weapon:coil',
+    'weapon:pulse',
+    'weapon:hammer',
+    'weapon:tether',
+    'ability:overload',
+    // CITYCORE: new Operators start with a single MAIN + SUB arsenal item;
+    // the rest are bought at the MAGNET SHOP for ARSENAL_PRICE credits.
+    'arsenal:assault_vandal',
+    'arsenal:warhammer_anvil',
+  ],
   unseen: [],
 });
 
-export const defaultLoadout = (): Loadout => ({ primary: 'vector', secondary: 'smg', ability: 'overload' });
+// CITYCORE: new Operators deploy the starter arsenal pair (owned via
+// STARTER_ARSENAL keys); everything else is bought at the MAGNET SHOP.
+export const defaultLoadout = (): Loadout => ({
+  primary: 'vector',
+  secondary: 'smg',
+  ability: 'overload',
+  mainItem: 'assault_vandal',
+  subItem: 'warhammer_anvil',
+});
 
 export const defaultPresets = (): LoadoutPreset[] => [];
 
@@ -278,6 +296,12 @@ const sanitizeProfile = (raw: unknown): Profile => {
   };
   base.unlocked.forEach(pushUnlock);
   if (Array.isArray(raw.unlocked)) raw.unlocked.forEach(pushUnlock);
+  // CITYCORE grandfathering: saves predating the MAGNET SHOP economy carry no
+  // `arsenal:` keys — they keep full arsenal ownership. New profiles already
+  // have STARTER_ARSENAL keys via defaultProfile().
+  if (!unlocked.some((k) => k.startsWith('arsenal:'))) {
+    for (const it of ARSENAL) pushUnlock(`arsenal:${it.id}`);
+  }
   const unseen: string[] = [];
   if (Array.isArray(raw.unseen)) {
     for (const id of raw.unseen) if (typeof id === 'string' && unlocked.includes(id) && !unseen.includes(id)) unseen.push(id);

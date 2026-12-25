@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { MatchConfig, MatchResult, MapId, Settings, WeaponId } from '../shared/types';
 import { ProgressionStore } from './progression/ProgressionStore';
 import { MAP_ORDER, MAPS, MODES, WEAPON_ORDER } from '../shared/gameData';
+import { ownsArsenal } from '../shared/arsenal';
 import { Renderer } from './rendering/Renderer';
 import { createSky } from './rendering/Lighting';
 import { PhysicsWorld } from './physics/PhysicsWorld';
@@ -18,7 +19,7 @@ import { accountApi } from './net/Account';
 import type { NetLoadout, NetPracticePose, OnlineStartMsg } from '../shared/net';
 import { Hud } from './ui/Hud';
 import { LabOverlay } from './ui/LabOverlay';
-import { UIManager, type UIActions } from './ui/UIManager';
+import { UIManager, type UIActions, type MenuScreen } from './ui/UIManager';
 import { el, toast } from './ui/dom';
 import { STORY_BOSSES, STORY_STAGE_MAP, STORY_STAGES, mainStages, storyAtmo, stageName, stageChapter, stageRegion, bossName } from '../shared/story';
 import { storyProgress } from './story/StoryProgress';
@@ -100,6 +101,8 @@ export class Game implements UIActions {
   private wildshiftReturn: string | null = null;
   private wsMapOpen = false;
   private wsJournalOpen = false;
+  /** CITYCORE: menu screen currently overlaying the paused city match. */
+  private cityOverlay: MenuScreen | null = null;
   /** Long-term progression (contracts / mastery / codex). Assigned before UIManager runs. */
   readonly progression: ProgressionStore;
 
@@ -181,6 +184,15 @@ export class Game implements UIActions {
 
     this.ui = new UIManager(this.uiRoot, this);
     this.ui.show('title');
+
+    // CITYCORE: human players boot straight into the home city after a short
+    // title beat (clicking any title button cancels the auto-entry). Automated
+    // test drivers (navigator.webdriver) keep the classic title flow.
+    if (typeof navigator !== 'undefined' && !navigator.webdriver) {
+      window.setTimeout(() => {
+        if (this.mode === 'menu' && this.ui.screen === 'title') this.onEnterCity();
+      }, 6000);
+    }
 
     // Account: restore session; while logged in, periodically push a cloud save.
     void accountApi.restore();
@@ -894,15 +906,20 @@ export class Game implements UIActions {
     return (this.profile.data.name || 'OPERATOR').slice(0, 14).toUpperCase();
   }
 
-  /** BATTLE EVOLUTION arsenal picks from the saved loadout. */
+  /** BATTLE EVOLUTION arsenal picks from the saved loadout (ownership-checked). */
   private arsenalLoadout(): MatchConfig['arsenal'] {
     const l = this.profile.loadout;
-    if (!l.mainItem && !l.subItem && !l.subGear) return undefined;
+    const owned = this.profile.data.unlocked;
+    // CITYCORE: never deploy an arsenal item the Operator does not own —
+    // fall back to the chassis weapon for that slot.
+    const main = l.mainItem && ownsArsenal(owned, l.mainItem) ? l.mainItem : undefined;
+    const sub = l.subItem && ownsArsenal(owned, l.subItem) ? l.subItem : undefined;
+    if (!main && !sub && !l.subGear) return undefined;
     return {
-      main: l.mainItem ?? l.primary,
-      sub: l.subItem ?? l.secondary,
-      mainSkin: l.mainSkin,
-      subSkin: l.subSkin,
+      main: main ?? l.primary,
+      sub: sub ?? l.secondary,
+      mainSkin: main ? l.mainSkin : undefined,
+      subSkin: sub ? l.subSkin : undefined,
       subGear: l.subGear,
     };
   }
@@ -1361,6 +1378,134 @@ export class Game implements UIActions {
   }
 
   // =========================================================================
+  // CITYCORE — walkable home city
+  // =========================================================================
+
+  /** True while the local match is the CITYCORE hub. */
+  get isCity(): boolean {
+    return this.match?.config.mode === 'city';
+  }
+
+  /** UIActions: enter CITYCORE from the title screen. */
+  onEnterCity(): void {
+    const l = this.profile.loadout;
+    const cfg: MatchConfig = {
+      mode: 'city',
+      map: 'citycore',
+      weapon: l.primary,
+      secondary: l.secondary,
+      ability: l.ability,
+      difficulty: 'normal',
+      timeLimit: 0,
+      scoreLimit: 0,
+      name: this.onlineName(),
+      aimAssist: this.settings.data.aimAssist,
+      primaryColor: this.profile.data.primaryColor,
+      secondaryColor: this.profile.data.secondaryColor,
+      arsenal: this.arsenalLoadout(),
+    };
+    this.cityOverlay = null;
+    this.ui.hide();
+    this.startMatch(cfg);
+  }
+
+  /** District terminal activated inside the city — route to the right system. */
+  onCityAction(id: string): void {
+    switch (id) {
+      case 'shop':
+        this.openCityOverlay('shop');
+        break;
+      case 'online':
+        this.openCityOverlay('online');
+        // CITYCORE: the uplink lounge connects on entry — no manual CONNECT.
+        if (this.net.state !== 'connected' && this.net.state !== 'connecting') {
+          void this.net.connect().catch(() => { /* offline — lobby surfaces the error */ });
+        }
+        break;
+      case 'zero':
+        this.openCityOverlay('story');
+        break;
+      case 'style':
+        this.openCityOverlay('collection');
+        break;
+      case 'career':
+        this.openCityOverlay('achievements');
+        break;
+      case 'train':
+        this.startCityTraining();
+        break;
+      case 'wilds':
+        this.cityOverlay = null;
+        this.onWildshiftLaunch();
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** Pause the city match and open a menu screen on top of it. */
+  private openCityOverlay(screen: MenuScreen): void {
+    const m = this.match;
+    if (!m || m.config.mode !== 'city' || m.finished) {
+      this.ui.show(screen);
+      return;
+    }
+    this.cityOverlay = screen;
+    m.paused = true;
+    m.localMenuOpen = false;
+    this.input.setEnabled(false);
+    this.input.disableGyro();
+    this.touch?.setVisible(false);
+    this.lockHint.classList.remove('show');
+    this.audio.uiClick();
+    this.ui.show(screen);
+  }
+
+  /** UIActions: shop "BACK TO CITY" — resume the paused city match (or title). */
+  onCityReturn(): void {
+    if (this.cityOverlay) {
+      this.cityOverlay = null;
+      this.resume();
+      return;
+    }
+    this.toTitle();
+  }
+
+  /** UIManager veto hook: backs out of overlay screens land in the city. */
+  onScreenChange(screen: MenuScreen): boolean | void {
+    if (!this.cityOverlay) return;
+    if (screen === 'title' || screen === 'none') {
+      // Overlay screens navigate "back" to the title — for the city that
+      // means "back to the street", not the main menu.
+      this.cityOverlay = null;
+      this.resume();
+      return false;
+    }
+  }
+
+  /** TRAINING FACILITY terminal — deploy a practice match on the plaza. */
+  private startCityTraining(): void {
+    const l = this.profile.loadout;
+    const cfg: MatchConfig = {
+      mode: 'training',
+      map: 'plaza',
+      weapon: l.primary,
+      secondary: l.secondary,
+      ability: l.ability,
+      difficulty: 'normal',
+      timeLimit: 0,
+      scoreLimit: 0,
+      name: this.onlineName(),
+      aimAssist: this.settings.data.aimAssist,
+      primaryColor: this.profile.data.primaryColor,
+      secondaryColor: this.profile.data.secondaryColor,
+      arsenal: this.arsenalLoadout(),
+    };
+    this.cityOverlay = null;
+    this.startMatch(cfg);
+  }
+
+  // =========================================================================
   // WILDSHIFT — THE LIVING FIELD (VAELORA open world)
   // =========================================================================
 
@@ -1402,6 +1547,7 @@ export class Game implements UIActions {
       const m = MODES[modeId];
       const tag = modeId === 'story' ? 'ZERO CURRENT'
         : modeId === 'base' ? 'STORY BASE'
+        : modeId === 'city' ? 'CITYCORE'
         : modeId === 'training' || modeId === 'sandbox' ? 'PRACTICE'
         : undefined;
       return { name: m.name, jp: m.jp, desc: m.desc, tag };
@@ -1641,6 +1787,7 @@ export class Game implements UIActions {
       onFinished: (res) => this.onMatchFinished(res),
       requestPause: () => this.pause(),
       onStorySay: (who, text) => this.ui.say(who, text),
+      onCityAction: (id) => this.onCityAction(id),
     });
     this.match = match;
     this.mode = 'match';
@@ -1651,7 +1798,7 @@ export class Game implements UIActions {
     // DEPLOYMENT CINEMATIC: arena matches open behind the match-loading
     // cinematic — sim frozen, HUD/input hidden until the sequence resolves.
     // Excluded: BUILD LAB ranges, the STORY BASE hub, and lobby practice.
-    const introCine = !config.lab && config.mode !== 'base' && config.mode !== 'sandbox' && config.mode !== 'battleroyale';
+    const introCine = !config.lab && config.mode !== 'base' && config.mode !== 'city' && config.mode !== 'sandbox' && config.mode !== 'battleroyale';
     this.hud.setVisible(!introCine);
     this.input.setEnabled(!introCine);
     this.input.settings = this.settings.data;
@@ -1944,6 +2091,7 @@ export class Game implements UIActions {
 
   private destroyMatch(): void {
     matchIntro.cancel();
+    this.cityOverlay = null;
     this.destroyPracticeHolograms();
     this.hidePracticeOverlay();
     this.hideLabOverlay();
