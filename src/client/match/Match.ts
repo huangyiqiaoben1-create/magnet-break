@@ -661,6 +661,7 @@ export class Match {
       storyCourse: this.storyCourse,
       lang: this.deps.settings.language,
       brTeams: config.battle?.teams === true,
+      input: this.input,
     };
     this.mode = createMode(config.mode, this.modeHost);
 

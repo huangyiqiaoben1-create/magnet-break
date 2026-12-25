@@ -1416,6 +1416,9 @@ export class Game implements UIActions {
         this.openCityOverlay('shop');
         break;
       case 'online':
+        // CITYCORE uplink: pre-select the online-city room for the next CREATE ROOM.
+        this.ui.onlineState.presetMode = 'city';
+        this.ui.onlineState.presetMap = 'citycore';
         this.openCityOverlay('online');
         // CITYCORE: the uplink lounge connects on entry — no manual CONNECT.
         if (this.net.state !== 'connected' && this.net.state !== 'connecting') {

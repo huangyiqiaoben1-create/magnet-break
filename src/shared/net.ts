@@ -28,8 +28,8 @@ import { BR_ITEM_KINDS } from './types';
 /** Modes playable online (training / sandbox / story / base stay local-only). */
 export type OnlineModeId =
   | 'relay' | 'chase' | 'duel' | 'taiman' | 'circuit' | 'mega' | 'free' | 'convoy' | 'titan' | 'dominion'
-  | 'survival' | 'rush' | 'battleroyale';
-export const ONLINE_MODE_ORDER: OnlineModeId[] = ['relay', 'chase', 'duel', 'taiman', 'circuit', 'mega', 'convoy', 'titan', 'dominion', 'survival', 'rush', 'free', 'battleroyale'];
+  | 'survival' | 'rush' | 'battleroyale' | 'city';
+export const ONLINE_MODE_ORDER: OnlineModeId[] = ['city', 'relay', 'chase', 'duel', 'taiman', 'circuit', 'mega', 'convoy', 'titan', 'dominion', 'survival', 'rush', 'free', 'battleroyale'];
 
 /** Co-op modes: every human shares team 0 and fights the mode's AI enemies.
  *  (TIME TRIAL stays local — its checkpoint markers are not networked.) */

@@ -20,6 +20,56 @@ const isJa = (host: ModeHost): boolean => host.lang === 'ja';
 const PROXIMITY = 3.6;
 const NPC_PROXIMITY = 4.4;
 const TALK_INTERVAL = 18;
+const EMOTE_LIFE = 2.4;
+
+/** City emotes — number-row keys free in the hub (weapon slots are 1/2). */
+const EMOTES: { key: string; glyph: string; en: string; ja: string }[] = [
+  { key: 'Digit3', glyph: '👋', en: 'WAVE', ja: 'wave' },
+  { key: 'Digit4', glyph: '😄', en: 'HAPPY', ja: 'happy' },
+  { key: 'Digit5', glyph: '⚡', en: 'ENERGIZE', ja: 'energize' },
+  { key: 'Digit6', glyph: '🎵', en: 'GROOVE', ja: 'groove' },
+];
+
+interface ActiveEmote {
+  sprite: THREE.Sprite;
+  t: number;
+}
+
+/** Render an emote glyph into a speech-bubble canvas texture (cached per glyph). */
+const emoteTextureCache = new Map<string, THREE.CanvasTexture>();
+const emoteTexture = (glyph: string): THREE.CanvasTexture => {
+  const hit = emoteTextureCache.get(glyph);
+  if (hit) return hit;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, 128, 128);
+  // bubble
+  g.fillStyle = 'rgba(10,16,30,0.92)';
+  g.strokeStyle = 'rgba(120,230,255,0.9)';
+  g.lineWidth = 5;
+  const r = 34;
+  g.beginPath();
+  g.roundRect(14, 18, 100, 78, r);
+  g.fill();
+  g.stroke();
+  // tail
+  g.beginPath();
+  g.moveTo(52, 94);
+  g.lineTo(64, 94);
+  g.lineTo(60, 116);
+  g.closePath();
+  g.fillStyle = 'rgba(10,16,30,0.92)';
+  g.fill();
+  g.font = '52px serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(glyph, 64, 60);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  emoteTextureCache.set(glyph, tex);
+  return tex;
+};
 
 interface CityNpc {
   id: string;
@@ -44,6 +94,8 @@ export class CityHubMode implements ModeRuntime {
   private monument: THREE.Object3D | null = null;
   private monumentRing: THREE.Object3D | null = null;
   private time = 0;
+  private emotes: ActiveEmote[] = [];
+  private emoteCd = 0;
 
   constructor(host: ModeHost) {
     this.host = host;
@@ -129,6 +181,31 @@ export class CityHubMode implements ModeRuntime {
       }
     }
 
+    // emotes — number-row hotkeys (3–6) bubble above the Operator's head.
+    // Cooldown absorbs multi-substep frames that still see the same key edge.
+    this.emoteCd -= dt;
+    const inp = this.host.input;
+    if (inp && lp.alive && this.emoteCd <= 0) {
+      for (const e of EMOTES) {
+        if (inp.wasKeyPressed(e.key)) {
+          this.triggerEmote(e);
+          this.emoteCd = 0.6;
+          break;
+        }
+      }
+    }
+    for (let i = this.emotes.length - 1; i >= 0; i--) {
+      const em = this.emotes[i];
+      em.t += dt;
+      const k = em.t / EMOTE_LIFE;
+      (em.sprite.material as THREE.SpriteMaterial).opacity = k < 0.7 ? 1 : Math.max(0, 1 - (k - 0.7) / 0.3);
+      if (em.t >= EMOTE_LIFE) {
+        em.sprite.removeFromParent();
+        em.sprite.material.dispose();
+        this.emotes.splice(i, 1);
+      }
+    }
+
     // terminal proximity
     const spot = lp.alive ? this.spotNear(lp) : null;
     this.nearestSpot = spot ? { id: spot.id, dist: spot.dist } : null;
@@ -146,13 +223,32 @@ export class CityHubMode implements ModeRuntime {
     } else if (npcNear && nd < NPC_PROXIMITY + 1) {
       this.hudNote = lang ? `${npcNear.name}——接近中` : `${npcNear.name} — IN RANGE`;
     } else {
-      this.hudNote = lang ? 'WASD 移動 · 端末に近づいて [E]' : 'WASD MOVE · APPROACH A TERMINAL · [E]';
+      this.hudNote = lang ? 'WASD 移動 · 端末に近づいて [E] · [3-6] エモート' : 'WASD MOVE · APPROACH A TERMINAL · [E] · [3-6] EMOTES';
     }
   }
 
-  /** Context interact (E key): activate the nearest terminal. */
+  /** Pop an emote bubble over the local Operator (city-scoped, host-visible). */
+  private triggerEmote(e: (typeof EMOTES)[number]): void {
+    const lp = this.host.local;
+    const mat = new THREE.SpriteMaterial({
+      map: emoteTexture(e.glyph),
+      transparent: true,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(1.15, 1.15, 1);
+    sprite.position.set(0, 2.3, 0);
+    lp.model.root.add(sprite);
+    this.emotes.push({ sprite, t: 0 });
+    this.host.audio?.uiClick?.();
+    const lang = isJa(this.host);
+    this.host.say?.(lp.name || 'YOU', `${e.glyph} ${lang ? e.ja : e.en}`);
+  }
+
+  /** Context interact (E key): activate the nearest terminal. Local player only —
+   *  remote guests' E presses reach the host but city systems are host-operated. */
   tryInteract(p: Player): boolean {
-    if (!p.alive) return false;
+    if (!p.isLocal || !p.alive) return false;
     const spot = this.spotNear(p);
     if (!spot) return false;
     this.host.audio?.uiClick?.();
@@ -161,6 +257,11 @@ export class CityHubMode implements ModeRuntime {
   }
 
   dispose(): void {
+    for (const em of this.emotes) {
+      em.sprite.removeFromParent();
+      em.sprite.material.dispose();
+    }
+    this.emotes = [];
     for (const n of this.npcs) {
       n.model.root.removeFromParent();
       n.model.dispose?.();

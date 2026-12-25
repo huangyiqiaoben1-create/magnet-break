@@ -32,6 +32,8 @@ export interface OnlineLobbyState {
   createFillBots: boolean;
   /** BATTLE ROYALE entry: pre-select this mode for the next created room. */
   presetMode?: OnlineModeId;
+  /** CITYCORE entry: pre-select this map for the next created room. */
+  presetMap?: MapId;
   /** BATTLE ROYALE auto-matchmaking already fired (quickJoin → join or host a BR room). */
   brAutoJoin?: boolean;
 }
@@ -147,6 +149,8 @@ export class OnlineLobbyView {
   private entry: EntryRefs | null = null;
   private room: RoomRefs | null = null;
   private roomTab: 'room' | 'chat' | 'setup' = 'room';
+  /** Last non-city arena map, restored when leaving CITYCORE mode in a room. */
+  private lastArenaMap: MapId = 'skyline';
 
   constructor(ctx: PanelCtx, state: OnlineLobbyState) {
     this.ctx = ctx;
@@ -246,7 +250,10 @@ export class OnlineLobbyView {
     // quickJoin — the server joins an open public BR lobby (or a live match
     // with seats left) or auto-creates a 99-player room; the 60 s lobby timer
     // then starts the battle for everyone.
-    if (room && this.state.presetMode === 'battleroyale') this.state.presetMode = undefined;
+    if (room) {
+      this.state.presetMode = undefined;
+      this.state.presetMap = undefined;
+    }
     if (
       !room &&
       this.state.presetMode === 'battleroyale' &&
@@ -419,8 +426,10 @@ export class OnlineLobbyView {
             public: this.state.createPublic,
             fillBots: this.state.createFillBots,
             ...(this.state.presetMode ? { mode: this.state.presetMode } : {}),
+            ...(this.state.presetMap ? { map: this.state.presetMap } : {}),
           });
           this.state.presetMode = undefined;
+          this.state.presetMap = undefined;
         },
       },
       'CREATE ROOM',
@@ -843,7 +852,18 @@ export class OnlineLobbyView {
     for (const m of ONLINE_MODE_ORDER) {
       const b = makeOpt(MODES[m].name, () => {
         this.state.presetMode = undefined;
-        pushCfg({ mode: m as OnlineModeId });
+        this.state.presetMap = undefined;
+        const patch: Partial<OnlineConfig> = { mode: m as OnlineModeId };
+        const r = net.room;
+        if (m === 'city') {
+          // CITYCORE is pinned to its own district map; remember the arena map to restore later.
+          const cur = r?.config.map;
+          if (cur && cur !== 'citycore') this.lastArenaMap = cur;
+          patch.map = 'citycore';
+        } else if (r?.config.map === 'citycore') {
+          patch.map = this.lastArenaMap;
+        }
+        pushCfg(patch);
       });
       modeBtns.set(m, b);
       modeRow.appendChild(b);
@@ -851,7 +871,10 @@ export class OnlineLobbyView {
     const mapBtns = new Map<string, HTMLButtonElement>();
     const mapRow = el('div', { class: 'ol-chip-grid' });
     for (const mp of MAP_ORDER) {
-      const b = makeOpt(MAPS[mp].name, () => pushCfg({ map: mp as MapId }));
+      const b = makeOpt(MAPS[mp].name, () => {
+        if (net.room?.config.mode === 'city') return; // CITYCORE pins its district map
+        pushCfg({ map: mp as MapId });
+      });
       mapBtns.set(mp, b);
       mapRow.appendChild(b);
     }
@@ -1147,6 +1170,7 @@ export class OnlineLobbyView {
     const isCoop = ONLINE_COOP_MODES.has(room.config.mode);
     const me = room.members.find((m) => m.id === net.peerId) ?? null;
     const isBR = room.config.mode === 'battleroyale';
+    const isCity = room.config.mode === 'city';
 
     // BATTLE ROYALE preset: host auto-switches a fresh room into BR mode once
     if (isHost && this.state.presetMode === 'battleroyale' && !isBR && room.state === 'lobby') {
@@ -1250,11 +1274,11 @@ export class OnlineLobbyView {
     }
     for (const [mp, b] of refs.mapBtns) {
       b.classList.toggle('active', room.config.map === mp);
-      b.disabled = !isHost || isBR; // BR arena is fixed
+      b.disabled = !isHost || isBR || isCity; // BR/city arenas are fixed
     }
     for (const [d, b] of refs.diffBtns) {
       b.classList.toggle('active', room.config.difficulty === d);
-      b.disabled = !isHost || isBR;
+      b.disabled = !isHost || isBR || isCity;
     }
 
     // BATTLE ROYALE size slider + lobby auto-start countdown

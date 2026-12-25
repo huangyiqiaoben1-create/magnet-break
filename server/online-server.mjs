@@ -43,13 +43,14 @@ const MODE_INFO = {
   rush: { teamSize: 4, timeLimit: 900, scoreLimit: 0 },
   free: { teamSize: 8, timeLimit: 300, scoreLimit: 25 },
   battleroyale: { teamSize: 99, timeLimit: 600, scoreLimit: 0 },
+  city: { teamSize: 8, timeLimit: 0, scoreLimit: 0 },
 };
 // Co-op modes: all humans share team 0 and fight mode-driven AI enemies.
 // (TIME TRIAL stays local — its checkpoint markers are not networked.)
 const COOP_MODES = new Set(['survival', 'rush']);
 const MAPS = ['skyline', 'factory', 'ocean', 'plaza', 'summit', 'ironharbor', 'vanta', 'frostline', 'foundry',
   'terraces', 'clockwork', 'glasshouse', 'bazaar', 'reactor', 'canyon', 'tidal', 'metro', 'monolith', 'helios', 'abyss',
-  'battleroyale'];
+  'battleroyale', 'citycore'];
 const BATTLE_ROYALE_LOBBY_MS = 60000;
 const clampMaxPlayers = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(99, Math.max(29, Math.round(v))) : 99);
 /** BATTLE ROYALE CPU count: explicit value, else the classic maxPlayers-9 reserve. */
@@ -876,7 +877,7 @@ function handleMessage(peer, msg) {
         hostId: peer.id,
         config: {
           mode,
-          map: isBR ? 'battleroyale' : MAPS.includes(cfg.map) ? cfg.map : 'skyline',
+          map: isBR ? 'battleroyale' : mode === 'city' ? 'citycore' : MAPS.includes(cfg.map) && cfg.map !== 'citycore' ? cfg.map : 'skyline',
           difficulty: DIFFS.includes(cfg.difficulty) ? cfg.difficulty : 'normal',
           public: cfg.public !== false,
           fillBots: cfg.fillBots !== false,
@@ -1033,7 +1034,11 @@ function handleMessage(peer, msg) {
         return;
       }
       room.config.mode = mode;
-      room.config.map = mode === 'battleroyale' ? 'battleroyale' : MAPS.includes(cfg.map) ? cfg.map : room.config.map;
+      room.config.map = mode === 'battleroyale' ? 'battleroyale'
+        : mode === 'city' ? 'citycore'
+        : cfg.map === 'citycore' ? 'skyline'
+        : MAPS.includes(cfg.map) ? cfg.map
+        : room.config.map;
       room.config.difficulty = DIFFS.includes(cfg.difficulty) ? cfg.difficulty : room.config.difficulty;
       if (typeof cfg.public === 'boolean') room.config.public = cfg.public;
       if (typeof cfg.fillBots === 'boolean') room.config.fillBots = cfg.fillBots;

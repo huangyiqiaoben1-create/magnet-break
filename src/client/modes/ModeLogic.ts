@@ -8,6 +8,7 @@ import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { Effects } from '../rendering/Effects';
 import type { AudioManager } from '../audio/AudioManager';
 import type { MagnetSystem } from '../magnet/MagnetSystem';
+import type { InputManager } from '../input/InputManager';
 import type { MagneticObject } from '../magnet/MagneticObject';
 import { StoryMode } from '../story/StoryMode';
 import { BossRushMode, SurvivalMode, TrialMode } from '../story/ChallengeModes';
@@ -55,6 +56,8 @@ export interface ModeHost {
   brTeams?: boolean;
   /** BATTLE ROYALE: grant a weapon id into a slot (chest loot). Implemented by Match. */
   grantWeapon?(p: Player, weaponId: import('../../shared/types').WeaponId, slot: 0 | 1): void;
+  /** Raw per-frame key edges for mode-specific hotkeys (e.g. CITYCORE emotes). */
+  input?: InputManager;
   /** BATTLE ROYALE: broadcast a world-space explosion event to guests. */
   boom?(x: number, y: number, z: number, color: number, r: number): void;
   /** CITYCORE: a district terminal was activated — routed to Game. */

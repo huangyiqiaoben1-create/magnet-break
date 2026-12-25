@@ -56,6 +56,18 @@ await sleep(1500);
 check('city match active', await G(() => window.__magnetBreak.match?.config?.mode === 'city' && window.__magnetBreak.match?.config?.map === 'citycore'));
 check('city hudNote live', await G(() => typeof window.__magnetBreak.match?.mode?.hudNote === 'string'));
 
+// ---- emote hotkey (Digit3) pops a bubble sprite ----
+await page.keyboard.press('3');
+await sleep(300);
+check('emote bubble spawns', await G(() => (window.__magnetBreak.match?.mode?.emotes?.length ?? 0) > 0), await G(() => `emotes=${window.__magnetBreak.match?.mode?.emotes?.length}`));
+// headless swiftshader runs the sim slower than wall-clock — poll for expiry
+let emotesGone = false;
+for (let i = 0; i < 40 && !emotesGone; i++) {
+  await sleep(500);
+  emotesGone = await G(() => (window.__magnetBreak.match?.mode?.emotes?.length ?? 0) === 0);
+}
+check('emote bubble expires', emotesGone);
+
 // ---- teleport next to the MAGNET SHOP terminal and interact ----
 await G(() => {
   const m = window.__magnetBreak.match;
