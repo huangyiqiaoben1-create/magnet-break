@@ -626,7 +626,9 @@ export class WeaponSystem {
 
     if (def.heat) {
       rt.heatDelay = Math.max(0, rt.heatDelay - dt);
-      if (rt.heatDelay <= 0 && !intent.fireHeld) {
+      // heat bleeds off even while the trigger is held — sustained fire
+      // stalls briefly at overheat instead of dead-locking until release
+      if (rt.heatDelay <= 0) {
         rt.heat = Math.max(0, rt.heat - def.heat.coolRate * dt);
       }
       if (rt.overheated && rt.heat <= 22) rt.overheated = false;
@@ -1876,8 +1878,9 @@ export class WeaponSystem {
       return;
     }
 
-    // generic burst trigger — one pull starts a timed burst
-    if (burstN > 0 && rt.burstLeft <= 0 && fi.fireReleased) {
+    // generic burst trigger — one pull starts a timed burst; keeping the
+    // trigger held chains bursts back-to-back until the mag runs dry
+    if (burstN > 0 && rt.burstLeft <= 0 && (fi.fireReleased || fi.fireHeld)) {
       rt.cooldown = r.interval;
       rt.burstLeft = burstN;
       rt.burstTimer = 0;

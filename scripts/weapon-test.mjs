@@ -174,6 +174,16 @@ const profRun = async (wid, itemId, hold, press, release = 0) => {
   check('EVOLVE quill converge fires', r.statShots > 0 || r.projs > 0 || r.active > 0, JSON.stringify(r));
 }
 {
+  // WASP: holding chains 4-round bursts until the mag runs dry
+  const r = await profRun('smg', 'smg_wasp', 200, 0, 10);
+  check('EVOLVE wasp hold chains bursts', r.statShots > 8, JSON.stringify(r));
+}
+{
+  // CARBINE (assault_oracle): holding chains 3-round bursts too
+  const r = await profRun('carbine', 'assault_oracle', 200, 0, 10);
+  check('ORACLE hold chains bursts', r.statShots > 6, JSON.stringify(r));
+}
+{
   const r = await profRun('spear', 'spear_javelin', 0, 4); // throwing spear
   check('EVOLVE javelin throws', r.statShots > 0 || r.projs > 0 || r.active > 0 || r.meleeT > 0, JSON.stringify(r));
 }
