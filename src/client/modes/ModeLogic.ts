@@ -2067,7 +2067,7 @@ const BR_RARITY_COLORS = [0x9fb4c8, 0x4da3ff, 0xb46bff, 0xffb02e] as const;
 const BR_ITEM_COLORS: Record<BrItemKind, number> = { medkit: 0x7dff9a, shield: 0x6fb8ff, bomb: 0xff5f5f };
 const BR_ITEM_NAMES: Record<BrItemKind, string> = { medkit: 'MEDKIT', shield: 'SHIELD CELL', bomb: 'FRAG BOMB' };
 const BR_LOOT_DESPAWN = 30;
-const BR_CHEST_HP = 45;
+const BR_CHEST_HP = 36;
 const BR_PING_TTL = 14;
 const BR_PING_MAX = 24;
 const BR_BOMB_FUSE = 1.7;
@@ -2580,7 +2580,7 @@ class BattleroyaleMode implements ModeRuntime {
         const d = Math.hypot(ch[0] - c.x, ch[1] - c.y, ch[2] - c.z);
         if (d < bestD) { bestD = d; best = i; }
       }
-      if (best >= 0) this.damageChest(best, 14, p);
+      if (best >= 0) this.damageChest(best, 16, p);
       return;
     }
     const eye = p.getEyePosition(this.rayOrigin);
@@ -2600,8 +2600,8 @@ class BattleroyaleMode implements ModeRuntime {
       const ddx = c[0] - px;
       const ddy = c[1] - py;
       const ddz = c[2] - pz;
-      if (ddx * ddx + ddy * ddy + ddz * ddz < 3.4) {
-        this.damageChest(i, Math.max(12, (rr.damage ?? 10) * 0.8), p);
+      if (ddx * ddx + ddy * ddy + ddz * ddz < 4.5) {
+        this.damageChest(i, Math.max(14, (rr.damage ?? 10) * 1.1), p);
         return;
       }
     }
@@ -2616,8 +2616,8 @@ class BattleroyaleMode implements ModeRuntime {
       const dx = c[0] - pos.x;
       const dy = c[1] - pos.y;
       const dz = c[2] - pos.z;
-      if (dx * dx + dy * dy + dz * dz < 4.2) {
-        this.damageChest(i, 22, owner);
+      if (dx * dx + dy * dy + dz * dz < 5.2) {
+        this.damageChest(i, 30, owner);
         return;
       }
     }
@@ -2661,7 +2661,7 @@ class BattleroyaleMode implements ModeRuntime {
     }
     p.battleRes += 15;
     p.addAbility(35);
-    host.announce(`${p.name} cracked a supply cache`, p.isLocal ? '#ffd27a' : '#9bf6ff');
+    if (p.isLocal) host.announce(`${p.name} cracked a supply cache`, '#ffd27a');
   }
 
   // ------------------------------------------------------------------ loot
@@ -2787,7 +2787,6 @@ class BattleroyaleMode implements ModeRuntime {
     const name = WEAPONS[wid as keyof typeof WEAPONS]?.name ?? String(wid);
     const rn = BR_RARITY_NAMES[Math.max(0, Math.min(3, l.rarity))];
     if (p.isLocal) this.host.announce(`${name} — ${rn}`, `#${BR_RARITY_COLORS[Math.max(0, Math.min(3, l.rarity))].toString(16).padStart(6, '0')}`);
-    else this.host.announce(`${p.name} picked up ${name} (${rn})`, '#9bf6ff');
   }
 
   /** Add an item to the 2-slot bag (stacks same kind up to 3). False when full. */
