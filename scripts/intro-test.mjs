@@ -24,7 +24,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const DIST_CLIP = path.join(ROOT, 'dist', 'assets', 'cinematics', 'loading', 'MB_MATCH_LOADING.mp4');
 const FORGE_CLIP = path.join(ROOT, 'dist', 'assets', 'cinematics', 'forge', 'F01_FORGE_IDLE.mp4');
 const WITH_VIDEO = existsSync(FORGE_CLIP);
-if (WITH_VIDEO) {
+// only borrow the forge clip when no real loading video was built yet
+if (WITH_VIDEO && !existsSync(DIST_CLIP)) {
   mkdirSync(path.dirname(DIST_CLIP), { recursive: true });
   copyFileSync(FORGE_CLIP, DIST_CLIP);
 }

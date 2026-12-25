@@ -7,10 +7,10 @@
       "poster": "loading/MB_MATCH_LOADING_POSTER.webp",
       "category": "loading",
       "label": "MATCH LOADING",
-      "duration": 7.5,
+      "duration": 8.87,
       "width": 1920,
       "height": 1080,
-      "hasAudio": true,
+      "hasAudio": false,
       "loop": false,
       "screen": "match/loading",
       "event": "match-start"
