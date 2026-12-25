@@ -479,6 +479,17 @@ function send(ws, obj) {
   }
 }
 
+/** Send a pre-serialized payload — used for relay fan-out so a snapshot is
+ *  stringified ONCE per broadcast instead of once per recipient. */
+function sendStr(ws, str) {
+  if (!ws || ws.readyState !== 1) return;
+  try {
+    ws.send(str);
+  } catch {
+    /* socket closing */
+  }
+}
+
 function sendToPeer(peer, obj) {
   send(peer.ws, obj);
 }
@@ -735,7 +746,13 @@ function peerState(peer) {
 // ---------------------------------------------------------------------------
 // WebSocket handling
 // ---------------------------------------------------------------------------
-const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
+const wss = new WebSocketServer({
+  noServer: true,
+  maxPayload: MAX_PAYLOAD,
+  // Snapshots/inputs are JSON — permessage-deflate cuts wire size ~80-90%.
+  // Browsers negotiate this automatically; CPU cost is trivial for these sizes.
+  perMessageDeflate: { threshold: 512, zlibDeflateOptions: { level: 6 } },
+});
 
 server.on('upgrade', (req, socket, head) => {
   let pathname = '';
@@ -776,6 +793,9 @@ wss.on('connection', (ws) => {
       return;
     }
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
+    // Raw frame size lets the relay size-check skip a full JSON.stringify of
+    // the payload (snapshots run at 20 Hz — that stringify was pure overhead).
+    msg.__bytes = typeof buf === 'string' ? Buffer.byteLength(buf) : buf.byteLength;
     try {
       handleMessage(peer, msg);
     } catch (err) {
@@ -1045,21 +1065,27 @@ function handleMessage(peer, msg) {
       if (!room) return;
       const data = msg.data;
       if (data == null) return;
-      const encoded = JSON.stringify(data);
-      if (encoded.length > RELAY_LIMIT) return;
+      // __bytes covers the whole frame (envelope + payload) — a few dozen
+      // bytes stricter than the payload-only limit, which is fine.
+      if ((msg.__bytes ?? JSON.stringify(data).length) > RELAY_LIMIT) return;
       const target = msg.to;
       if (target === 'host') {
         const host = room.members.find((m) => m.id === room.hostId);
         if (host && host !== peer) sendToPeer(host, { t: 'relay', from: peer.id, data });
         return;
       }
-      if (target === 'guests') {
-        if (peer.id !== room.hostId) return;
-        for (const m of room.members) if (m !== peer) sendToPeer(m, { t: 'relay', from: peer.id, data });
-        return;
-      }
-      if (target === '*') {
-        for (const m of room.members) if (m !== peer) sendToPeer(m, { t: 'relay', from: peer.id, data });
+      // Fan-out targets ('guests' / '*'): serialize the envelope ONCE and push
+      // the same string to every recipient — snapshots run at 20 Hz, so this
+      // removes a full JSON.stringify per guest per snapshot on the server.
+      if (target === 'guests' || target === '*') {
+        const isHost = peer.id === room.hostId;
+        if (target === 'guests' && !isHost) return;
+        const payload = JSON.stringify({ t: 'relay', from: peer.id, data });
+        for (const m of room.members) {
+          if (m === peer) continue;
+          if (target === 'guests' && m.id === room.hostId) continue;
+          sendStr(m.ws, payload);
+        }
         return;
       }
       if (typeof target === 'string') {

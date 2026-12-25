@@ -454,6 +454,33 @@ export interface NetSnapshot {
 /** Client-side helper: a snapshot-independent summary of an online match for result screens. */
 export type OnlineResultDraft = Pick<MatchResult, 'mode' | 'map' | 'score' | 'duration' | 'mvp' | 'scoreboard' | 'win' | 'draw'>;
 
+/**
+ * Round every number in a snapshot payload to 3 decimals before serialization.
+ * Positions need ~mm precision at 20 Hz; full float precision wastes ~40% of
+ * the JSON payload. Integers (ids, seq, scores) are unaffected.
+ */
+export function quantizeSnapshot(snap: NetSnapshot): void {
+  const walk = (v: unknown): void => {
+    if (typeof v === 'number') return; // handled by parent
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        const e = v[i];
+        if (typeof e === 'number') v[i] = Math.round(e * 1000) / 1000;
+        else if (e && typeof e === 'object') walk(e);
+      }
+      return;
+    }
+    if (v && typeof v === 'object') {
+      for (const k of Object.keys(v)) {
+        const e = (v as Record<string, unknown>)[k];
+        if (typeof e === 'number') (v as Record<string, unknown>)[k] = Math.round(e * 1000) / 1000;
+        else if (e && typeof e === 'object') walk(e);
+      }
+    }
+  };
+  walk(snap);
+}
+
 export const sanitizeRoomCode = (raw: string): string => raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
 
 export const defaultOnlineServerUrl = (): string => {

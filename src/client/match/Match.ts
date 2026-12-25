@@ -2940,6 +2940,14 @@ export class Match {
         rp.respawnTimer = Math.max(0, rp.respawnTimer - dt);
         continue;
       }
+      // Input failsafe: no frame for ~0.6 s (stall or half-open socket) →
+      // release held inputs so the avatar can't keep firing/moving forever.
+      if (rt.idle > 0.6) {
+        rt.moveX = 0;
+        rt.moveY = 0;
+        rt.jumpHeld = rt.dashHeld = rt.slideHeld = false;
+        rt.fireHeld = rt.altHeld = rt.magnetHeld = false;
+      }
       const rpBlocked = this.mode.blocksControl?.(rp) === true; // BR descent rail (look still works)
       rp.yaw = rt.yaw;
       rp.pitch = rt.pitch;

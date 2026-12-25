@@ -192,13 +192,41 @@ try {
   check(true, 'host exit returns both players to the online lobby');
   await sleep(300);
 
-  // Host starts the online match
+  // Host starts the online match. Both sides play the deployment cinematic
+  // first (match.paused / rm.paused stay true until it resolves), so wait for
+  // the actual reveal — this also exercises the host→guest start sync.
   await host.evaluate(() => window.__magnetBreak.net.startMatch());
   await Promise.all([
-    host.waitForFunction(() => window.__magnetBreak.mode === 'match' && !!window.__magnetBreak.match?.isOnline, { timeout: 15000 }),
-    guest.waitForFunction(() => window.__magnetBreak.mode === 'match' && !!window.__magnetBreak.remoteMatch, { timeout: 15000 }),
+    host.waitForFunction(() => window.__magnetBreak.mode === 'match' && !!window.__magnetBreak.match?.isOnline, { timeout: 15000, polling: 250 }),
+    guest.waitForFunction(() => window.__magnetBreak.mode === 'match' && !!window.__magnetBreak.remoteMatch, { timeout: 15000, polling: 250 }),
   ]);
   check(true, 'both host (Match) and guest (RemoteMatch) entered live match');
+  try {
+    await Promise.all([
+      host.waitForFunction(() => window.__magnetBreak.match && window.__magnetBreak.match.paused === false, { timeout: 45000, polling: 250 }),
+      guest.waitForFunction(() => window.__magnetBreak.remoteMatch && window.__magnetBreak.remoteMatch.paused === false, { timeout: 45000, polling: 250 }),
+    ]);
+  } catch (e) {
+    const hd = await host.evaluate(() => {
+      const g = window.__magnetBreak;
+      const intro = document.querySelector('.mb-intro');
+      const v = document.querySelector('.mb-intro-video');
+      return {
+        paused: g.match?.paused, finished: g.match?.finished, time: g.match?.time,
+        introPresent: !!intro, videoPaused: v ? v.paused : null, videoTime: v ? v.currentTime : null,
+        videoReady: v ? v.readyState : null, skipDisabled: document.querySelector('[data-role="skip"]')?.disabled,
+      };
+    });
+    const gd = await guest.evaluate(() => {
+      const g = window.__magnetBreak;
+      const intro = document.querySelector('.mb-intro');
+      return { paused: g.remoteMatch?.paused, finished: g.remoteMatch?.finished, introPresent: !!intro, snapAt: g.remoteMatch?.snapAt };
+    });
+    console.log('  DIAG reveal host:', JSON.stringify(hd));
+    console.log('  DIAG reveal guest:', JSON.stringify(gd));
+    throw e;
+  }
+  check(true, 'deployment cinematic revealed on both host and guest');
 
   // Verify host has 2 human players (no bots because fillBots=false)
   const hostCounts = await host.evaluate(() => {
@@ -214,7 +242,32 @@ try {
     for (let i = 0; i < 20; i++) m.update(1 / 60);
     window.__magnetBreak.net.sendSnapshot(m.buildNetSnapshot());
   });
-  await guest.waitForFunction(() => window.__magnetBreak.remoteMatch.time > 0, { timeout: 10000 });
+  try {
+    await guest.waitForFunction(() => window.__magnetBreak.remoteMatch.time > 0, { timeout: 10000, polling: 250 });
+  } catch (e) {
+    const diag = await guest.evaluate(() => {
+      const rm = window.__magnetBreak.remoteMatch;
+      const g = window.__magnetBreak;
+      return {
+        rmExists: !!rm,
+        time: rm?.time,
+        lastSnapSeq: rm?.lastSnapSeq,
+        lastSnapSt: rm?.lastSnap?.st,
+        snapAt: rm?.snapAt,
+        finished: rm?.finished,
+        paused: rm?.paused,
+        netState: g.net.state,
+        peerId: g.net.peerId,
+      };
+    });
+    const hostDiag = await host.evaluate(() => {
+      const m = window.__magnetBreak.match;
+      return { isOnline: m?.isOnline, paused: m?.paused, finished: m?.finished, time: m?.time, netSeq: m?.netSeq };
+    });
+    console.log('  DIAG guest:', JSON.stringify(diag));
+    console.log('  DIAG host:', JSON.stringify(hostDiag));
+    throw e;
+  }
   const guestReceived = await guest.evaluate(() => {
     const rm = window.__magnetBreak.remoteMatch;
     return {

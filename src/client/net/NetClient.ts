@@ -15,7 +15,7 @@ import type {
   OnlineRoomView,
   OnlineStartMsg,
 } from '../../shared/net';
-import { defaultOnlineServerUrl, sanitizeRoomCode } from '../../shared/net';
+import { defaultOnlineServerUrl, quantizeSnapshot, sanitizeRoomCode } from '../../shared/net';
 import { saveSystem } from '../core/SaveSystem';
 
 export type NetConnState = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -397,6 +397,7 @@ export class NetClient {
   }
 
   sendSnapshot(snap: NetSnapshot): void {
+    quantizeSnapshot(snap);
     this.sendRaw({ t: 'relay', to: 'guests', data: snap });
   }
 

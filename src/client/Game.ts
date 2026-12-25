@@ -113,6 +113,11 @@ export class Game implements UIActions {
   private practiceOverlayEl: HTMLElement | null = null;
   private labOverlay: LabOverlay | null = null;
   private snapAccum = 0;
+  /** Adaptive snapshot cadence: building + serializing a snapshot costs main-
+   *  thread time on the host, so the interval backs off when it gets expensive
+   *  (busy maps / many players) and returns to 20 Hz when cheap again. */
+  private snapInterval = 1 / 20;
+  private snapCostAvg = 0;
   private quickCallIdx = 0;
   mode: GameMode = 'boot';
   lastConfig: MatchConfig | null = null;
@@ -919,6 +924,8 @@ export class Game implements UIActions {
     const isHost = start.seats.length > 0 && start.seats[0].peerId === start.you;
     this.hud.clearChat();
     this.snapAccum = 0;
+    this.snapInterval = 1 / 20;
+    this.snapCostAvg = 0;
     if (start.config.mode === 'battleroyale') {
       playArrivalCard({
         kicker: 'ONLINE PROTOCOL // 29–99 COMBATANTS',
@@ -2011,9 +2018,16 @@ export class Game implements UIActions {
           if (limit === 0) this.renderer.noteFrameTime(dtRaw * 1000);
           if (m.isOnline && !m.finished) {
             this.snapAccum += dt;
-            if (this.snapAccum >= 1 / 20) {
+            if (this.snapAccum >= this.snapInterval) {
               this.snapAccum = 0;
+              const t0 = performance.now();
               this.net.sendSnapshot(m.buildNetSnapshot());
+              const cost = performance.now() - t0;
+              this.snapCostAvg = this.snapCostAvg === 0 ? cost : this.snapCostAvg * 0.9 + cost * 0.1;
+              // >6 ms of main-thread work per snapshot → ease off to ~14 Hz;
+              // <2.5 ms → back to full 20 Hz.
+              if (this.snapCostAvg > 6 && this.snapInterval < 1 / 13) this.snapInterval = 1 / 13;
+              else if (this.snapCostAvg < 2.5 && this.snapInterval > 1 / 20) this.snapInterval = 1 / 20;
             }
           }
           if (this.mode === 'match' && !m.finished) {

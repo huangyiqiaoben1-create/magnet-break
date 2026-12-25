@@ -1200,9 +1200,12 @@ export class RemoteMatch implements HudHost {
       this.showScoreboard = false;
     }
 
-    // ---- send input frames at ~30 Hz
+    // ---- send input frames at ~30 Hz; edge presses (fire/jump/…) flush early
+    // (~11 ms) so taps don't wait a full frame — fixes "attack didn't fire" on
+    // high-latency links where the 33 ms window can swallow quick inputs.
     this.inputAccum += dt;
-    if (this.inputAccum >= 1 / 30) {
+    const edgePending = this.edgeAccum !== 0 || this.railConfirmQueued;
+    if (this.inputAccum >= 1 / 30 || (edgePending && this.inputAccum >= 1 / 90)) {
       this.inputAccum = 0;
       const mv = menuOpen ? { x: 0, y: 0 } : input.moveVector();
       const frame: NetInputMsg = {
