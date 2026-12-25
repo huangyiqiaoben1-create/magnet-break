@@ -140,6 +140,8 @@ export class OnlineLobbyView {
   private roomCode = '';
   private chatDraftMemory: Record<string, string> = {};
   private chatScrollMemory: Record<string, number> = {};
+  /** One auto-connect attempt per entry-view mount (skipped while reconnecting). */
+  private autoConnectTried = false;
 
   private backBtn: HTMLButtonElement;
   private titleH2: HTMLHeadingElement;
@@ -265,6 +267,20 @@ export class OnlineLobbyView {
       const a = this.ctx.actions;
       net.quickJoin(a.onlineName(), a.onlineLoadout(), 'battleroyale');
     }
+    // AUTO-CONNECT: opening the lobby with a saved server URL kicks off one
+    // connect attempt so players land in a live room browser, not a dead form.
+    // Skipped while NetClient's own reconnect backoff is running.
+    if (
+      !room &&
+      want === 'entry' &&
+      net.state === 'disconnected' &&
+      !net.reconnecting &&
+      !this.state.busy &&
+      !this.autoConnectTried
+    ) {
+      this.autoConnectTried = true;
+      void this.ensureConnected();
+    }
     if (room) this.updateRoom(room);
     else this.updateEntry();
   }
@@ -297,6 +313,7 @@ export class OnlineLobbyView {
     this.room = null;
     this.view = view;
     this.roomCode = room?.code ?? '';
+    if (view === 'entry') this.autoConnectTried = false;
     this.body.replaceChildren();
     if (view === 'room' && room) this.buildRoom(room);
     else this.buildEntry();

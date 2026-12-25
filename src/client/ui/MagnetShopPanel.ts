@@ -176,6 +176,15 @@ export function renderMagnetShop(ctx: PanelCtx): HTMLElement {
     if (isOwned) {
       eqRow.appendChild(el('button', { class: 'btn btn-primary ui-interactive', type: 'button', onclick: () => equip('main') }, 'EQUIP → MAIN'));
       eqRow.appendChild(el('button', { class: 'btn btn-ghost ui-interactive', type: 'button', onclick: () => equip('sub') }, 'EQUIP → SUB'));
+      eqRow.appendChild(el('button', {
+        class: 'btn btn-ghost ui-interactive', type: 'button',
+        title: 'Equip to MAIN and step back into the shop — the test range is inside.',
+        onclick: () => {
+          equip('main');
+          ctx.toast('TEST RANGE — step inside the shop and fire [LMB]', 'good');
+          back();
+        },
+      }, 'TEST FIRE'));
     } else {
       eqRow.appendChild(el('button', {
         class: `btn btn-primary ui-interactive${afford ? '' : ' disabled'}`, type: 'button',

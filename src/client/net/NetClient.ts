@@ -44,6 +44,9 @@ export class NetClient {
   private ws: WebSocket | null = null;
   private pingTimer: number | null = null;
   private connectTimer: number | null = null;
+  private reconnectTimer: number | null = null;
+  private reconnectAttempts = 0;
+  private static readonly MAX_RECONNECT = 6;
   private urlValue: string;
   private cb: NetCallbacks = {};
 
@@ -76,6 +79,11 @@ export class NetClient {
 
   get isHost(): boolean {
     return !!this.room && !!this.peerId && this.room.hostId === this.peerId;
+  }
+
+  /** True while an automatic reconnect attempt is scheduled or in flight. */
+  get reconnecting(): boolean {
+    return this.reconnectTimer !== null || this.state === 'connecting';
   }
 
   setCallbacks(cb: NetCallbacks): void {
@@ -146,6 +154,7 @@ export class NetClient {
             this.connectTimer = null;
           }
           this.peerId = msg.id;
+          this.reconnectAttempts = 0;
           this.setState('connected');
           this.cb.onHello?.(msg.id);
           this.sendRaw({ t: 'ping', ts: performance.now() });
@@ -176,9 +185,28 @@ export class NetClient {
         if (wasConnected) {
           this.setState('disconnected', 'サーバーから切断されました');
           this.cb.onClosed?.('DISCONNECTED');
+          this.scheduleReconnect();
         }
       };
     });
+  }
+
+  /** Auto-reconnect with linear backoff after an unexpected drop. The room is
+   *  gone either way — this only restores server connectivity so the lobby is
+   *  usable again without a manual CONNECT. Stops after MAX_RECONNECT tries or
+   *  on any explicit disconnect()/connect() call. */
+  private scheduleReconnect(): void {
+    if (this.reconnectAttempts >= NetClient.MAX_RECONNECT) return;
+    this.reconnectAttempts++;
+    const delay = Math.min(8000, 1000 * this.reconnectAttempts);
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.state === 'connected' || this.state === 'connecting') return;
+      this.setState('connecting', `RECONNECTING… (${this.reconnectAttempts}/${NetClient.MAX_RECONNECT})`);
+      void this.connect().catch(() => {
+        if (this.state === 'error' || this.state === 'disconnected') this.scheduleReconnect();
+      });
+    }, delay);
   }
 
   disconnect(notify = true): void {
@@ -203,6 +231,10 @@ export class NetClient {
   }
 
   private clearTimers(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
