@@ -366,6 +366,9 @@ export class RemoteMatch implements HudHost {
   // snapshot state
   private lastSnap: NetSnapshot | null = null;
   private lastSnapSeq = -1;
+  /** performance.now() of the most recent applied snapshot — used to detect
+   *  when the host's simulation actually (re)starts after the intro cinematic. */
+  snapAt = 0;
   private lastCountdownInt = 4;
   private lastAlive = true;
   private lastScore: [number, number] = [0, 0];
@@ -520,6 +523,7 @@ export class RemoteMatch implements HudHost {
     if (snap.seq <= this.lastSnapSeq) return;
     this.lastSnapSeq = snap.seq;
     this.lastSnap = snap;
+    this.snapAt = performance.now();
     this.time = snap.st;
     this.elapsed = snap.el;
 

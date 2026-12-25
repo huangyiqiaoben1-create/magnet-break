@@ -1026,16 +1026,40 @@ export class Game implements UIActions {
       )
       .then(() => {
         if (this.remoteMatch !== rm) return;
-        rm.paused = false;
-        this.hud.setVisible(true);
-        this.input.setEnabled(true);
-        if (this.touchActive) {
-          this.touch?.setVisible(true);
-        } else {
-          this.touch?.setVisible(false);
-          this.input.requestLock();
-        }
+        // Start-sync: the host's sim is the authority — it stays frozen (and
+        // stops sending snapshots) until ITS cinematic ends. Hold the reveal
+        // until fresh snapshots flow so every client deploys together.
+        void this.awaitHostLive(rm).then(() => this.revealRemoteMatch(rm));
       });
+  }
+
+  /** Wait until the host's simulation is actually streaming snapshots.
+   *  Resolves on fresh snapshot traffic or after a safety timeout. */
+  private awaitHostLive(rm: RemoteMatch, timeoutMs = 8000): Promise<void> {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      const iv = window.setInterval(() => {
+        const live = rm.snapAt > 0 && performance.now() - rm.snapAt < 500;
+        if (live || performance.now() - t0 > timeoutMs || this.remoteMatch !== rm) {
+          window.clearInterval(iv);
+          resolve();
+        }
+      }, 100);
+    });
+  }
+
+  /** Post-cinematic reveal for the online guest (RemoteMatch) path. */
+  private revealRemoteMatch(rm: RemoteMatch): void {
+    if (this.remoteMatch !== rm) return;
+    rm.paused = false;
+    this.hud.setVisible(true);
+    this.input.setEnabled(true);
+    if (this.touchActive) {
+      this.touch?.setVisible(true);
+    } else {
+      this.touch?.setVisible(false);
+      this.input.requestLock();
+    }
   }
 
   unlockAudio(): void {
