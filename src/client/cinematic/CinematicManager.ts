@@ -20,6 +20,8 @@ export interface CinematicClip {
   loop?: boolean;
   screen?: string;
   event?: string;
+  /** Optional poster frame (path relative to /assets/cinematics/). */
+  poster?: string;
 }
 
 interface Manifest {

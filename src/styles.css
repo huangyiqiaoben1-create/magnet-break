@@ -5945,6 +5945,77 @@ body.is-mobile .hud-radar {
 .cine-btn:hover { background: rgba(47,230,255,0.18); }
 .cine-skip { border-color: rgba(255,164,46,0.55); color: #ffd9a8; font-weight: 700; }
 
+/* ---- MATCH DEPLOYMENT INTRO (loading cinematic) ---- */
+.mb-intro { position: fixed; inset: 0; z-index: 9500; background: #000; overflow: hidden; }
+.mb-intro-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: opacity 0.6s ease; }
+.mb-intro.no-video .mb-intro-video { display: none; }
+.mb-intro-poster { position: absolute; inset: 0; background-size: cover; background-position: center; opacity: 0.45; }
+.mb-intro-shade { position: absolute; left: 0; right: 0; height: 28%; pointer-events: none; }
+.mb-intro-shade.top { top: 0; background: linear-gradient(to bottom, rgba(0,0,0,0.74), transparent); }
+.mb-intro-shade.bottom { bottom: 0; background: linear-gradient(to top, rgba(0,0,0,0.8), transparent); }
+.mb-intro-scan {
+  position: absolute; inset: 0; pointer-events: none; opacity: 0.09; mix-blend-mode: screen;
+  background: repeating-linear-gradient(to bottom, rgba(120,220,255,0.55) 0 1px, transparent 1px 3px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mb-intro-scan { animation: mbScanDrift 9s linear infinite; }
+}
+@keyframes mbScanDrift { from { background-position: 0 0; } to { background-position: 0 120px; } }
+.mb-intro-ui {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  justify-content: space-between; padding: clamp(14px, 3vh, 30px) clamp(16px, 3vw, 34px);
+  transition: opacity 0.45s ease;
+}
+.mb-intro-head { display: flex; flex-direction: column; gap: 3px; }
+.mb-intro-logo {
+  font-family: var(--font-display); font-weight: 800;
+  font-size: clamp(15px, 2.2vw, 22px); letter-spacing: 0.42em; color: #d9f6ff;
+  text-shadow: 0 0 18px rgba(47,230,255,0.65);
+}
+.mb-intro-sub { font-size: clamp(9px, 1.1vw, 11px); letter-spacing: 0.5em; color: rgba(140,215,255,0.65); }
+.mb-intro-info {
+  position: absolute; left: clamp(16px, 3vw, 34px); bottom: clamp(70px, 15vh, 120px);
+  display: flex; flex-direction: column; gap: 5px;
+}
+.mb-intro-row { display: flex; gap: 12px; align-items: baseline; font-size: clamp(10px, 1.2vw, 12px); letter-spacing: 0.18em; }
+.mb-intro-row .k { color: rgba(140,205,235,0.6); min-width: 8.5em; }
+.mb-intro-row .v { color: #e8fbff; font-weight: 600; text-shadow: 0 0 10px rgba(47,230,255,0.4); }
+.mb-intro-bottom { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.mb-intro-status { flex: 1; display: flex; flex-direction: column; gap: 9px; max-width: 540px; }
+.mb-intro-status-text {
+  font-size: clamp(10px, 1.3vw, 13px); letter-spacing: 0.3em; color: #9fe8ff;
+  text-shadow: 0 0 12px rgba(47,230,255,0.5); min-height: 1.2em;
+}
+.mb-intro-status-text.ready { color: #7dffb0; text-shadow: 0 0 12px rgba(90,255,160,0.5); }
+.mb-intro-bar { height: 2px; background: rgba(120,200,255,0.12); overflow: hidden; position: relative; }
+.mb-intro-bar i {
+  position: absolute; inset: 0; width: 34%;
+  background: linear-gradient(90deg, transparent, #2fe6ff, transparent);
+  animation: mbBarSweep 1.15s ease-in-out infinite;
+}
+@keyframes mbBarSweep { 0% { transform: translateX(-110%); } 100% { transform: translateX(420%); } }
+.mb-intro-controls { display: flex; gap: 10px; align-items: center; }
+.mb-intro-btn {
+  min-width: 56px; min-height: 46px; padding: 10px 16px; border-radius: 8px;
+  border: 1px solid rgba(47,230,255,0.4); background: rgba(6,12,20,0.72); color: #cfeaff;
+  font: inherit; font-size: 13px; font-weight: 700; letter-spacing: 0.14em; cursor: pointer;
+  backdrop-filter: blur(3px);
+}
+.mb-intro-btn:hover { background: rgba(47,230,255,0.16); }
+.mb-intro-btn:disabled { opacity: 0.35; cursor: default; }
+.mb-intro-btn.mb-intro-skip { border-color: rgba(255,170,60,0.6); color: #ffd9a8; }
+.mb-intro.out .mb-intro-ui { opacity: 0; }
+.mb-intro.out .mb-intro-video { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .mb-intro-scan { animation: none; }
+  .mb-intro-bar i { animation: none; width: 100%; opacity: 0.4; }
+  .mb-intro-video, .mb-intro-ui { transition-duration: 0.15s; }
+}
+@media (max-width: 640px) {
+  .mb-intro-info { bottom: auto; top: clamp(70px, 16vh, 110px); }
+  .mb-intro-row .k { min-width: 6.5em; }
+}
+
 /* ==========================================================================
    Phase 1 UX — dashboard, play hub, events, deploy wizard, presets
    ========================================================================== */

@@ -30,6 +30,7 @@ import { wildshiftProgress } from './wildshift/WildshiftProgress';
 import type { WildRift } from '../shared/wildshift';
 import { regionAt } from '../shared/wildshift';
 import { playArrivalCard } from './ui/WorldCinematic';
+import { matchIntro } from './cinematic/MatchIntro';
 
 type GameMode = 'boot' | 'menu' | 'match' | 'results' | 'wildshift';
 
@@ -994,22 +995,47 @@ export class Game implements UIActions {
     this.renderer.setScene(rm.scene);
     this.renderer.applySettings(this.settings.data);
     rm.effects.setViewport(window.innerHeight, this.settings.data.fov);
-    this.hud.setVisible(true);
-    this.input.setEnabled(true);
+    // Same deployment cinematic as the host — local playback, inputs held.
+    this.hud.setVisible(false);
+    this.input.setEnabled(false);
     this.input.settings = this.settings.data;
     if (this.touchActive) {
       if (!this.touch) this.touch = new TouchControls(this.uiRoot, this.input, this.settings.data);
       this.touch.applySettings(this.settings.data);
-      this.touch.setVisible(true);
+      this.touch.setVisible(false);
       if (this.settings.data.gyroEnabled) this.input.enableGyro();
     } else {
       this.touch?.setVisible(false);
-      this.input.requestLock();
     }
     const mapIdx = Math.max(0, MAP_ORDER.indexOf(start.config.map as MapId));
     this.audio.startMusic(mapIdx + 1);
     document.body.classList.add('in-match');
     this.fpsAccum = 0;
+    rm.paused = true;
+    void matchIntro
+      .play(
+        {
+          mode: start.config.mode as MatchConfig['mode'],
+          map: start.config.map,
+          online: true,
+          battle: start.config.mode === 'battleroyale' ? { maxPlayers: start.config.maxPlayers } : null,
+        },
+        this.settings.data.language,
+        Promise.resolve(),
+        motionReduced(this.settings.data),
+      )
+      .then(() => {
+        if (this.remoteMatch !== rm) return;
+        rm.paused = false;
+        this.hud.setVisible(true);
+        this.input.setEnabled(true);
+        if (this.touchActive) {
+          this.touch?.setVisible(true);
+        } else {
+          this.touch?.setVisible(false);
+          this.input.requestLock();
+        }
+      });
   }
 
   unlockAudio(): void {
@@ -1033,6 +1059,14 @@ export class Game implements UIActions {
   }
 
   private onGlobalKey(e: KeyboardEvent): void {
+    // Deployment cinematic is modal: swallow keys, offer skip on the usual keys.
+    if (matchIntro.active) {
+      if (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+        matchIntro.skip();
+      }
+      return;
+    }
     if (e.code === 'KeyT' && this.mode === 'match' && this.isOnlineMatch && !this.ui.isOpen && !e.repeat) {
       const calls = ['PUSH!', 'DEFEND!', 'GET THE CORE!', 'GG!'];
       const msg = calls[this.quickCallIdx++ % calls.length];
@@ -1577,17 +1611,21 @@ export class Game implements UIActions {
     this.renderer.applySettings(this.settings.data);
     match.effects.setViewport(window.innerHeight, this.settings.data.fov);
 
-    this.hud.setVisible(true);
-    this.input.setEnabled(true);
+    // DEPLOYMENT CINEMATIC: arena matches open behind the match-loading
+    // cinematic — sim frozen, HUD/input hidden until the sequence resolves.
+    // Excluded: BUILD LAB ranges, the STORY BASE hub, and lobby practice.
+    const introCine = !config.lab && config.mode !== 'base' && config.mode !== 'sandbox';
+    this.hud.setVisible(!introCine);
+    this.input.setEnabled(!introCine);
     this.input.settings = this.settings.data;
     if (this.touchActive) {
       if (!this.touch) this.touch = new TouchControls(this.uiRoot, this.input, this.settings.data);
       this.touch.applySettings(this.settings.data);
-      this.touch.setVisible(true);
+      this.touch.setVisible(!introCine);
       if (this.settings.data.gyroEnabled) this.input.enableGyro();
     } else {
       this.touch?.setVisible(false);
-      this.input.requestLock();
+      if (!introCine) this.input.requestLock();
     }
     const mapIdx = Math.max(0, MAP_ORDER.indexOf(config.map as MapId));
     // ZERO CURRENT: every campaign stage gets its own score (theme = stage index)
@@ -1603,21 +1641,56 @@ export class Game implements UIActions {
     const snap = match.getHudSnapshot();
     this.hud.update(snap, match.getHudExtra(), match, 0);
     this.touch?.updateCombat(snap.ability, snap.abilityActive);
-    // ZERO CURRENT — letterboxed stage intro card (click to skip)
-    if (config.mode === 'story' && config.story?.stage) {
-      const st = STORY_STAGE_MAP[config.story.stage];
-      if (st) {
-        const lang = this.settings.data.language;
-        const bb = st.boss ? STORY_BOSSES[st.boss] : null;
-        this.ui.showStageCard({
-          kicker: `STAGE ${String(st.index).padStart(2, '0')} — ${stageChapter(st, lang)} · ${stageRegion(st, lang)}`,
-          title: stageName(st, lang),
-          sub: MAPS[st.map].name,
-          boss: bb ? bossName(bb, lang) : undefined,
-          ng: !!config.story.ng,
-        });
-      }
+    if (introCine) {
+      match.paused = true;
+      void matchIntro
+        .play(
+          {
+            mode: config.mode,
+            map: config.map,
+            online: !!config.online,
+            story: config.story,
+            battle: config.battle ?? null,
+          },
+          this.settings.data.language,
+          Promise.resolve(),
+          motionReduced(this.settings.data),
+        )
+        .then(() => this.revealDeployment(match, config));
+    } else {
+      this.showStoryStageCard(config);
     }
+  }
+
+  /** Post-cinematic reveal: unfreeze the sim, show HUD, hand over input. */
+  private revealDeployment(match: Match, config: MatchConfig): void {
+    if (this.match !== match) return; // match was torn down mid-cinematic
+    match.paused = false;
+    this.hud.setVisible(true);
+    this.input.setEnabled(true);
+    if (this.touchActive) {
+      this.touch?.setVisible(true);
+    } else {
+      this.touch?.setVisible(false);
+      this.input.requestLock();
+    }
+    this.showStoryStageCard(config);
+  }
+
+  /** ZERO CURRENT — letterboxed stage intro card (click to skip). */
+  private showStoryStageCard(config: MatchConfig): void {
+    if (config.mode !== 'story' || !config.story?.stage) return;
+    const st = STORY_STAGE_MAP[config.story.stage];
+    if (!st) return;
+    const lang = this.settings.data.language;
+    const bb = st.boss ? STORY_BOSSES[st.boss] : null;
+    this.ui.showStageCard({
+      kicker: `STAGE ${String(st.index).padStart(2, '0')} — ${stageChapter(st, lang)} · ${stageRegion(st, lang)}`,
+      title: stageName(st, lang),
+      sub: MAPS[st.map].name,
+      boss: bb ? bossName(bb, lang) : undefined,
+      ng: !!config.story.ng,
+    });
   }
 
   pause(): void {
@@ -1833,6 +1906,7 @@ export class Game implements UIActions {
   }
 
   private destroyMatch(): void {
+    matchIntro.cancel();
     this.destroyPracticeHolograms();
     this.hidePracticeOverlay();
     this.hideLabOverlay();
