@@ -2609,10 +2609,10 @@ export class Match {
           jumpPressed: input.wasPressed('jump'),
           dashPressed: input.wasPressed('dash'),
           abilityPressed: input.wasPressed('ability'),
-          // BATTLE ROYALE: E (magnet key) is the loot-pickup/interact button — the magnet itself is disabled in BR.
+          // BATTLE ROYALE / CITYCORE: E (magnet key) doubles as the interact button.
           interactPressed:
             input.wasPressed('interact') ||
-            (this.modeId === 'battleroyale' && input.wasPressed('magnet')),
+            ((this.modeId === 'battleroyale' || this.modeId === 'city') && input.wasPressed('magnet')),
           swingPressed: input.wasPressed('swing'),
           viewToggle: input.wasPressed('view'),
           modeCycle: input.wasPressed('magnetMode'),
@@ -2849,7 +2849,7 @@ export class Match {
         } else if (this.magnets.anchor(local, target, this.time)) {
           this.announce('ANCHOR SET — 6s', '#9bf6ff');
         }
-      } else if (this.modeId === 'battleroyale') {
+      } else if (this.modeId === 'battleroyale' || this.modeId === 'city') {
         this.mode.tryInteract?.(local);
       }
     }
@@ -3069,7 +3069,7 @@ export class Match {
       }
       if (mask & NET_EDGE.ping) this.mode.placePing?.(rp);
       if (mask & NET_EDGE.interact) {
-        if (this.modeId === 'battleroyale' && !(rtarget && !rtarget.spec.fixed)) {
+        if ((this.modeId === 'battleroyale' || this.modeId === 'city') && !(rtarget && !rtarget.spec.fixed)) {
           this.mode.tryInteract?.(rp);
         } else if (rtarget && !rtarget.spec.fixed) {
           if (rtarget.isAnchored) {

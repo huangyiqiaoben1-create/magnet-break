@@ -4924,10 +4924,10 @@ const cityBlock = (
     topBar(false, x, g0, g1);
   }
 
-  // entrance sign floating on the plaza-facing side
+  // entrance sign floating on the plaza-facing side, front toward the plaza
   const sx = out.x + out.nx * 0.9;
   const sz = out.z + out.nz * 0.9;
-  const faceYaw = Math.atan2(-out.nx, -out.nz);
+  const faceYaw = Math.atan2(out.nx, out.nz);
   b.sign(label, jp, sx, h + 1.6, sz, Math.min(w * 0.6, 9), 1.7, faceYaw, trim);
 
   return out;
@@ -5131,8 +5131,8 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
   // ---- terminals (positions from shared/city.ts) --------------------------
   for (const spot of CITY_SPOTS) {
     cityTerminal(b, spot.x, spot.z, spot.color, disposables);
-    // small ground label under each terminal
-    const lbl = b.sign(spot.label, '', spot.x, 3.6, spot.z, Math.min(spot.label.length * 0.62, 7), 0.9, 0, spot.color);
+    // small ground label under each terminal, facing back toward the plaza
+    const lbl = b.sign(spot.label, '', spot.x, 3.6, spot.z, Math.min(spot.label.length * 0.62, 7), 0.9, Math.atan2(-spot.x, -spot.z), spot.color);
     lbl.userData.mbDynamic = true;
     void lbl;
   }

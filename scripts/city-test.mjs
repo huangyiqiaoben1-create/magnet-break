@@ -83,9 +83,14 @@ for (let i = 0; i < 20 && !nearShop; i++) {
   nearShop = await G(() => window.__magnetBreak.match.mode.hudNote.includes('MAGNET SHOP'));
 }
 check('shop terminal prompt', nearShop, await G(() => `${window.__magnetBreak.match.mode.hudNote} | pos=${window.__magnetBreak.match.local.position.toArray().map((v) => v.toFixed(1))} cd=${window.__magnetBreak.match.countdown.toFixed(1)} t=${window.__magnetBreak.match.time.toFixed(1)}`));
-await G(() => window.__magnetBreak.match.mode.tryInteract(window.__magnetBreak.match.local));
-await sleep(600);
-check('shop overlay opens', await G(() => window.__magnetBreak.ui.screen === 'shop'), await G(() => window.__magnetBreak.ui.screen));
+// real input path: E (magnet key) must reach mode.tryInteract in city mode
+await page.keyboard.press('e');
+let shopOpened = false;
+for (let i = 0; i < 25 && !shopOpened; i++) {
+  await sleep(200);
+  shopOpened = await G(() => window.__magnetBreak.ui.screen === 'shop');
+}
+check('E key opens shop via interact path', shopOpened, await G(() => window.__magnetBreak.ui.screen));
 check('city match paused under overlay', await G(() => window.__magnetBreak.match.paused === true));
 
 // ---- shop: grant credits, buy an unowned weapon ----
