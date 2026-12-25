@@ -1852,6 +1852,11 @@ export class WeaponSystem {
 
     const r = md.ranged!;
 
+    // AR/SMG doctrine: every assault & SMG class item is full-auto while the
+    // trigger is held — no burst gaps, no release-to-fire, no overheat
+    // lockout. Other classes keep their per-weapon fire modes.
+    const holdAuto = prof?.cls === 'assault' || prof?.cls === 'smg';
+
     // aerial fire restriction — weapons flagged air.fire===false cannot
     // trigger while airborne (charge/converge handled per-case)
     const airBlocked = !player.grounded && prof?.air?.fire === false;
@@ -1864,8 +1869,9 @@ export class WeaponSystem {
       player.moveSlow = Math.min(player.moveSlow, prof.air.moveMult);
     }
 
-    // timed burst fire (carbine family + burstCount profiles like WASP)
-    const burstN = Math.max(
+    // timed burst fire (carbine family + burstCount profiles like WASP) —
+    // assault/SMG items bypass bursts entirely: hold = continuous fire
+    const burstN = holdAuto ? 0 : Math.max(
       0,
       Math.round(prof?.ranged?.behavior?.burstCount ?? (id === 'carbine' ? r.coverage : 0)),
     );
@@ -1907,7 +1913,7 @@ export class WeaponSystem {
     switch (id) {
       // ---------------------------------------------------------- VECTOR
       case 'vector': {
-        if (r.automatic ? fi.fireHeld : fi.fireReleased) {
+        if ((r.automatic || holdAuto) ? fi.fireHeld : fi.fireReleased) {
           rt.ammo--; rt.cooldown = r.interval;
           const o = this.muzzle(player, aim);
           fire(this.convergedDir(player, aim, o, r.spread), r.damage);
@@ -1921,11 +1927,14 @@ export class WeaponSystem {
       // ------------------------------------------------------------ SMG
       case 'smg': {
         if (rt.overheated) break;
-        if (r.automatic ? fi.fireHeld : fi.fireReleased) {
+        if ((r.automatic || holdAuto) ? fi.fireHeld : fi.fireReleased) {
           rt.ammo--; rt.cooldown = r.interval;
-          rt.heat = Math.min(r.overheatAt ?? 100, rt.heat + (r.heatPerShot ?? 4));
-          rt.heatDelay = 0.55;
-          if (rt.heat >= (r.overheatAt ?? 100)) { rt.overheated = true; rt.heat = r.overheatAt ?? 100; }
+          // assault/SMG items never overheat — hold fire runs to empty
+          if (!holdAuto) {
+            rt.heat = Math.min(r.overheatAt ?? 100, rt.heat + (r.heatPerShot ?? 4));
+            rt.heatDelay = 0.55;
+            if (rt.heat >= (r.overheatAt ?? 100)) { rt.overheated = true; rt.heat = r.overheatAt ?? 100; }
+          }
           const o = this.muzzle(player, aim);
           fire(this.convergedDir(player, aim, o, r.spread), r.damage, { color: md.color });
           this.muzzleFx(o, aim.dir, md.color);
@@ -1936,9 +1945,20 @@ export class WeaponSystem {
         break;
       }
       // -------------------------------------------------------- CARBINE
-      // burst handled generically above via coverage/burstCount
-      case 'carbine':
+      // burst handled generically above via coverage/burstCount — except
+      // assault/SMG items (ORACLE), which fire continuously while held
+      case 'carbine': {
+        if (holdAuto && fi.fireHeld) {
+          rt.ammo--; rt.cooldown = r.interval;
+          const o = this.muzzle(player, aim);
+          fire(this.convergedDir(player, aim, o, r.spread), r.damage);
+          this.muzzleFx(o, aim.dir, md.color);
+          this.ctx.audio.shoot(md.sfx);
+          player.stats.shotsFired++;
+          this.ctx.onShotFired(player, id as WeaponId, false);
+        }
         break;
+      }
       // -------------------------------------------------------- SCATTER
       case 'scatter': {
         if (r.automatic ? fi.fireHeld : fi.fireReleased) {
