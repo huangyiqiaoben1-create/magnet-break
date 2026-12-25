@@ -655,7 +655,8 @@ export class PlayerModel {
       this.weaponHolder.position.z += hz * 0.12;
       this.body.rotation.x += brx * 0.55;
       this.body.rotation.z += brz * 0.55;
-      this.body.rotation.y = bry * 0.55; // absolute — body yaw is otherwise unused
+      // TYPHOON FALL spins the whole body — bry carries a full revolution
+      this.body.rotation.y = bry * (s.attack?.kind === 'typhoon' ? 1 : 0.55); // absolute — body yaw is otherwise unused
     }
 
     // transformable weapon parts (e.g. SHIFT BLADE telescoping segments)

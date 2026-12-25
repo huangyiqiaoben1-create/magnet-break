@@ -313,6 +313,10 @@ export class Match {
   countdown = 3.2;
   finished = false;
   paused = false;
+  /** Brief world slow-mo (TYPHOON FALL apex hang). Counts down in real
+   *  seconds; while active the sim dt is scaled by slowMoScale. */
+  slowMoT = 0;
+  slowMoScale = 1;
   result: MatchResult | null = null;
   fps = 60;
 
@@ -557,6 +561,10 @@ export class Match {
       findDomeShell: (point, attacker) => this.findDomeShell(point, attacker),
       damageDome: (dome, amount) => this.abilities.damageDome(dome, amount),
       addShake: (amount) => this.addShake(amount),
+      requestSlowMo: (scale, duration) => {
+        this.slowMoScale = Math.min(this.slowMoScale, scale);
+        this.slowMoT = Math.max(this.slowMoT, duration);
+      },
       onShotFired: (player, weapon, charged) => this.onShotFired(player, weapon, charged),
       onScrapReload: (player) => this.onScrapReload(player),
       onAnchorPlaced: (player) => this.onAnchorPlaced(player),
@@ -2482,7 +2490,11 @@ export class Match {
 
   /** Render-rate update. Call once per animation frame. */
   update(dtRaw: number): void {
-    const dt = Math.min(0.1, Math.max(0.0005, dtRaw));
+    const raw = Math.min(0.1, Math.max(0.0005, dtRaw));
+    // slow-mo counts down in real time; the sim itself runs slowed
+    this.slowMoT = Math.max(0, this.slowMoT - raw);
+    if (this.slowMoT <= 0) this.slowMoScale = 1;
+    const dt = this.slowMoT > 0 ? raw * this.slowMoScale : raw;
     this.fps = this.fps * 0.92 + (1 / dt) * 0.08;
     if (this.paused || this.finished) return;
     const input = this.input;

@@ -38,6 +38,9 @@ export interface WeaponContext {
   findDomeShell(point: THREE.Vector3, attacker: Player): ActiveAbility | null;
   damageDome(dome: ActiveAbility, amount: number): void;
   addShake(amount: number): void;
+  /** Brief world slow-mo (e.g. TYPHOON FALL apex hang). Optional — tests
+   *  and lightweight contexts may omit it. */
+  requestSlowMo?(scale: number, duration: number): void;
   onShotFired(player: Player, weapon: WeaponId, charged: boolean): void;
   onScrapReload(player: Player): void;
   onAnchorPlaced(player: Player): void;
@@ -115,6 +118,10 @@ export interface WeaponRuntime {
   typhoonSpin: number;
   /** TYPHOON FALL: seconds until the next spin contact tick. */
   typhoonTick: number;
+  /** TYPHOON FALL: >0 while the FALL jump slam is airborne (elapsed air time). */
+  typhoonJump: number;
+  /** TYPHOON FALL: apex slow-mo already fired for the current jump. */
+  typhoonApex: boolean;
 }
 
 const newRuntime = (id: WeaponId): WeaponRuntime => {
@@ -157,6 +164,8 @@ const newRuntime = (id: WeaponId): WeaponRuntime => {
     bladeCharge: 0,
     typhoonSpin: 0,
     typhoonTick: 0,
+    typhoonJump: 0,
+    typhoonApex: false,
   };
 };
 
@@ -354,6 +363,8 @@ export class WeaponSystem {
     old.hold = 0;
     old.typhoonSpin = 0;
     old.typhoonTick = 0;
+    old.typhoonJump = 0;
+    old.typhoonApex = false;
     player.setWeaponSlot(slot);
     const neu = rts[slot];
     neu.cooldown = Math.max(neu.cooldown, 0.22);
@@ -362,6 +373,8 @@ export class WeaponSystem {
     neu.hold = 0;
     neu.typhoonSpin = 0;
     neu.typhoonTick = 0;
+    neu.typhoonJump = 0;
+    neu.typhoonApex = false;
     this.lastSlot.set(player.id, slot);
     this.ctx.audio.reload();
   }
@@ -413,11 +426,26 @@ export class WeaponSystem {
       };
     }
 
-    // TYPHOON FALL: the storm spin is a persistent whirl pose, not a swing
+    // TYPHOON FALL: the FALL jump reads as a rising→diving smash; phase is
+    // driven by air time so the overhead chop lands with the touchdown
+    if (rt.typhoonJump > 0) {
+      const tune = prof?.melee?.behavior?.typhoon;
+      const air = tune ? (tune.jumpPower * 2) / 21 : 1.3;
+      return {
+        kind: 'smash',
+        phase: Math.min(0.98, Math.max(0.02, rt.typhoonJump / Math.max(0.4, air))),
+        stage: rt.meleeStage,
+        charged: true,
+        dir: 1,
+      };
+    }
+
+    // TYPHOON FALL: the storm spin is a persistent whirl pose, not a swing —
+    // the whole body pirouettes with the hammer canted outward
     if (rt.typhoonSpin > 0) {
       return {
-        kind: 'spin',
-        phase: (this.ctx.time * 1.5) % 1,
+        kind: 'typhoon',
+        phase: Math.min(0.98, Math.max(0.02, (this.ctx.time * 1.2) % 1)),
         stage: rt.meleeStage,
         charged: true,
         dir: 1,
@@ -2750,6 +2778,34 @@ export class WeaponSystem {
     if (!tune) return;
     const id = player.activeWeapon as MainWeaponId;
 
+    // ---- FALL jump slam airborne: leap → apex hang (slow-mo) → touchdown
+    if (rt.typhoonJump > 0) {
+      rt.typhoonJump += dt;
+      rt.hold += dt;
+      player.moveSlow = Math.min(player.moveSlow, 0.9);
+      // apex: the moment vertical speed dies — a beat of slow motion sells
+      // the hang before the hammer comes down
+      if (!rt.typhoonApex && player.velocity.y <= 0 && rt.typhoonJump > 0.12) {
+        rt.typhoonApex = true;
+        this.ctx.requestSlowMo?.(tune.apexScale, tune.apexTime);
+        this.ctx.effects.ring(
+          player.chestPosition.clone(), md.accent ?? md.color, 2.4, 0.35,
+        );
+      }
+      // touchdown (must have actually left the ground first) or a failsafe
+      // timeout if the leap never came down (ceiling, weird geometry)
+      const wasAir = rt.typhoonJump > 0.18;
+      if ((wasAir && player.grounded) || rt.typhoonJump > 2.6) {
+        rt.typhoonJump = 0;
+        rt.typhoonApex = false;
+        rt.meleeHitDone = false;
+        rt.swingKind = null;
+        rt.cooldown = mp.recovery + 0.35;
+        this.typhoonSlamStrike(player, aim, md, prof);
+      }
+      return;
+    }
+
     // ---- storm spin in progress
     if (rt.typhoonSpin > 0) {
       rt.typhoonSpin -= dt;
@@ -2759,7 +2815,11 @@ export class WeaponSystem {
       rt.typhoonTick -= dt;
       if (rt.typhoonTick <= 0) {
         rt.typhoonTick = tune.spinTick;
-        const hits = this.meleeStrike(player, aim, md, rt.meleeStage, false, tune.spinDamage);
+        // storm sequence damage is trimmed 10%; the hammer bats bots away —
+        // real players are only launched by the FALL shockwave
+        const hits = this.meleeStrike(
+          player, aim, md, rt.meleeStage, false, tune.spinDamage * tune.dmgMult, tune.spinLaunch,
+        );
         if (hits > 0) {
           this.ctx.audio.hit();
           this.ctx.addShake(0.1);
@@ -2888,29 +2948,36 @@ export class WeaponSystem {
     this.ctx.audio.meleeSwing(charged ? 'heavy' : 'light');
   }
 
-  /** Call the FALL: overhead slam swing; the strike lands on the active frame. */
+  /** Call the FALL: the storm becomes a leap — the player jumps high, hangs
+   *  at the apex (brief slow-mo), and the hammer comes down on touchdown.
+   *  The impact + shockwave resolve in typhoonSlamStrike. */
   private beginTyphoonSlam(
     player: Player,
     aim: AimInfo,
     md: MainWeaponDef,
     rt: WeaponRuntime,
   ): void {
+    const tune = this.profileFor(player)?.melee?.behavior?.typhoon;
     rt.typhoonSpin = 0;
     rt.typhoonTick = 0;
+    rt.typhoonJump = 0.0001;
+    rt.typhoonApex = false;
     const mp = md.melee!;
     rt.meleeStage = rt.meleeStage >= mp.comboMax ? 0 : rt.meleeStage;
     rt.meleeCharged = true;
     rt.meleeHitDone = false;
-    rt.meleeT = 0.0001;
+    rt.meleeT = 0;
     rt.swingKind = 'smash';
-    rt.cooldown = mp.startup + mp.active + mp.recovery + 0.15;
-    // the fall drives the player down onto the target
+    rt.cooldown = 0.9;
+    // leap: big vertical pop + a drive toward the aim point
+    player.velocity.y = Math.max(player.velocity.y, 0) + (tune?.jumpPower ?? 13.5);
     _v.copy(aim.dir).setY(0).normalize();
     if (_v.lengthSq() > 0.01) {
       player.velocity.x += _v.x * 7;
       player.velocity.z += _v.z * 7;
     }
-    if (!player.grounded) player.velocity.y = Math.min(player.velocity.y, -18);
+    player.grounded = false;
+    this.ctx.onShotFired(player, player.activeWeapon as MainWeaponId, true);
     this.ctx.audio.meleeSwing('heavy');
   }
 
@@ -2928,57 +2995,68 @@ export class WeaponSystem {
     if (!tune) return;
     const origin = player.position.clone();
     const radius = tune.slamRadius;
+    const shock = tune.shockRadius;
     const missing = THREE.MathUtils.clamp(1 - player.health / Math.max(1, player.maxHealth), 0, 1);
-    const directDamage = tune.directDamage * (1 + missing);
+    const directDamage = tune.directDamage * (1 + missing) * tune.dmgMult;
 
-    this.ctx.effects.ring(origin, md.color, radius * 1.5, 0.55);
-    this.ctx.effects.ring(origin, md.accent ?? md.color, radius, 0.4);
-    this.ctx.effects.flash(origin.clone().add(new THREE.Vector3(0, 0.6, 0)), md.color, 70, 0.35);
+    // touchdown: double ring + a wide shockwave ring racing outward
+    this.ctx.effects.ring(origin, md.color, shock * 1.35, 0.6);
+    this.ctx.effects.ring(origin, md.accent ?? md.color, radius * 1.5, 0.5);
+    this.ctx.effects.ring(origin, md.color, radius, 0.38);
+    this.ctx.effects.flash(origin.clone().add(new THREE.Vector3(0, 0.6, 0)), md.color, 80, 0.4);
     this.ctx.effects.burst(origin.clone().add(new THREE.Vector3(0, 0.4, 0)), md.accent ?? md.color, {
-      count: 42, speed: 13, size: 0.2, life: 0.6, gravity: -10,
+      count: 55, speed: 16, size: 0.22, life: 0.65, gravity: -10,
+    });
+    this.ctx.effects.burst(origin.clone().add(new THREE.Vector3(0, 0.2, 0)), md.color, {
+      count: 26, speed: 22, size: 0.12, life: 0.4, gravity: -4, drag: 3,
     });
     this.ctx.audio.explosion();
-    this.ctx.addShake(0.65);
+    this.ctx.addShake(0.85);
 
     let hitAny = false;
     for (const target of this.ctx.getPlayers()) {
       if (!target.alive || target === player || !this.ctx.isEnemy(player, target)) continue;
       const c = target.chestPosition;
       const d = c.distanceTo(origin);
-      if (d > radius + 0.5) continue;
+      if (d > shock + 0.5) continue;
       if (this.wallBetween(origin.clone().add(new THREE.Vector3(0, 1, 0)), _v.copy(c).sub(origin).normalize(), d - 0.4)) continue;
+      const inDamage = d <= radius + 0.5;
       const isDirect = d <= tune.directRadius;
+      // shockwave force: strong radial launch for EVERYONE caught in it —
+      // this is the only move that blows real players away
+      const force = THREE.MathUtils.clamp(1 - d / (shock + 0.5), 0.25, 1);
+      _v.copy(c).sub(origin).setY(0);
+      if (_v.lengthSq() > 0.01) {
+        _v.normalize();
+        const kb = (isDirect ? 17 : inDamage ? 11 : 14) * force;
+        target.velocity.x += _v.x * kb;
+        target.velocity.z += _v.z * kb;
+      }
+      target.velocity.y += (isDirect ? 12 : inDamage ? 8 : 10) * force;
+      target.grounded = false;
+      if (!inDamage) continue;
       const fall = THREE.MathUtils.clamp(1 - d / (radius + 0.5), 0.35, 1);
       const dealt = this.ctx.damageEnemy(
         target, player,
-        isDirect ? directDamage : tune.slamDamage * fall,
+        isDirect ? directDamage : tune.slamDamage * fall * tune.dmgMult,
         'TYPHOON FALL', c.clone(), isDirect,
       );
       if (dealt > 0) {
         hitAny = true;
-        _v.copy(c).sub(origin).setY(0);
-        if (_v.lengthSq() > 0.01) {
-          _v.normalize();
-          const kb = isDirect ? 14 : 9 * fall;
-          target.velocity.x += _v.x * kb;
-          target.velocity.z += _v.z * kb;
-        }
-        target.velocity.y += (isDirect ? 9 : 6) * fall;
-        target.grounded = false;
         if (isDirect) this.ctx.effects.impact(c.clone(), _v.clone().negate(), md.accent ?? md.color, true);
       }
     }
     for (const obj of this.ctx.magnets.objects) {
       if (obj.broken || obj.spec.fixed || !obj.body.isDynamic()) continue;
       const d = obj.position.distanceTo(origin);
-      if (d > radius + 1) continue;
+      if (d > shock + 1) continue;
       _v.copy(obj.position).sub(origin);
       if (_v.lengthSq() < 0.01) _v.set(0, 1, 0);
       _v.normalize();
       const mp = md.melee!;
-      const imp = obj.mass * mp.launchPower * 1.6 * (1 - d / (radius + 1) + 0.3);
-      obj.body.applyImpulse({ x: _v.x * imp, y: (Math.abs(_v.y) + 0.9) * imp, z: _v.z * imp }, true);
-      if (obj.breakable) this.ctx.damageObject(obj, tune.slamDamage * 0.5, player);
+      const imp = obj.mass * mp.launchPower * 1.9 * (1 - d / (shock + 1) + 0.3);
+      obj.body.applyImpulse({ x: _v.x * imp, y: (Math.abs(_v.y) + 1.1) * imp, z: _v.z * imp }, true);
+      if (obj.breakable && d <= radius + 1) this.ctx.damageObject(obj, tune.slamDamage * 0.5 * tune.dmgMult, player);
     }
     if (hitAny) this.ctx.audio.hit();
   }
@@ -3009,6 +3087,7 @@ export class WeaponSystem {
     stage: number,
     charged: boolean,
     dmgMult = 1,
+    launchBots = 0,
   ): number {
     const mp = md.melee!;
     const id = player.activeWeapon as MainWeaponId;
@@ -3080,6 +3159,13 @@ export class WeaponSystem {
           target.velocity.z += _v.z * kb;
           target.velocity.y += 2.2 + kb * 0.15;
           target.grounded = false;
+          // TYPHOON FALL spin: the storm hammer bats bots away — real
+          // players only get launched by the FALL shockwave
+          if (launchBots > 0 && target.isBot) {
+            target.velocity.x += _v.x * launchBots;
+            target.velocity.z += _v.z * launchBots;
+            target.velocity.y += launchBots * 0.9;
+          }
           // WIDOW: the hook drags the victim toward the attacker
           if (b?.hookPull && !target.grounded) {
             _v2.copy(player.chestPosition).sub(target.chestPosition).setY(0);

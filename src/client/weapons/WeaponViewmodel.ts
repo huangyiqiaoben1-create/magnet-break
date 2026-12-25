@@ -331,9 +331,12 @@ export class WeaponViewmodel {
       this.holder.position.set(p.hx * 0.95, p.hy * 0.95, p.hz * 0.95);
       this.holder.rotation.set(p.hrx * 0.9, p.hry * 0.9, p.hrz * 0.9);
       x += p.brx * 0.12;
-      y += p.bry * 0.08;
+      // TYPHOON FALL: bry/hry carry full revolutions — damp them so the
+      // first-person camera doesn't whip around; the weapon still whirls
+      const spinDamp = atk.kind === 'typhoon' ? 0.05 : 1;
+      y += p.bry * 0.08 * spinDamp;
       rx += p.brx * 0.5 + p.hrx * 0.12;
-      ry += p.bry * 0.5 + p.hry * 0.12;
+      ry += p.bry * 0.5 * spinDamp + p.hry * 0.12 * spinDamp;
       rz += p.brz * 0.5 + p.hrz * 0.12;
       this.swingE.set(p.arx, 0, p.arz);
       this.swingQ.setFromEuler(this.swingE);

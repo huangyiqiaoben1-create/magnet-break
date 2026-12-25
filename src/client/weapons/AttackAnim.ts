@@ -17,7 +17,8 @@ export type MeleeAnimKind =
   | 'wave'        // charged slash-wave release (two-hand wide cut)
   | 'charge'      // ground charge: energy converging on the blade
   | 'airSlash'    // airborne vertical/diagonal slash
-  | 'airCharge';  // airborne charge hover
+  | 'airCharge'   // airborne charge hover
+  | 'typhoon';    // TYPHOON FALL storm spin: hammer canted out, body pirouette
 
 export interface AttackAnimState {
   kind: MeleeAnimKind;
@@ -61,6 +62,7 @@ export const meleeAnimDuration = (kind: MeleeAnimKind): number =>
   : kind === 'thrust' ? 0.8
   : kind === 'wave' ? 0.85
   : kind === 'airSlash' ? 0.75
+  : kind === 'typhoon' ? 1.4
   : kind === 'slash' ? 0.7
   : kind === 'charge' || kind === 'airCharge' ? 1.2
   : 0.55;
@@ -249,6 +251,21 @@ export function meleePose(
       out.arz = out.hrz * 0.75;
       out.alx = -0.5 * chop + 0.3 * wind;
       out.alz = -out.hrz * 0.4;
+      break;
+    }
+    case 'typhoon': {
+      // TYPHOON FALL storm spin: u is one full revolution. The hammer is
+      // canted outward like a rotor blade — both arms reach to the side —
+      // while the whole body pirouettes (bry drives body yaw at ×1).
+      const rev = u * Math.PI * 2;
+      out.hry = rev;                    // weapon whirls around the player axis
+      out.bry = rev;                    // whole-body rotation
+      out.hx = 0.45; out.hy = -0.12; out.hz = 0.32;
+      out.arx = -1.3; out.arz = 1.5;    // right arm extended outward
+      out.alx = -0.9; out.alz = 1.25;   // left arm mirrors the grip
+      out.hrx = 0.15; out.hrz = 0.9;    // hammer head canted away from body
+      out.brx = 0.1 * Math.sin(rev);
+      out.brz = 0.09 * Math.sin(rev + 1.3);
       break;
     }
     case 'airCharge': {

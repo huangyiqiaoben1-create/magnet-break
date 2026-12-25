@@ -254,8 +254,48 @@ console.log('== TYPHOON FALL (warhammer_meteor) ==');
   check('TYPHOON tap swings', r.statShots > 0 || r.meleeT > 0 || r.kick > 0, JSON.stringify(r));
 }
 {
-  const r = await profRun('hammer', 'warhammer_meteor', 50, 0, 80); // hold→release→spin→auto FALL
-  check('TYPHOON spin resolves into slam', r.meleeT > 0 || r.kick > 0, JSON.stringify(r));
+  // hold past spinStart → storm spin latches → spin ends (not held) → the
+  // FALL jump slam: big leap, apex slow-mo, touchdown strike
+  const res = await G(() => {
+    const m = window.__magnetBreak.match;
+    const me = m.local;
+    me.arsenalPick = { main: 'warhammer_meteor', sub: 'warhammer_anvil' };
+    me.weapon = 'hammer'; me.secondary = 'hammer'; me.activeSlot = 0;
+    m.weapons.resetPlayer(me);
+    me.alive = true; me.invuln = 9999;
+    me.grounded = true;
+    me.velocity.y = 0;
+    const THREE_V = me.position.constructor;
+    const dir = new THREE_V(0, 0, 1);
+    const aimInfo = { dir, aimPoint: me.chestPosition.clone().add(new THREE_V(0, 0, 10)), hasAimPoint: true, aiming: false, scoped: false };
+    const rt = m.weapons.ensure(me)[0];
+    let spun = false, jumped = false, apexSlowMo = false, slammed = false;
+    for (let i = 0; i < 560; i++) {
+      const held = i < 15; // ~0.25s — past spinStart, released well before spin end
+      m.weapons.tick(me, {
+        fireHeld: held, firePressed: i === 0, fireReleased: i === 15,
+        altHeld: false, altPressed: false, reloadPressed: false,
+      }, aimInfo, 1 / 60);
+      if (rt.typhoonSpin > 0) spun = true;
+      if (rt.typhoonJump > 0) {
+        if (!jumped) jumped = me.velocity.y > 5 && !me.grounded;
+        if (m.slowMoT > 0) apexSlowMo = true;
+        // simulate the arc: kill upward speed so the apex branch fires,
+        // then touch down so the strike resolves
+        if (rt.typhoonJump > 0.3 && me.velocity.y > 0) me.velocity.y = -0.5;
+        if (rt.typhoonJump > 0.4 && !me.grounded) me.grounded = true;
+      }
+      if (jumped && rt.typhoonJump === 0 && rt.cooldown > 0.3) slammed = true;
+      m.projectiles.update(1 / 60, m.time);
+      m.gadgets.setTime(m.time); m.gadgets.update(1 / 60);
+      m.time += 1 / 60;
+    }
+    me.arsenalPick = undefined;
+    return { spun, jumped, apexSlowMo, slammed, spin: rt.typhoonSpin, jump: rt.typhoonJump };
+  });
+  check('TYPHOON spin latches then FALL leaps', res.spun && res.jumped, JSON.stringify(res));
+  check('TYPHOON apex slow-mo fires', res.apexSlowMo, JSON.stringify(res));
+  check('TYPHOON touchdown resolves slam', res.slammed, JSON.stringify(res));
 }
 {
   // held all the way through the spin → storm collapses: magnet -50, regen
@@ -272,7 +312,7 @@ console.log('== TYPHOON FALL (warhammer_meteor) ==');
     const dir = new THREE_V(0, 0, 1);
     const aimInfo = { dir, aimPoint: me.chestPosition.clone().add(new THREE_V(0, 0, 10)), hasAimPoint: true, aiming: false, scoped: false };
     const shotsBefore = me.stats.shotsFired;
-    for (let i = 0; i < 130; i++) {
+    for (let i = 0; i < 340; i++) {
       m.weapons.tick(me, {
         fireHeld: true, firePressed: i === 0, fireReleased: false,
         altHeld: false, altPressed: false, reloadPressed: false,

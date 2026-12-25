@@ -73,9 +73,10 @@ export interface MeleeBehavior {
 }
 
 /** TYPHOON FALL tuning. Tap = weak swing; hold = storm spin that keeps
- *  turning after release; spin end or a second click = the FALL slam.
- *  Holding all the way through the spin collapses the storm: magnet energy
- *  is lost and regen is locked out — no slam. */
+ *  turning after release (~5s); spin end or a second click = the FALL —
+ *  a leaping slam that touches down with a huge shockwave. Holding all the
+ *  way through the spin collapses the storm: magnet energy is lost and
+ *  regen is locked out — no slam. */
 export interface TyphoonTuning {
   /** seconds of hold before the spin starts */
   spinStart: number;
@@ -85,14 +86,27 @@ export interface TyphoonTuning {
   spinTick: number;
   /** spin contact damage as a multiple of melee damage */
   spinDamage: number;
-  /** weak splash damage of the FALL slam (absolute) */
+  /** damage multiplier applied to the whole storm sequence (spin + FALL) */
+  dmgMult: number;
+  /** launch impulse given to BOT targets on spin contact hits — the hammer
+   *  bats them away; real players are only blown by the shockwave */
+  spinLaunch: number;
+  /** weak splash damage of the FALL slam (absolute, before dmgMult) */
   slamDamage: number;
-  /** FALL slam splash radius */
+  /** FALL slam damage radius */
   slamRadius: number;
-  /** direct hammer-head hit damage before the missing-HP bonus (absolute) */
+  /** pure-force shockwave radius — launches everyone inside, damage only
+   *  applies inside slamRadius */
+  shockRadius: number;
+  /** direct hammer-head hit damage before the missing-HP bonus (absolute, before dmgMult) */
   directDamage: number;
   /** direct hit range — the 'hard to land' hammer connect */
   directRadius: number;
+  /** vertical leap power of the FALL jump slam */
+  jumpPower: number;
+  /** apex slow-mo: world time scale + real seconds */
+  apexScale: number;
+  apexTime: number;
   /** magnet energy lost when the spin is held to the end */
   fumbleCost: number;
   /** seconds without magnet regen after a fumble */
@@ -541,8 +555,11 @@ export const ARSENAL_PROFILES: Record<string, WeaponProfile> = Object.fromEntrie
     melee: M({ damage: 0.35, reach: 0.6, startup: 0.12, active: 0.1, recovery: 0.4,
         arc: 2.4, comboMax: 2, knockback: 8, launchPower: 12, chargeMult: 1.3, chargeTime: 1.1 },
       { typhoon: {
-        spinStart: 0.18, spinTime: 1.5, spinTick: 0.3, spinDamage: 0.5,
-        slamDamage: 14, slamRadius: 5.2, directDamage: 60, directRadius: 2.0,
+        spinStart: 0.18, spinTime: 5.0, spinTick: 0.3, spinDamage: 0.5,
+        dmgMult: 0.9, spinLaunch: 11,
+        slamDamage: 14, slamRadius: 5.2, shockRadius: 9.5,
+        directDamage: 60, directRadius: 2.0,
+        jumpPower: 13.5, apexScale: 0.4, apexTime: 0.45,
         fumbleCost: 50, fumbleLockout: 5,
       }, noCharge: true }, 'smash'),
     air: { damageMult: 1.1 },
