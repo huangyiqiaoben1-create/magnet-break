@@ -1464,6 +1464,11 @@ export class Game implements UIActions {
     this.ui.show(screen);
   }
 
+  /** UIActions: true while a menu overlay is parked on the paused city match. */
+  inCityOverlay(): boolean {
+    return this.cityOverlay !== null;
+  }
+
   /** UIActions: shop "BACK TO CITY" — resume the paused city match (or title). */
   onCityReturn(): void {
     if (this.cityOverlay) {

@@ -80,6 +80,8 @@ export interface UIActions {
   onEnterCity?(): void;
   /** CITYCORE: leave an overlay screen and resume the paused city match. */
   onCityReturn?(): void;
+  /** CITYCORE: true while a menu overlay is parked on top of the paused city match. */
+  inCityOverlay?(): boolean;
   /** CITYCORE: veto hook — return false to cancel a screen change. */
   onScreenChange?(screen: MenuScreen): boolean | void;
   /** WILDSHIFT: wipe expedition progress. */
@@ -714,6 +716,12 @@ export class UIManager {
   /** ZERO CURRENT hub → title: story world lifts back to the grid. */
   private leaveStoryHub(): void {
     this.actions.audio.uiBack();
+    // CITYCORE overlay: ZERO CURRENT ops was opened on top of the paused city
+    // match — leaving the hub resumes the city instead of showing the title.
+    if (this.actions.inCityOverlay?.()) {
+      this.actions.onCityReturn?.();
+      return;
+    }
     const from = this.layer.querySelector<HTMLElement>('.screen');
     const to = this.buildTitle();
     this.cineHandle = playScreenTransition({
@@ -2098,11 +2106,17 @@ export class UIManager {
     const lang = this.actions.settings.data.language;
     const ja = lang === 'ja';
 
+    const a = this.actions;
     const screen = el('div', { class: 'screen screen-achievements' });
     const header = el(
       'div',
       { class: 'panel-head' },
-      this.btn(this.uiT('nav.back'), 'btn-ghost btn-sm', () => this.show('story')),
+      this.btn(this.uiT('nav.back'), 'btn-ghost btn-sm', () => {
+        // Opened from the CITYCORE career terminal? Back means "back to the
+        // street" — not the ZERO CURRENT hub the trophy case normally lives in.
+        if (a.inCityOverlay?.()) a.onCityReturn?.();
+        else this.show('story');
+      }),
       el('div', { class: 'panel-title' },
         el('h2', {}, ja ? 'オペレータートロフィー' : 'OPERATOR TROPHIES'),
         el('span', {}, ja ? 'ZERO CURRENT——功績記録' : 'ZERO CURRENT — SERVICE RECORD'),
