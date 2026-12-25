@@ -189,6 +189,8 @@ export class CityHubMode implements ModeRuntime {
         n.lineIdx++;
         this.host.say?.(n.name, line);
         this.host.effects.ring(n.pos.clone().setY(1), n.color, 2.5, 0.4);
+        // citizens acknowledge you with a small wave bubble overhead
+        if (Math.random() < 0.6) this.spawnEmote(n.model.root, '👋');
       }
     }
 
@@ -241,19 +243,24 @@ export class CityHubMode implements ModeRuntime {
   /** Pop an emote bubble over the local Operator (city-scoped, host-visible). */
   private triggerEmote(e: (typeof EMOTES)[number]): void {
     const lp = this.host.local;
+    this.spawnEmote(lp.model.root, e.glyph, 1.15);
+    this.host.audio?.uiClick?.();
+    const lang = isJa(this.host);
+    this.host.say?.(lp.name || 'YOU', `${e.glyph} ${lang ? e.ja : e.en}`);
+  }
+
+  /** Attach a fading emote bubble to any model root (player or NPC). */
+  private spawnEmote(root: THREE.Object3D, glyph: string, scale = 0.85): void {
     const mat = new THREE.SpriteMaterial({
-      map: emoteTexture(e.glyph),
+      map: emoteTexture(glyph),
       transparent: true,
       depthWrite: false,
     });
     const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(1.15, 1.15, 1);
+    sprite.scale.set(scale, scale, 1);
     sprite.position.set(0, 2.3, 0);
-    lp.model.root.add(sprite);
+    root.add(sprite);
     this.emotes.push({ sprite, t: 0 });
-    this.host.audio?.uiClick?.();
-    const lang = isJa(this.host);
-    this.host.say?.(lp.name || 'YOU', `${e.glyph} ${lang ? e.ja : e.en}`);
   }
 
   /** Context interact (E key): activate the nearest terminal. Local player only —
