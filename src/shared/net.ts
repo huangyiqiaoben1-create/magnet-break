@@ -11,6 +11,7 @@
 
 import type {
   AbilityId,
+  BrItemKind,
   Difficulty,
   KillEvent,
   MagObjectType,
@@ -22,6 +23,7 @@ import type {
   WeaponId,
   WeightClass,
 } from './types';
+import { BR_ITEM_KINDS } from './types';
 
 /** Modes playable online (training / sandbox / story / base stay local-only). */
 export type OnlineModeId =
@@ -53,6 +55,8 @@ export const NET_EDGE = {
   slot2: 512,
   /** fire button released (release-triggered shots for semi-auto / melee) */
   fireRel: 1024,
+  /** BATTLE ROYALE: drop a tactical ping at the aim point. */
+  ping: 2048,
 } as const;
 
 /** BATTLE EVOLUTION arsenal picks (item ids + optional skin ids). */
@@ -177,6 +181,10 @@ export interface NetInputMsg {
   rs?: number;
   /** REVIVAL RAIL: confirm the highlighted rail. */
   rc?: boolean;
+  /** BATTLE ROYALE: use item bag slot (1 or 2 → slot 0/1). */
+  iu?: number;
+  /** BATTLE ROYALE: drop item bag slot (1 or 2 → slot 0/1). */
+  idp?: number;
 }
 
 export interface NetPlayerState {
@@ -246,6 +254,10 @@ export interface NetPlayerState {
   brRes?: number;
   brPlace?: number;
   brBuild?: number;
+  /** BATTLE ROYALE: item bag encoded as "kindIdx:count,..." pairs (slot order). */
+  brIt?: string;
+  /** BATTLE ROYALE: temporary shield HP remaining. */
+  brSh?: number;
 }
 
 export interface NetObjectState {
@@ -419,6 +431,48 @@ export interface NetGadgetState {
   left: number;
 }
 
+/** BATTLE ROYALE ground loot mirrored to guests (chest drops, 30s despawn). */
+export interface NetLootState {
+  /** stable loot id on the host */
+  i: number;
+  /** 0 = weapon, 1 = item */
+  k: number;
+  /** weapon chassis id (k=0) */
+  w?: string;
+  /** BR_ITEM_KINDS index (k=1) */
+  it?: number;
+  /** rarity 0 common .. 3 legendary (weapons only) */
+  r: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** BATTLE ROYALE tactical ping beacon mirrored to guests. */
+export interface NetBrPing {
+  x: number;
+  y: number;
+  z: number;
+  /** placing player's team (guests filter by alliance) */
+  t: number;
+  /** placing player's net key */
+  by: string;
+  /** seconds remaining */
+  left: number;
+}
+
+/** BATTLE ROYALE thrown bomb mirrored to guests. */
+export interface NetBrBomb {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  /** seconds until detonation */
+  left: number;
+}
+
 export interface NetSnapshot {
   t: 'snap';
   seq: number;
@@ -449,6 +503,12 @@ export interface NetSnapshot {
   orb?: NetOrbState | null;
   /** Mode-specific visual state (FIELD DOMINION zone data, etc). */
   ms?: number[] | null;
+  /** BATTLE ROYALE: ground loot items. */
+  loot?: NetLootState[] | null;
+  /** BATTLE ROYALE: active tactical pings. */
+  brp?: NetBrPing[] | null;
+  /** BATTLE ROYALE: live thrown bombs. */
+  brb?: NetBrBomb[] | null;
 }
 
 /** Client-side helper: a snapshot-independent summary of an online match for result screens. */
@@ -479,6 +539,34 @@ export function quantizeSnapshot(snap: NetSnapshot): void {
     }
   };
   walk(snap);
+}
+
+/** BATTLE ROYALE item bag → compact "kindIdx:count,..." string (slot order). */
+export function encodeBrBag(bag: ({ k: string; n: number } | null)[]): string {
+  const parts: string[] = [];
+  for (const s of bag) {
+    if (!s || s.n <= 0) continue;
+    const idx = (BR_ITEM_KINDS as readonly string[]).indexOf(s.k);
+    if (idx >= 0) parts.push(`${idx}:${Math.min(99, s.n | 0)}`);
+  }
+  return parts.join(',');
+}
+
+/** Decode an encoded BR bag string back into {kind,count} pairs (invalid → empty). */
+export function decodeBrBag(raw: string | undefined | null): ({ k: BrItemKind; n: number } | null)[] {
+  const out: ({ k: BrItemKind; n: number } | null)[] = [null, null];
+  if (!raw) return out;
+  for (const part of raw.split(',')) {
+    const m = part.match(/^(\d):(\d+)$/);
+    if (!m) continue;
+    const idx = Number(m[1]);
+    const n = Math.max(0, Math.min(99, Number(m[2]) | 0));
+    if (idx < 0 || idx >= BR_ITEM_KINDS.length || n <= 0) continue;
+    const slot = out[0] === null ? 0 : out[1] === null ? 1 : -1;
+    if (slot < 0) break;
+    out[slot] = { k: BR_ITEM_KINDS[idx], n };
+  }
+  return out;
 }
 
 export const sanitizeRoomCode = (raw: string): string => raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);

@@ -1019,25 +1019,31 @@ export class Game implements UIActions {
     document.body.classList.add('in-match');
     this.fpsAccum = 0;
     rm.paused = true;
-    void matchIntro
-      .play(
-        {
-          mode: start.config.mode as MatchConfig['mode'],
-          map: start.config.map,
-          online: true,
-          battle: start.config.mode === 'battleroyale' ? { maxPlayers: start.config.maxPlayers } : null,
-        },
-        this.settings.data.language,
-        Promise.resolve(),
-        motionReduced(this.settings.data),
-      )
-      .then(() => {
-        if (this.remoteMatch !== rm) return;
-        // Start-sync: the host's sim is the authority — it stays frozen (and
-        // stops sending snapshots) until ITS cinematic ends. Hold the reveal
-        // until fresh snapshots flow so every client deploys together.
-        void this.awaitHostLive(rm).then(() => this.revealRemoteMatch(rm));
-      });
+    if (start.config.mode === 'battleroyale') {
+      // BATTLE ROYALE skips the deployment movie — the in-world bundle descent
+      // is the intro. Reveal as soon as the host's sim is streaming.
+      void this.awaitHostLive(rm).then(() => this.revealRemoteMatch(rm));
+    } else {
+      void matchIntro
+        .play(
+          {
+            mode: start.config.mode as MatchConfig['mode'],
+            map: start.config.map,
+            online: true,
+            battle: null,
+          },
+          this.settings.data.language,
+          Promise.resolve(),
+          motionReduced(this.settings.data),
+        )
+        .then(() => {
+          if (this.remoteMatch !== rm) return;
+          // Start-sync: the host's sim is the authority — it stays frozen (and
+          // stops sending snapshots) until ITS cinematic ends. Hold the reveal
+          // until fresh snapshots flow so every client deploys together.
+          void this.awaitHostLive(rm).then(() => this.revealRemoteMatch(rm));
+        });
+    }
   }
 
   /** Wait until the host's simulation is actually streaming snapshots.
@@ -1645,7 +1651,7 @@ export class Game implements UIActions {
     // DEPLOYMENT CINEMATIC: arena matches open behind the match-loading
     // cinematic — sim frozen, HUD/input hidden until the sequence resolves.
     // Excluded: BUILD LAB ranges, the STORY BASE hub, and lobby practice.
-    const introCine = !config.lab && config.mode !== 'base' && config.mode !== 'sandbox';
+    const introCine = !config.lab && config.mode !== 'base' && config.mode !== 'sandbox' && config.mode !== 'battleroyale';
     this.hud.setVisible(!introCine);
     this.input.setEnabled(!introCine);
     this.input.settings = this.settings.data;

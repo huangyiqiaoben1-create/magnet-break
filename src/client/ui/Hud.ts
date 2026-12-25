@@ -188,6 +188,27 @@ export class Hud {
         <div class="hud-sb-body" data-el="sbBody"></div>
         <div class="hud-sb-foot">HOLD [TAB] TO VIEW</div>
       </div>
+
+      <canvas class="hud-minimap" data-el="minimap" width="208" height="208"></canvas>
+
+      <div class="hud-brbar" data-el="brbar">
+        <div class="hud-brslot"><span class="brslot-key">1</span><span class="brslot-name" data-el="brW1">—</span></div>
+        <div class="hud-brslot"><span class="brslot-key">2</span><span class="brslot-name" data-el="brW2">—</span></div>
+        <div class="hud-brslot item"><span class="brslot-key">3</span><span class="brslot-name" data-el="brI1">—</span><span class="brslot-count" data-el="brI1n"></span></div>
+        <div class="hud-brslot item"><span class="brslot-key">4</span><span class="brslot-name" data-el="brI2">—</span><span class="brslot-count" data-el="brI2n"></span></div>
+      </div>
+
+      <div class="hud-brprompt" data-el="brPrompt"></div>
+
+      <div class="hud-brinv" data-el="brInv">
+        <div class="hud-brinv-title">INVENTORY</div>
+        <div class="hud-brinv-meta"><span data-el="brRes"></span><span data-el="brShield"></span></div>
+        <div class="hud-brinv-slots">
+          <div class="brinv-row" data-el="brInv0"></div>
+          <div class="brinv-row" data-el="brInv1"></div>
+        </div>
+        <div class="hud-brinv-hint">[3]/[4] USE · CLICK DROP · [I] CLOSE</div>
+      </div>
     `;
     container.appendChild(this.root);
     this.root.querySelectorAll<HTMLElement>('[data-el]').forEach((node) => {
@@ -226,6 +247,15 @@ export class Hud {
         if (Number.isFinite(i)) this.railMatch?.railSelect?.(i);
       });
     }
+    // BATTLE ROYALE inventory panel: delegated USE / DROP buttons
+    this.el['brInv']?.addEventListener('click', (e) => {
+      const t = e.target as HTMLElement;
+      const btn = t.closest<HTMLElement>('[data-bract]');
+      if (!btn || !this.railMatch) return;
+      const slot = Number(btn.dataset.brslot);
+      if (btn.dataset.bract === 'use') this.railMatch.brUseItem?.(slot);
+      else if (btn.dataset.bract === 'drop') this.railMatch.brDropItem?.(slot);
+    });
     // Cache the few SVG / tag nodes touched every frame instead of querying the DOM in update().
     this.hitMarkerEl = this.root.querySelector<SVGGElement>('#hud-hitmarker');
     this.chargeRingEl = this.root.querySelector<SVGCircleElement>('#hud-ch-ring');
@@ -639,6 +669,9 @@ export class Hud {
         .join('');
     }
 
+    // ---- BATTLE ROYALE: 4-slot bar, loot prompt, inventory panel, minimap
+    this.updateBr(x, s);
+
     // ---- scoreboard (while Tab held)
     if (x.showScoreboard) {
       this.boardTimer -= dt;
@@ -652,6 +685,129 @@ export class Hud {
     } else {
       this.setClass('scoreboard', 'hud-scoreboard');
     }
+  }
+
+  /** BATTLE ROYALE HUD block: bottom-right 4 slots, pickup prompt, inventory panel, tactical minimap. */
+  private updateBr(x: HudExtra, s: HudSnapshot): void {
+    const br = x.br;
+    const isBr = !!br;
+    this.setClass('brbar', `hud-brbar${isBr ? ' show' : ''}`);
+    this.setClass('brPrompt', `hud-brprompt${br?.prompt ? ' show' : ''}`);
+    this.setClass('brInv', `hud-brinv${br?.invOpen ? ' show' : ''}`);
+    const mm = this.el['minimap'] as HTMLCanvasElement | undefined;
+    if (mm) mm.style.display = isBr && br?.map ? '' : 'none';
+    if (!isBr || !br) return;
+
+    // ---- 4 slots: 2 weapons + 2 item slots
+    this.setText('brW1', s.weaponLabel ?? WEAPONS[s.weapon]?.name ?? '—');
+    this.setText('brW2', s.subLabel ?? WEAPONS[s.secondary]?.name ?? '—');
+    const ITEM_LABEL: Record<string, string> = { medkit: 'MEDKIT', shield: 'SHIELD', bomb: 'BOMB' };
+    for (let i = 0; i < 2; i++) {
+      const it = br.items[i];
+      this.setText(`brI${i + 1}`, it ? ITEM_LABEL[it.k] ?? it.k.toUpperCase() : '—');
+      this.setText(`brI${i + 1}n`, it && it.n > 1 ? `×${it.n}` : '');
+      const slotEl = this.root.querySelector<HTMLElement>(`.hud-brslot.item:nth-of-type(${i + 3})`);
+      slotEl?.classList.toggle('empty', !it);
+    }
+
+    // ---- pickup prompt
+    this.setText('brPrompt', br.prompt ? `[E] ${br.prompt}` : '');
+
+    // ---- inventory panel
+    this.setText('brRes', `RES ${br.res}`);
+    this.setText('brShield', `SHIELD ${br.shield}`);
+    const invKey = `${br.invOpen}|${br.items.map((i) => (i ? `${i.k}:${i.n}` : '-')).join(',')}|${br.res}|${br.shield}`;
+    if (invKey !== this.brInvKey) {
+      this.brInvKey = invKey;
+      for (let i = 0; i < 2; i++) {
+        const row = this.el[`brInv${i}`];
+        if (!row) continue;
+        const it = br.items[i];
+        row.innerHTML = it
+          ? `<span class="brinv-name">${escapeHtml(ITEM_LABEL[it.k] ?? it.k.toUpperCase())}${it.n > 1 ? ` ×${it.n}` : ''}</span>
+             <button type="button" class="ui-interactive brinv-btn" data-bract="use" data-brslot="${i}">USE</button>
+             <button type="button" class="ui-interactive brinv-btn drop" data-bract="drop" data-brslot="${i}">DROP</button>`
+          : `<span class="brinv-name empty">EMPTY</span>`;
+      }
+    }
+
+    // ---- tactical minimap
+    if (mm && br.map) this.drawBrMap(mm, br.map);
+  }
+
+  private brInvKey = '';
+  private brMapCtx: CanvasRenderingContext2D | null = null;
+
+  private drawBrMap(cv: HTMLCanvasElement, map: NonNullable<NonNullable<HudExtra['br']>['map']>): void {
+    const ctx = (this.brMapCtx ??= cv.getContext('2d'));
+    if (!ctx) return;
+    const S = cv.width;
+    const c = S / 2;
+    const scale = (S / 2 - 8) / Math.max(1, map.wr);
+    const px = (x: number) => c + (x - map.sx) * scale;
+    const pz = (z: number) => c + (z - map.sz) * scale;
+    ctx.clearRect(0, 0, S, S);
+    // island disc
+    ctx.beginPath();
+    ctx.arc(c, c, map.wr * scale, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(10,26,44,0.85)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(90,200,255,0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    // safe zone
+    ctx.beginPath();
+    ctx.arc(px(map.cx), pz(map.cz), map.r * scale, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(84,224,160,0.10)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(84,224,160,0.75)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    // outside-zone dim
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, S, S);
+    ctx.arc(px(map.cx), pz(map.cz), map.r * scale, 0, Math.PI * 2, true);
+    ctx.fillStyle = 'rgba(255,60,60,0.16)';
+    ctx.fill();
+    ctx.restore();
+    // pings
+    for (const p of map.pings) {
+      const x = px(p.x);
+      const y = pz(p.z);
+      if (x < -6 || y < -6 || x > S + 6 || y > S + 6) continue;
+      ctx.fillStyle = '#ffd24d';
+      ctx.beginPath();
+      ctx.moveTo(x, y - 4);
+      ctx.lineTo(x + 4, y);
+      ctx.lineTo(x, y + 4);
+      ctx.lineTo(x - 4, y);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // players
+    for (const d of map.dots) {
+      const x = px(d.x);
+      const y = pz(d.z);
+      if (x < -4 || y < -4 || x > S + 4 || y > S + 4) continue;
+      ctx.fillStyle = d.ally ? '#54e0a0' : d.alive ? '#ff6b7a' : 'rgba(255,107,122,0.35)';
+      ctx.beginPath();
+      ctx.arc(x, y, d.self ? 4 : 3, 0, Math.PI * 2);
+      ctx.fill();
+      if (d.self) {
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+    // self marker (center)
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(c, c - 6);
+    ctx.lineTo(c + 5, c + 5);
+    ctx.lineTo(c - 5, c + 5);
+    ctx.closePath();
+    ctx.fill();
   }
 
   private renderScoreboard(board: HudExtra['scoreboard'], myTeam: Team, isFree: boolean): void {

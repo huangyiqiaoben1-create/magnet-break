@@ -128,6 +128,8 @@ export interface ProjectileContext {
   onTetherEnd(owner: Player): void;
   onDiscReturn(owner: Player): void;
   onAnchorRemoved(owner: Player, refund: boolean): void;
+  /** BATTLE ROYALE: called once per frame per live projectile (world pos + owner) so modes can detect hits on non-physics targets (loot chests). */
+  onProjectileStep?(pos: THREE.Vector3, owner: Player): void;
 }
 
 const _delta = new THREE.Vector3();
@@ -1363,6 +1365,7 @@ export class ProjectileSystem {
       }
       if (p.kind === 'disc') {
         this.handleDisc(p, dt, owner);
+        if (p.active) this.ctx.onProjectileStep?.(p.pos, owner);
         continue;
       }
       // flak proximity fuse: burst as soon as an enemy is within reach
@@ -1385,6 +1388,7 @@ export class ProjectileSystem {
         continue;
       }
       this.handleStandard(p, dt, owner);
+      if (p.active) this.ctx.onProjectileStep?.(p.pos, owner);
       if (p.active) {
         // trail
         {

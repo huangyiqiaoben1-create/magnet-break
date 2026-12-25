@@ -7507,3 +7507,222 @@ body.reduce-motion .story-detail-ov { transition: none; }
   .mb-intro-status { max-width: 46vw; }
   .mb-intro-btn { min-height: 40px; padding: 7px 12px; font-size: 12px; }
 }
+
+/* ---- BATTLE ROYALE HUD ---- */
+.hud-minimap {
+  position: absolute;
+  right: 22px;
+  top: 22px;
+  width: 148px;
+  height: 148px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(47, 230, 255, 0.5);
+  box-shadow: 0 0 22px rgba(47, 230, 255, 0.18), inset 0 0 18px rgba(0, 0, 0, 0.5);
+  background: rgba(4, 14, 28, 0.8);
+  pointer-events: none;
+}
+.hud-brbar {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: none;
+  gap: 8px;
+  pointer-events: none;
+}
+.hud-brbar.show {
+  display: flex;
+}
+.hud-brslot {
+  position: relative;
+  min-width: 108px;
+  padding: 8px 12px 7px 30px;
+  background: rgba(6, 16, 30, 0.82);
+  border: 1px solid rgba(120, 200, 240, 0.35);
+  clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%);
+}
+.hud-brslot.item {
+  border-color: rgba(255, 200, 90, 0.4);
+  min-width: 92px;
+}
+.hud-brslot.empty {
+  opacity: 0.45;
+}
+.brslot-key {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 12px;
+  color: var(--cyan);
+}
+.hud-brslot.item .brslot-key {
+  color: #ffd27a;
+}
+.brslot-name {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: #d8f2ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 130px;
+}
+.brslot-count {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 12px;
+  color: #ffd27a;
+}
+.hud-brprompt {
+  position: absolute;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  padding: 7px 16px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.12em;
+  color: #eaf7ff;
+  background: rgba(6, 16, 30, 0.85);
+  border: 1px solid rgba(120, 220, 255, 0.5);
+  opacity: 0;
+  transition: opacity 0.12s;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.hud-brprompt.show {
+  opacity: 1;
+}
+.hud-brinv {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) scale(0.96);
+  width: min(420px, 92vw);
+  padding: 18px 22px;
+  background: rgba(4, 12, 24, 0.94);
+  border: 1px solid rgba(90, 220, 255, 0.4);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s, transform 0.12s;
+}
+.hud-brinv.show {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, -50%) scale(1);
+}
+.hud-brinv-title {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 15px;
+  letter-spacing: 0.22em;
+  color: var(--cyan-soft);
+}
+.hud-brinv-meta {
+  display: flex;
+  gap: 18px;
+  margin-top: 6px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  color: #9fc6dd;
+}
+.hud-brinv-slots {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.brinv-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: rgba(10, 24, 42, 0.7);
+  border: 1px solid rgba(120, 200, 240, 0.22);
+}
+.brinv-name {
+  flex: 1;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  color: #d8f2ff;
+}
+.brinv-name.empty {
+  color: #5d7d94;
+}
+.brinv-btn {
+  padding: 6px 14px;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: #06222e;
+  background: var(--cyan);
+  border: none;
+  cursor: pointer;
+}
+.brinv-btn.drop {
+  background: #ff8a7a;
+  color: #2b0d08;
+}
+.hud-brinv-hint {
+  margin-top: 12px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: #6f93a8;
+  text-align: center;
+}
+
+/* tactical overview: scrollable body for 99-player BR lobbies */
+.hud-sb-body {
+  max-height: 58vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(90, 220, 255, 0.4) transparent;
+}
+.hud-scoreboard.show {
+  pointer-events: auto;
+}
+
+@media (max-width: 900px), (max-height: 700px) {
+  .hud-minimap {
+    width: 108px;
+    height: 108px;
+    right: 12px;
+    top: 64px;
+  }
+  .hud-brbar {
+    bottom: 8px;
+    gap: 5px;
+  }
+  .hud-brslot {
+    min-width: 84px;
+    padding: 6px 8px 5px 24px;
+  }
+  .brslot-name {
+    font-size: 9px;
+    max-width: 90px;
+  }
+  .hud-brprompt {
+    bottom: 76px;
+    font-size: 11px;
+  }
+}

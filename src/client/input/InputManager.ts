@@ -22,7 +22,9 @@ export type ActionName =
   | 'scoreboard'
   | 'pause'
   | 'weapon1'
-  | 'weapon2';
+  | 'weapon2'
+  | 'ping'
+  | 'inventory';
 
 export interface VirtualInput {
   moveX: number;
@@ -111,7 +113,7 @@ export class InputManager {
       if (e.target instanceof HTMLElement && e.target.closest('.ui-interactive')) return;
       this.mouseButtons.add(e.button);
       this.pressedMouse.add(e.button);
-      if (e.button === 2) e.preventDefault();
+      if (e.button === 2 || e.button === 1) e.preventDefault();
     }) as EventListener);
     this.add(window, 'mouseup', ((e: MouseEvent) => {
       this.mouseButtons.delete(e.button);

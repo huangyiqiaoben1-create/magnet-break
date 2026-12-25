@@ -28,6 +28,8 @@ export interface BotContext {
   modeObj?: MagneticObject | null;
   convoy?: ConvoyBotState | null;
   titan?: TitanBotState | null;
+  /** BATTLE ROYALE: chest/loot waypoints bots path toward when not fighting. */
+  brPoints?: { x: number; z: number }[] | null;
   isEnemy(a: Player, b: Player): boolean;
   getTetherState(id: number): { active: boolean; attached: boolean };
 }
@@ -187,6 +189,9 @@ export class BotController {
   private huntAge = 0;
   private searchT = 0;
   private scanPhase = 0;
+  /** BATTLE ROYALE: current loot waypoint the bot is running to. */
+  private brPoint: THREE.Vector3 | null = null;
+  private brPointT = 0;
   /** Reused output object: update() runs every fixed step per bot, so allocating here caused steady GC churn. */
   private out: BotOutput = emptyOut();
 
@@ -834,6 +839,43 @@ export class BotController {
             _wdir.set(dx / d, 0, dz / d);
             moving = true;
             if (faceYaw == null) faceYaw = Math.atan2(-dx, -dz);
+          }
+        }
+      }
+    } else if (ctx.modeId === 'battleroyale' && ctx.brPoints && ctx.brPoints.length) {
+      // loot runner: while not locked in a fight, head for the nearest unopened
+      // supply cache / ground loot so CPU players gear up like humans do.
+      if (!canReact || !target) {
+        this.brPointT -= dt;
+        if (!this.brPoint || this.brPointT <= 0 || p.position.distanceTo(this.brPoint) < 3) {
+          this.brPointT = 1.5 + Math.random() * 1.5;
+          let bx = 0;
+          let bz = 0;
+          let bd = Infinity;
+          for (const pt of ctx.brPoints) {
+            const dx = pt.x - p.position.x;
+            const dz = pt.z - p.position.z;
+            const d = dx * dx + dz * dz;
+            if (d < bd) {
+              bd = d;
+              bx = pt.x;
+              bz = pt.z;
+            }
+          }
+          this.brPoint = bd < Infinity ? new THREE.Vector3(bx, p.position.y, bz) : null;
+        }
+        if (this.brPoint) {
+          const dx = this.brPoint.x - p.position.x;
+          const dz = this.brPoint.z - p.position.z;
+          const d = Math.hypot(dx, dz);
+          if (d > 2.5) {
+            _wdir.set(dx / d, 0, dz / d);
+            moving = true;
+            if (faceYaw == null) faceYaw = Math.atan2(-dx, -dz);
+            if (this.jumpTimer <= 0 && Math.random() < dt * 0.5) {
+              this.jumpTimer = 1.5;
+              out.jump = true;
+            }
           }
         }
       }

@@ -658,6 +658,7 @@ export class UIManager {
   private enterBattleRoyale(): void {
     this.actions.audio.uiClick();
     this.onlineState.presetMode = 'battleroyale';
+    this.onlineState.brAutoJoin = false;
     const from = this.layer.querySelector<HTMLElement>('.screen');
     const lobby = new OnlineLobbyView(this.ctx(), this.onlineState);
     lobby.update();

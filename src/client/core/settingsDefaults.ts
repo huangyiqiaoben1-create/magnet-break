@@ -23,6 +23,8 @@ export const DEFAULT_BINDINGS: Record<string, string> = {
   pause: 'Escape',
   weapon1: 'Digit1',
   weapon2: 'Digit2',
+  ping: 'Mouse1',
+  inventory: 'KeyI',
 };
 
 export const isMobileDevice = (): boolean => {

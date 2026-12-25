@@ -28,15 +28,19 @@ import type {
 import {
   NET_EDGE,
   type NetAbilityState,
+  type NetBrBomb,
+  type NetBrPing,
   type NetEvent,
   type NetGadgetState,
   type NetInputMsg,
+  type NetLootState,
   type NetObjectState,
   type NetPlayerState,
   type NetResultInfo,
   type NetSnapshot,
   type OnlineStartMsg,
 } from '../../shared/net';
+import { BR_ITEM_KINDS } from '../../shared/types';
 import { ABILITIES, MAPS, MODES, WEAPONS } from '../../shared/gameData';
 import { isSubId, isMeleeId, subDef, type SubId } from '../../shared/weapons';
 import { meleeKindFor, meleeAnimDuration, type AttackAnimState, type MeleeAnimKind } from '../weapons/AttackAnim';
@@ -52,7 +56,7 @@ import { createSky, createLighting, type SkyHandle, type LightingRig } from '../
 import { Effects } from '../rendering/Effects';
 import { PlayerModel } from '../player/PlayerModel';
 import { WeaponViewmodel } from '../weapons/WeaponViewmodel';
-import type { DamageNumber, HudExtra, HudHost, NametagItem, RadarBlip } from './Match';
+import type { BrHudExtra, DamageNumber, HudExtra, HudHost, NametagItem, RadarBlip } from './Match';
 import { computeChaseMorph } from '../modes/ModeLogic';
 import {
   REVIVAL_PHASE,
@@ -362,6 +366,15 @@ export class RemoteMatch implements HudHost {
   private brOpened = new Set<number>();
   private brZero = new THREE.Matrix4().makeScale(0, 0, 0);
   private brMsSeen = false;
+  // BR loot / ping / bomb mirrors (host-driven via snapshot.loot / brp / brb)
+  private brLootW: THREE.InstancedMesh | null = null;
+  private brLootI: THREE.InstancedMesh | null = null;
+  private brLootCap = 160;
+  private brPingPool: { g: THREE.Group; ringMat: THREE.MeshBasicMaterial; beamMat: THREE.MeshBasicMaterial }[] = [];
+  private brBombPool: { mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }[] = [];
+  private brInvOpen = false;
+  private pendingUse = 0;
+  private pendingDrop = 0;
 
   // snapshot state
   private lastSnap: NetSnapshot | null = null;
@@ -815,6 +828,13 @@ export class RemoteMatch implements HudHost {
       this.syncBr(snap.ms);
     }
 
+    // ---- BATTLE ROYALE ground loot / tactical pings / thrown bombs
+    if (this.modeId === 'battleroyale') {
+      this.syncBrLoot(snap.loot ?? null);
+      this.syncBrPings(snap.brp ?? null);
+      this.syncBrBombs(snap.brb ?? null);
+    }
+
     // ---- match finish
     if (snap.fin && snap.res && !this.finished) {
       this.finishFromHost(snap.res, snap);
@@ -1172,6 +1192,13 @@ export class RemoteMatch implements HudHost {
         }
         if (input.wasPressed('weapon1')) this.edgeAccum |= NET_EDGE.slot1;
         if (input.wasPressed('weapon2')) this.edgeAccum |= NET_EDGE.slot2;
+        if (this.modeId === 'battleroyale') {
+          if (input.wasPressed('ping')) this.edgeAccum |= NET_EDGE.ping;
+          if (input.wasPressed('inventory')) this.brInvOpen = !this.brInvOpen;
+          // quick-use item slots while the bag has gear (3/4 mirror the HUD panel buttons)
+          if (input.wasKeyPressed('Digit3')) this.pendingUse = 1;
+          else if (input.wasKeyPressed('Digit4')) this.pendingUse = 2;
+        }
         // REVIVAL RAIL: rail selection while my energy body waits at the revival point
         if (this.localSelf?.rv === REVIVAL_PHASE.SELECT) {
           if (input.wasKeyPressed('Digit1')) {
@@ -1227,6 +1254,14 @@ export class RemoteMatch implements HudHost {
       // REVIVAL RAIL: selection state travels with the input stream
       if (!menuOpen && this.localSelf?.rv === REVIVAL_PHASE.SELECT) {
         frame.rs = this.railSel;
+      }
+      if (!menuOpen && this.pendingUse) {
+        frame.iu = this.pendingUse;
+        this.pendingUse = 0;
+      }
+      if (!menuOpen && this.pendingDrop) {
+        frame.idp = this.pendingDrop;
+        this.pendingDrop = 0;
       }
       if (this.railConfirmQueued) {
         frame.rc = true;
@@ -1711,6 +1746,7 @@ export class RemoteMatch implements HudHost {
       streak: this.localSelf?.streak ?? 0,
       radar,
       nametags,
+      br: this.modeId === 'battleroyale' ? this.buildRemoteBrHud(s) : null,
     };
   }
 
@@ -1896,6 +1932,207 @@ export class RemoteMatch implements HudHost {
     this.brMsSeen = true;
   }
 
+  // ------------------------------------------------------------------ BATTLE ROYALE mirrors
+
+  /** Ground loot: two instanced pools (weapon crates / item pickups) rebuilt from the snapshot. */
+  private syncBrLoot(list: NetLootState[] | null): void {
+    const sc = this.built.result.scale || 1;
+    if (!this.brLootW) {
+      const wMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.55, roughness: 0.45, emissive: 0x223344, emissiveIntensity: 0.5 });
+      this.brLootW = new THREE.InstancedMesh(new THREE.BoxGeometry(0.42 * sc, 0.42 * sc, 0.42 * sc), wMat, this.brLootCap);
+      this.brLootW.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.brLootW.castShadow = true;
+      const iMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.3, roughness: 0.5, emissive: 0x334455, emissiveIntensity: 0.6 });
+      this.brLootI = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.3 * sc), iMat, this.brLootCap);
+      this.brLootI.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.brLootI.castShadow = true;
+      this.scene.add(this.brLootW, this.brLootI);
+    }
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const s = new THREE.Vector3(1, 1, 1);
+    const col = new THREE.Color();
+    let nw = 0;
+    let ni = 0;
+    const RARITY_COLORS = [0x9fb4c8, 0x4da3ff, 0xb46bff, 0xffb02e];
+    const ITEM_COLORS = [0x7dff9a, 0x6fb8ff, 0xff5f5f];
+    if (list) {
+      for (const l of list) {
+        if (nw + ni >= this.brLootCap * 2) break;
+        const bob = Math.sin(this.time * 2.4 + l.i * 1.7) * 0.07;
+        m.compose(_v.set(l.x, l.y + 0.55 + bob, l.z), q.identity(), s);
+        if (l.k === 0) {
+          if (nw >= this.brLootCap) continue;
+          this.brLootW!.setMatrixAt(nw, m);
+          col.setHex(RARITY_COLORS[Math.max(0, Math.min(3, l.r))] ?? RARITY_COLORS[0]);
+          this.brLootW!.setColorAt(nw, col);
+          nw++;
+        } else {
+          if (ni >= this.brLootCap) continue;
+          this.brLootI!.setMatrixAt(ni, m);
+          col.setHex(ITEM_COLORS[Math.max(0, Math.min(2, l.it ?? 0))] ?? ITEM_COLORS[0]);
+          this.brLootI!.setColorAt(ni, col);
+          ni++;
+        }
+      }
+    }
+    // hide unused slots
+    for (let i = nw; i < this.brLootCap; i++) this.brLootW!.setMatrixAt(i, zero);
+    for (let i = ni; i < this.brLootCap; i++) this.brLootI!.setMatrixAt(i, zero);
+    this.brLootW!.instanceMatrix.needsUpdate = true;
+    this.brLootI!.instanceMatrix.needsUpdate = true;
+    if (this.brLootW!.instanceColor) this.brLootW!.instanceColor.needsUpdate = true;
+    if (this.brLootI!.instanceColor) this.brLootI!.instanceColor.needsUpdate = true;
+  }
+
+  /** Tactical pings: vertical beacon + ground ring, team coloured, fading with TTL. */
+  private syncBrPings(list: NetBrPing[] | null): void {
+    const n = list?.length ?? 0;
+    while (this.brPingPool.length < Math.min(n, 12)) {
+      const g = new THREE.Group();
+      const beamMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 9, 6, 1, true), beamMat);
+      beam.position.y = 4.5;
+      g.add(beam);
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 1.05, 32), ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.25;
+      g.add(ring);
+      g.visible = false;
+      this.scene.add(g);
+      this.brPingPool.push({ g, ringMat, beamMat });
+    }
+    for (let i = 0; i < this.brPingPool.length; i++) {
+      const slot = this.brPingPool[i];
+      const p = list && i < n ? list[i] : null;
+      if (!p) {
+        slot.g.visible = false;
+        continue;
+      }
+      slot.g.visible = true;
+      slot.g.position.set(p.x, p.y, p.z);
+      const fade = Math.min(1, Math.max(0.15, p.left / 4));
+      const teamCol = p.t === 0 ? 0x2fe6ff : p.t === 1 ? 0xffa42e : 0xff5f5f;
+      slot.ringMat.color.setHex(teamCol);
+      slot.beamMat.color.setHex(teamCol);
+      slot.ringMat.opacity = 0.9 * fade;
+      slot.beamMat.opacity = 0.35 * fade;
+      const pulse = 1 + Math.sin(this.time * 5 + i) * 0.12;
+      slot.g.scale.setScalar(pulse);
+    }
+  }
+
+  /** Thrown frag bombs: dark sphere with fuse blink (position is host-authoritative). */
+  private syncBrBombs(list: NetBrBomb[] | null): void {
+    const n = list?.length ?? 0;
+    if (!this.brBombPool.length && n) {
+      const geo = new THREE.SphereGeometry(0.32, 10, 8);
+      for (let i = 0; i < 8; i++) {
+        const mat = new THREE.MeshStandardMaterial({ color: 0x2a2f36, metalness: 0.6, roughness: 0.5, emissive: 0xff4030, emissiveIntensity: 0 });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.visible = false;
+        this.scene.add(mesh);
+        this.brBombPool.push({ mesh, mat });
+      }
+    }
+    for (let i = 0; i < this.brBombPool.length; i++) {
+      const b = this.brBombPool[i];
+      const s = list && i < n ? list[i] : null;
+      if (!s) {
+        b.mesh.visible = false;
+        continue;
+      }
+      b.mesh.visible = true;
+      b.mesh.position.set(s.x, s.y, s.z);
+      const blink = s.left < 0.8 ? (Math.sin(this.time * 30) > 0 ? 1.6 : 0.2) : 0.7;
+      b.mat.emissiveIntensity = blink;
+    }
+  }
+
+  /** BR HUD payload for guests: bag (decoded from brIt), zone ring, ally dots, pings. */
+  private buildRemoteBrHud(s: NetSnapshot | null): BrHudExtra {
+    const me = this.localSelf;
+    const items: ({ k: string; n: number } | null)[] = [null, null];
+    if (me?.brIt) {
+      const parts = me.brIt.split(',');
+      for (let i = 0; i < Math.min(2, parts.length); i++) {
+        const [ki, cnt] = parts[i].split(':');
+        const kind = BR_ITEM_KINDS[Number(ki)];
+        if (kind) items[i] = { k: kind, n: Number(cnt) || 1 };
+      }
+    }
+    const dots: { x: number; z: number; team: number; self: boolean; ally: boolean; alive: boolean }[] = [];
+    for (const pv of this.playerViews.values()) {
+      if (pv.key === this.myKey) continue;
+      const ally = this.modeId === 'battleroyale' && this.brTeams ? pv.team === this.myTeam : false;
+      dots.push({ x: pv.pos.x, z: pv.pos.z, team: pv.team, self: false, ally, alive: pv.alive });
+    }
+    const ms = s?.ms;
+    const zs = this.modeId === 'battleroyale' && ms && ms.length >= 4 && ms[0] === 1 ? { cx: ms[1], cz: ms[2], r: ms[3] } : null;
+    const pings = (s?.brp ?? []).map((p) => ({ x: p.x, z: p.z }));
+    const bb = this.built.result.bounds;
+    const bcx = (bb.minX + bb.maxX) / 2;
+    const bcz = (bb.minZ + bb.maxZ) / 2;
+    const wr = Math.max(Math.abs(bb.maxX - bcx), Math.abs(bb.minX - bcx), Math.abs(bb.maxZ - bcz), Math.abs(bb.minZ - bcz));
+    // loot prompt: nearest ground loot within reach of my interpolated position
+    let prompt: string | null = null;
+    if (me && s?.loot?.length) {
+      let bd = 2.6 * 2.6;
+      let best: NetLootState | null = null;
+      for (const l of s.loot) {
+        const dx = l.x - me.x;
+        const dz = l.z - me.z;
+        const d = dx * dx + dz * dz;
+        if (d < bd) {
+          bd = d;
+          best = l;
+        }
+      }
+      if (best) {
+        if (best.k === 0) {
+          prompt = `${best.w ?? 'WEAPON'} · ${['COMMON', 'RARE', 'EPIC', 'LEGENDARY'][Math.max(0, Math.min(3, best.r))]}`;
+        } else {
+          prompt = `${BR_ITEM_KINDS[Math.max(0, Math.min(2, best.it ?? 0))] ?? 'ITEM'}`;
+        }
+      }
+    }
+    return {
+      invOpen: this.brInvOpen,
+      items,
+      shield: Math.round(me?.brSh ?? 0),
+      res: Math.floor(me?.brRes ?? 0),
+      prompt,
+      map: zs
+        ? { cx: zs.cx, cz: zs.cz, r: zs.r, wr, sx: me?.x ?? 0, sz: me?.z ?? 0, dots, pings }
+        : { cx: bcx, cz: bcz, r: wr, wr, sx: me?.x ?? 0, sz: me?.z ?? 0, dots, pings },
+    };
+  }
+
+  // ---- HUD inventory hooks (buttons on the tactical panel call these)
+  brUseItem(slot: number): void {
+    if (this.modeId !== 'battleroyale' || slot < 0 || slot > 1) return;
+    this.pendingUse = slot + 1;
+    this.audioClick();
+  }
+
+  brDropItem(slot: number): void {
+    if (this.modeId !== 'battleroyale' || slot < 0 || slot > 1) return;
+    this.pendingDrop = slot + 1;
+    this.audioClick();
+  }
+
+  brToggleInv(): void {
+    if (this.modeId !== 'battleroyale') return;
+    this.brInvOpen = !this.brInvOpen;
+    this.audioClick();
+  }
+
+  private audioClick(): void {
+    this.deps.audio.uiClick();
+  }
+
   /** Lazily create the TITAN slam telegraph ring (guests mirror the host warning). */
   private ensureTitanWarn(): void {
     if (this.titanWarn) return;
@@ -2005,6 +2242,37 @@ export class RemoteMatch implements HudHost {
     this.brStructMat = null;
     this.brOpened.clear();
     this.brMsSeen = false;
+    if (this.brLootW) {
+      this.brLootW.removeFromParent();
+      this.brLootW.geometry.dispose();
+      (this.brLootW.material as THREE.Material).dispose();
+      this.brLootW = null;
+    }
+    if (this.brLootI) {
+      this.brLootI.removeFromParent();
+      this.brLootI.geometry.dispose();
+      (this.brLootI.material as THREE.Material).dispose();
+      this.brLootI = null;
+    }
+    for (const p of this.brPingPool) {
+      p.g.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          (o.material as THREE.Material).dispose();
+        }
+      });
+      p.g.removeFromParent();
+    }
+    this.brPingPool = [];
+    if (this.brBombPool.length) {
+      const geo = this.brBombPool[0].mesh.geometry;
+      geo.dispose();
+      for (const b of this.brBombPool) {
+        (b.mesh.material as THREE.Material).dispose();
+        b.mesh.removeFromParent();
+      }
+      this.brBombPool = [];
+    }
     this.projGeo.dispose();
     this.discGeo.dispose();
     this.abGeo.dispose();

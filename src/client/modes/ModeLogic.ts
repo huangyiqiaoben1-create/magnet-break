@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import type { ModeId, MapId, MapBuildResult, SpawnPoint, Team } from '../../shared/types';
+import type { BrItemKind, MapId, MapBuildResult, ModeId, SpawnPoint, Team, WeaponId } from '../../shared/types';
+import { BR_ITEM_KINDS } from '../../shared/types';
+import { WEAPONS } from '../../shared/gameData';
 import type { Player } from '../player/Player';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { Effects } from '../rendering/Effects';
@@ -52,6 +54,8 @@ export interface ModeHost {
   brTeams?: boolean;
   /** BATTLE ROYALE: grant a weapon id into a slot (chest loot). Implemented by Match. */
   grantWeapon?(p: Player, weaponId: import('../../shared/types').WeaponId, slot: 0 | 1): void;
+  /** BATTLE ROYALE: broadcast a world-space explosion event to guests. */
+  boom?(x: number, y: number, z: number, color: number, r: number): void;
 }
 
 /** Host-side bot context for CORE CONVOY (next objective + pushable core). */
@@ -108,6 +112,28 @@ export interface ModeRuntime {
   onLateJoin?(p: Player): void;
   /** BATTLE ROYALE: assign final placements before the result is built. */
   finalizePlaces?(): void;
+  /** BATTLE ROYALE: a shot was fired — approximate ray may crack supply chests. */
+  onShotRay?(p: Player, weapon: import('../../shared/types').WeaponId): void;
+  /** BATTLE ROYALE: a live projectile is at `pos` — proximity may crack chests. */
+  onProjectileNear?(pos: THREE.Vector3, owner: Player): void;
+  /** BATTLE ROYALE: drop a tactical ping at the player's aim point. */
+  placePing?(p: Player): void;
+  /** BATTLE ROYALE: use item bag slot (0|1). */
+  useItem?(p: Player, slot: number): void;
+  /** BATTLE ROYALE: drop item bag slot onto the ground as loot. */
+  dropItem?(p: Player, slot: number): void;
+  /** BATTLE ROYALE: ground loot state for snapshots. */
+  getLootState?(): import('../../shared/net').NetLootState[] | null;
+  /** BATTLE ROYALE: active tactical pings for snapshots. */
+  getPingState?(): import('../../shared/net').NetBrPing[] | null;
+  /** BATTLE ROYALE: live thrown bombs for snapshots. */
+  getBombState?(): import('../../shared/net').NetBrBomb[] | null;
+  /** BATTLE ROYALE: current safe-zone circle in world units (tactical map). */
+  getZoneState?(): { cx: number; cz: number; r: number } | null;
+  /** BATTLE ROYALE: HUD label for the loot item the player can pick up right now. */
+  getLootPrompt?(p: Player): string | null;
+  /** BATTLE ROYALE: chest/loot waypoints for bot navigation. */
+  getBotPoints?(): { x: number; z: number }[] | null;
   dispose(): void;
 }
 
@@ -2030,6 +2056,61 @@ const BR_BUILD_DEFS = [
 ];
 const BR_CHEST_WEAPONS = ['vector', 'smg', 'carbine', 'scatter', 'disc', 'lobber', 'flak', 'resonance', 'reclaimer', 'spear', 'hammer', 'scythe', 'axe', 'blade', 'gauntlets'] as const;
 
+/** BATTLE ROYALE weapon rarity tiers (0 common .. 3 legendary) — drives loot beam colour + labels. */
+const BR_WEAPON_RARITY: Record<string, number> = {
+  vector: 1, smg: 0, carbine: 1, scatter: 1, disc: 2, lobber: 1, flak: 2,
+  resonance: 2, reclaimer: 1, spear: 0, hammer: 0, scythe: 1, axe: 1,
+  blade: 0, gauntlets: 0,
+};
+const BR_RARITY_NAMES = ['COMMON', 'RARE', 'EPIC', 'LEGENDARY'] as const;
+const BR_RARITY_COLORS = [0x9fb4c8, 0x4da3ff, 0xb46bff, 0xffb02e] as const;
+const BR_ITEM_COLORS: Record<BrItemKind, number> = { medkit: 0x7dff9a, shield: 0x6fb8ff, bomb: 0xff5f5f };
+const BR_ITEM_NAMES: Record<BrItemKind, string> = { medkit: 'MEDKIT', shield: 'SHIELD CELL', bomb: 'FRAG BOMB' };
+const BR_LOOT_DESPAWN = 30;
+const BR_CHEST_HP = 100;
+const BR_PING_TTL = 14;
+const BR_PING_MAX = 24;
+const BR_BOMB_FUSE = 1.7;
+
+interface BrLoot {
+  id: number;
+  /** 0 = weapon, 1 = item */
+  kind: 0 | 1;
+  weapon: WeaponId | '';
+  item: BrItemKind | '';
+  rarity: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  restY: number;
+  settled: boolean;
+}
+
+interface BrPing {
+  x: number;
+  y: number;
+  z: number;
+  team: Team;
+  by: string;
+  left: number;
+}
+
+interface BrBomb {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  fuse: number;
+  owner: number;
+  mesh: THREE.Mesh;
+}
+
 /** TAIMAN — pure 1v1 team deathmatch: every takedown scores for your side. */
 class TaimanMode implements ModeRuntime {
   readonly id: ModeId = 'taiman';
@@ -2075,6 +2156,22 @@ class BattleroyaleMode implements ModeRuntime {
   private zone = { cx: 0, cz: 0, r: 9999, ncx: 0, ncz: 0, nr: 9999, phase: 0, t: 0, shrinkAt: 30 };
   private placeCounter = 0;
   private totalPlayers = 0;
+  // ---- loot / pings / bombs ----
+  private loot: BrLoot[] = [];
+  private lootNextId = 1;
+  private lootMesh: THREE.InstancedMesh | null = null;
+  private lootCap = 0;
+  private chestHp: number[] = [];
+  private chestCd: number[] = [];
+  private pings: BrPing[] = [];
+  private pingPool: THREE.Mesh[] = [];
+  private pingGroup = new THREE.Group();
+  private bombs: BrBomb[] = [];
+  private bombGeo = new THREE.SphereGeometry(0.32, 10, 10);
+  private bombMat = new THREE.MeshStandardMaterial({ color: 0x3a3f4a, metalness: 0.6, roughness: 0.4, emissive: 0xff4030, emissiveIntensity: 0.7 });
+  private botPointsCache: { x: number; z: number }[] | null = null;
+  private botPointsT = 0;
+  private bundle = { x: 0, y: 150, z: 0 };
   private zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
   private _m = new THREE.Matrix4();
   private _q = new THREE.Quaternion();
@@ -2084,6 +2181,8 @@ class BattleroyaleMode implements ModeRuntime {
   private _v = new THREE.Vector3();
   private rayOrigin = new THREE.Vector3();
   private rayDir = new THREE.Vector3();
+  private _v2 = new THREE.Vector3();
+  private _c = new THREE.Color();
 
   constructor(host: ModeHost) {
     this.host = host;
@@ -2098,10 +2197,17 @@ class BattleroyaleMode implements ModeRuntime {
     const bounds = host.mapResult.bounds;
     this.zone.cx = (bounds.minX + bounds.maxX) / 2;
     this.zone.cz = (bounds.minZ + bounds.maxZ) / 2;
-    this.zone.r = Math.max(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ) * 0.72;
+    // circular island: safe zone starts near the full radius (square bounds → span/2 ≈ island radius)
+    const span = Math.min(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ);
+    this.zone.r = span * 0.46;
     this.zone.ncx = this.zone.cx;
     this.zone.ncz = this.zone.cz;
     this.zone.nr = this.zone.r;
+    this.bundle = { x: this.zone.cx, y: 150, z: this.zone.cz };
+    const chests = host.mapResult.chests ?? [];
+    this.chestHp = chests.map(() => BR_CHEST_HP);
+    this.chestCd = chests.map(() => 0);
+    host.scene.add(this.pingGroup);
 
     // TEAM ROYALE: each squad deploys toward its own half so rail lines exit
     // toward home territory instead of crossing the whole island.
@@ -2125,18 +2231,24 @@ class BattleroyaleMode implements ModeRuntime {
       const pt = pts[idx % Math.max(1, pts.length)];
       if (!pt) continue;
       p.battleDrop = idx % Math.max(1, pts.length);
-      const dur = 11 + ((idx * 37) % 7); // staggered descent times 11..17s
+      // drop-in cinematic: everyone starts bundled above the arena centre, falls
+      // together, then fans out horizontally to their landing spots (see update()).
+      const dur = 9 + ((idx * 13) % 4); // 9..12s staggered
+      const jx = ((idx * 37) % 11) - 5;
+      const jz = ((idx * 53) % 11) - 5;
+      const jy = ((idx * 29) % 7) - 3;
       this.drops.set(p.id, {
         t: 0, dur,
-        ax: pt.a[0], ay: pt.a[1], az: pt.a[2],
-        bx: pt.b[0], by: pt.b[1], bz: pt.b[2],
+        ax: this.bundle.x + jx, ay: this.bundle.y + jy, az: this.bundle.z + jz,
+        bx: pt.pos[0], by: pt.pos[1] + 0.4, bz: pt.pos[2],
         sway: idx * 1.7, landed: false,
       });
-      p.position.set(pt.a[0], pt.a[1], pt.a[2]);
+      const drop = this.drops.get(p.id)!;
+      p.position.set(drop.ax, drop.ay, drop.az);
       p.prevPosition.copy(p.position);
       p.velocity.set(0, -6, 0);
       p.grounded = false;
-      p.yaw = Math.atan2(-(pt.b[0] - pt.a[0]), -(pt.b[2] - pt.a[2]));
+      p.yaw = Math.atan2(-(pt.pos[0] - drop.ax), -(pt.pos[2] - drop.az));
       p.modelYaw = p.yaw + Math.PI;
     }
 
@@ -2177,13 +2289,19 @@ class BattleroyaleMode implements ModeRuntime {
     const pt = pts[idx];
     p.battleDrop = idx;
     p.battleRes = 10;
+    const jx = Math.random() * 10 - 5;
+    const jz = Math.random() * 10 - 5;
+    const jy = Math.random() * 6 - 3;
+    const ax = this.bundle.x + jx;
+    const ay = this.bundle.y + jy;
+    const az = this.bundle.z + jz;
     this.drops.set(p.id, {
       t: 0, dur: 7,
-      ax: pt.a[0], ay: pt.a[1], az: pt.a[2],
-      bx: pt.b[0], by: pt.b[1], bz: pt.b[2],
+      ax, ay, az,
+      bx: pt.pos[0], by: pt.pos[1] + 0.4, bz: pt.pos[2],
       sway: Math.random() * 6, landed: false,
     });
-    p.position.set(pt.a[0], pt.a[1], pt.a[2]);
+    p.position.set(ax, ay, az);
     p.prevPosition.copy(p.position);
     p.velocity.set(0, -8, 0);
     p.grounded = false;
@@ -2247,11 +2365,15 @@ class BattleroyaleMode implements ModeRuntime {
       if (!p || !p.alive) continue;
       d.t += dt / d.dur;
       const t = Math.min(1, d.t);
-      const e = t * t * (3 - 2 * t); // smoothstep easing
-      const swayAmp = 3.2 * (1 - t);
-      const px = d.ax + (d.bx - d.ax) * e + Math.sin(time * 1.3 + d.sway) * swayAmp;
-      const pz = d.az + (d.bz - d.az) * e + Math.cos(time * 1.1 + d.sway * 1.3) * swayAmp * 0.7;
-      const py = d.ay + (d.by - d.ay) * e + Math.sin(t * Math.PI) * -8; // dip mid-flight
+      // bundle descent: everyone falls together above the arena centre for the
+      // first half, then fans out horizontally to their landing spots.
+      const st = t * t * (3 - 2 * t); // smoothstep vertical progress
+      const spreadT = THREE.MathUtils.clamp((t - 0.42) / 0.58, 0, 1);
+      const se = spreadT * spreadT * (3 - 2 * spreadT);
+      const swayAmp = 3.0 * (1 - t);
+      const px = d.ax + (d.bx - d.ax) * se + Math.sin(time * 1.3 + d.sway) * swayAmp;
+      const pz = d.az + (d.bz - d.az) * se + Math.cos(time * 1.1 + d.sway * 1.3) * swayAmp * 0.7;
+      const py = d.ay + (d.by - d.ay) * st + Math.sin(t * Math.PI) * -6; // dip mid-flight
       const speed = 14;
       p.velocity.set((px - p.prevPosition.x) / Math.max(dt, 0.001), (py - p.prevPosition.y) / Math.max(dt, 0.001), (pz - p.prevPosition.z) / Math.max(dt, 0.001));
       if (p.velocity.length() > speed * 1.6) p.velocity.setLength(speed * 1.6);
@@ -2311,11 +2433,37 @@ class BattleroyaleMode implements ModeRuntime {
       if (dirty) im.instanceMatrix.needsUpdate = true;
     }
 
-    // ---- bots crack open supply caches they bump into (humans use interact)
+    // ---- bots crack open supply caches they bump into, then vacuum up the loot
     for (const p of host.players) {
       if (!p.isBot || !p.alive || this.blocksControl(p)) continue;
       const ci = this.nearestChest(p, 2.4);
-      if (ci >= 0) this.openChest(ci, p);
+      if (ci >= 0) {
+        this.damageChest(ci, 40, p);
+        continue;
+      }
+      const li = this.nearestLoot(p, 2.8);
+      if (li >= 0) this.pickupLoot(li, p);
+    }
+
+    // ---- chest hit cooldowns
+    for (let i = 0; i < this.chestCd.length; i++) {
+      if (this.chestCd[i] > 0) this.chestCd[i] -= dt;
+    }
+
+    // ---- ground loot: scatter physics, 30s despawn, instanced render sync
+    this.updateLoot(dt, time);
+
+    // ---- tactical pings: ttl + beacon sync
+    this.updatePings(dt);
+
+    // ---- thrown bombs: arc, rest on ground, fuse → explosion
+    this.updateBombs(dt);
+
+    // ---- bot waypoints cache (chests + loot) for BotController navigation
+    this.botPointsT -= dt;
+    if (this.botPointsT <= 0) {
+      this.botPointsT = 0.6;
+      this.botPointsCache = this.collectBotPoints();
     }
 
     // ---- zone shrink: 45s cycles, first 7s of each cycle lerps to the next circle
@@ -2328,8 +2476,9 @@ class BattleroyaleMode implements ModeRuntime {
     const cycle = Math.floor(this.zone.t / CYCLE);
     const ct = this.zone.t % CYCLE;
     const targetR = Math.max(14, this.zone.r * Math.pow(0.68, cycle));
-    const targetCX = mapCX + Math.sin(cycle * 2.4) * 55;
-    const targetCZ = mapCZ + Math.cos(cycle * 1.9) * 55;
+    const drift = Math.min(60, this.zone.r * 0.16);
+    const targetCX = mapCX + Math.sin(cycle * 2.4) * drift;
+    const targetCZ = mapCZ + Math.cos(cycle * 1.9) * drift;
     if (ct < SHRINK && (this.zone.nr > targetR + 0.5 || Math.hypot(this.zone.cx - targetCX, this.zone.cz - targetCZ) > 0.5)) {
       const k = Math.min(1, dt / SHRINK * 1.4);
       this.zone.cx += (targetCX - this.zone.cx) * k;
@@ -2379,15 +2528,11 @@ class BattleroyaleMode implements ModeRuntime {
     }
   }
 
-  /** Context interact: loot chest first, then place a build piece. */
+  /** Context interact: pick up ground loot first, then place a build piece. */
   tryInteract(p: Player): boolean {
     if (!p.alive || this.blocksControl(p)) return false;
-    const host = this.host;
-    const chest = this.nearestChest(p, 2.6);
-    if (chest >= 0) {
-      this.openChest(chest, p);
-      return true;
-    }
+    const li = this.nearestLoot(p, 2.5);
+    if (li >= 0 && this.pickupLoot(li, p)) return true;
     return this.tryBuild(p);
   }
 
@@ -2414,6 +2559,69 @@ class BattleroyaleMode implements ModeRuntime {
     return best;
   }
 
+  /** Approximate shot ray vs unopened chests (hitscan weapons + general coverage). */
+  onShotRay(p: Player, weapon: WeaponId): void {
+    // WEAPONS mixes legacy flat defs and WEAPON 2.0 equip defs (stats under .ranged)
+    const def = WEAPONS[weapon as keyof typeof WEAPONS] as
+      | { range?: number; damage?: number; ranged?: { range?: number; damage?: number } }
+      | undefined;
+    const rr = def?.ranged ?? def;
+    if (!rr || (rr.range ?? 0) < 6) return; // melee/gadgets don't crack caches
+    const chests = this.host.mapResult.chests ?? [];
+    if (!chests.length) return;
+    const eye = p.getEyePosition(this.rayOrigin);
+    const dir = p.forward;
+    const range = Math.min(120, rr.range ?? 60);
+    for (let i = 0; i < chests.length; i++) {
+      if (this.opened.has(i)) continue;
+      const c = chests[i];
+      const dx = c[0] - eye.x;
+      const dy = c[1] - eye.y;
+      const dz = c[2] - eye.z;
+      const t = dx * dir.x + dy * dir.y + dz * dir.z;
+      if (t < 0 || t > range) continue;
+      const px = eye.x + dir.x * t;
+      const py = eye.y + dir.y * t;
+      const pz = eye.z + dir.z * t;
+      const ddx = c[0] - px;
+      const ddy = c[1] - py;
+      const ddz = c[2] - pz;
+      if (ddx * ddx + ddy * ddy + ddz * ddz < 2.4) {
+        this.damageChest(i, Math.max(8, (rr.damage ?? 10) * 0.55), p);
+        return;
+      }
+    }
+  }
+
+  /** A live projectile passed near a chest — crack it (rate-limited per chest). */
+  onProjectileNear(pos: THREE.Vector3, owner: Player): void {
+    const chests = this.host.mapResult.chests ?? [];
+    for (let i = 0; i < chests.length; i++) {
+      if (this.opened.has(i) || this.chestCd[i] > 0) continue;
+      const c = chests[i];
+      const dx = c[0] - pos.x;
+      const dy = c[1] - pos.y;
+      const dz = c[2] - pos.z;
+      if (dx * dx + dy * dy + dz * dz < 2.6) {
+        this.damageChest(i, 14, owner);
+        return;
+      }
+    }
+  }
+
+  /** Apply damage to a supply cache; it breaks open and scatters loot at 0 HP. */
+  private damageChest(idx: number, amount: number, p: Player): void {
+    if (this.opened.has(idx) || idx < 0 || idx >= this.chestHp.length) return;
+    if (this.chestCd[idx] > 0) return;
+    this.chestCd[idx] = 0.22;
+    this.chestHp[idx] -= amount;
+    const c = (this.host.mapResult.chests ?? [])[idx];
+    if (c) {
+      this.host.effects.burst(new THREE.Vector3(c[0], c[1] + 0.8, c[2]), 0xff9a3c, { count: 6, speed: 3, size: 0.09, life: 0.3 });
+    }
+    if (this.chestHp[idx] <= 0) this.openChest(idx, p);
+  }
+
   private openChest(idx: number, p: Player): void {
     this.opened.add(idx);
     const chests = this.host.mapResult.chests ?? [];
@@ -2428,16 +2636,466 @@ class BattleroyaleMode implements ModeRuntime {
       glow.instanceMatrix.needsUpdate = true;
     }
     const host = this.host;
-    host.effects.burst(new THREE.Vector3(pos?.[0] ?? 0, (pos?.[1] ?? 0) + 0.8, pos?.[2] ?? 0), 0xffd27a, { count: 26, speed: 5, size: 0.12, life: 0.7 });
+    const at = new THREE.Vector3(pos?.[0] ?? 0, (pos?.[1] ?? 0) + 0.8, pos?.[2] ?? 0);
+    host.effects.burst(at, 0xffd27a, { count: 26, speed: 5, size: 0.12, life: 0.7 });
     host.audio.land();
-    // loot: a main weapon into the weakest slot + resource cache
-    const roll = Math.random();
-    const wid = BR_CHEST_WEAPONS[Math.floor(Math.random() * BR_CHEST_WEAPONS.length)];
-    const slot: 0 | 1 = p.weapon === 'blade' || p.weapon === 'gauntlets' ? 0 : p.secondary === 'blade' || p.secondary === 'gauntlets' ? 1 : roll < 0.5 ? 0 : 1;
-    host.grantWeapon?.(p, wid as import('../../shared/types').WeaponId, slot);
+    // loot scatter: one weapon cache + a chance of a consumable, dropped physically
+    if (pos) {
+      this.spawnWeaponLoot(pos[0], pos[1] + 0.4, pos[2], pos[1] - 0.2);
+      if (Math.random() < 0.42) this.spawnItemLoot(pos[0], pos[1] + 0.4, pos[2], pos[1] - 0.2);
+      if (Math.random() < 0.18) this.spawnItemLoot(pos[0], pos[1] + 0.4, pos[2], pos[1] - 0.2);
+    }
     p.battleRes += 15;
     p.addAbility(35);
-    host.announce(`${p.name} opened a supply cache`, p.isLocal ? '#ffd27a' : '#9bf6ff');
+    host.announce(`${p.name} cracked a supply cache`, p.isLocal ? '#ffd27a' : '#9bf6ff');
+  }
+
+  // ------------------------------------------------------------------ loot
+
+  private rarityOf(weapon: string): number {
+    return BR_WEAPON_RARITY[weapon] ?? 1;
+  }
+
+  private spawnWeaponLoot(x: number, y: number, z: number, restY: number): void {
+    const wid = BR_CHEST_WEAPONS[Math.floor(Math.random() * BR_CHEST_WEAPONS.length)] as WeaponId;
+    this.pushLoot({
+      id: this.lootNextId++,
+      kind: 0,
+      weapon: wid,
+      item: '',
+      rarity: this.rarityOf(wid),
+      x, y, z,
+      vx: (Math.random() - 0.5) * 7,
+      vy: 4 + Math.random() * 4,
+      vz: (Math.random() - 0.5) * 7,
+      age: 0,
+      restY,
+      settled: false,
+    });
+  }
+
+  private spawnItemLoot(x: number, y: number, z: number, restY: number, kind?: BrItemKind): void {
+    const k = kind ?? (['medkit', 'shield', 'bomb'] as BrItemKind[])[Math.floor(Math.random() * 3)];
+    this.pushLoot({
+      id: this.lootNextId++,
+      kind: 1,
+      weapon: '',
+      item: k,
+      rarity: 1,
+      x, y, z,
+      vx: (Math.random() - 0.5) * 6,
+      vy: 3.5 + Math.random() * 3.5,
+      vz: (Math.random() - 0.5) * 6,
+      age: 0,
+      restY,
+      settled: false,
+    });
+  }
+
+  private pushLoot(l: BrLoot): void {
+    if (this.loot.length >= 240) {
+      // evict the oldest entry to keep the instanced mesh bounded
+      let mi = 0;
+      for (let i = 1; i < this.loot.length; i++) if (this.loot[i].id < this.loot[mi].id) mi = i;
+      this.loot.splice(mi, 1);
+    }
+    this.loot.push(l);
+  }
+
+  private nearestLoot(p: Player, maxDist: number): number {
+    const c = p.getChestPosition(this._v);
+    let best = -1;
+    let bestD = maxDist;
+    for (let i = 0; i < this.loot.length; i++) {
+      const l = this.loot[i];
+      const dx = l.x - c.x;
+      const dy = l.y - c.y;
+      const dz = l.z - c.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  private isMeleeWeapon(w: WeaponId | string): boolean {
+    return w === 'blade' || w === 'gauntlets';
+  }
+
+  /** Pick up a ground loot entry for player p. Returns false when the bag is full (item) etc. */
+  private pickupLoot(i: number, p: Player): boolean {
+    const l = this.loot[i];
+    if (!l) return false;
+    if (l.kind === 0) {
+      this.pickupWeapon(p, l);
+    } else {
+      if (!this.addToBag(p, l.item as BrItemKind)) {
+        if (p.isLocal) this.host.announce('BAG FULL — DROP SOMETHING FIRST', '#ff8a7a');
+        return false;
+      }
+      if (p.isLocal) this.host.announce(`${BR_ITEM_NAMES[l.item as BrItemKind]} PICKED UP`, `#${BR_ITEM_COLORS[l.item as BrItemKind].toString(16).padStart(6, '0')}`);
+    }
+    this.loot.splice(i, 1);
+    this.host.effects.burst(this._p.set(l.x, l.y + 0.4, l.z), l.kind === 0 ? BR_RARITY_COLORS[l.rarity] : BR_ITEM_COLORS[l.item as BrItemKind], { count: 10, speed: 3, size: 0.1, life: 0.4 });
+    return true;
+  }
+
+  private pickupWeapon(p: Player, l: BrLoot): void {
+    const wid = l.weapon as WeaponId;
+    // fill the first melee slot; when both slots hold real weapons, swap out the sub
+    let slot: 0 | 1;
+    if (this.isMeleeWeapon(p.weapon)) slot = 0;
+    else if (this.isMeleeWeapon(p.secondary)) slot = 1;
+    else slot = 1;
+    if (slot === 1 && !this.isMeleeWeapon(p.secondary)) {
+      // drop the replaced weapon at the player's feet so it isn't lost
+      const old = p.secondary as WeaponId;
+      this.pushLoot({
+        id: this.lootNextId++,
+        kind: 0,
+        weapon: old,
+        item: '',
+        rarity: this.rarityOf(old),
+        x: p.position.x + (Math.random() - 0.5) * 1.4,
+        y: p.position.y + 0.6,
+        z: p.position.z + (Math.random() - 0.5) * 1.4,
+        vx: (Math.random() - 0.5) * 3,
+        vy: 2.5,
+        vz: (Math.random() - 0.5) * 3,
+        age: 0,
+        restY: p.position.y + 0.35,
+        settled: false,
+      });
+    }
+    this.host.grantWeapon?.(p, wid, slot);
+    const name = WEAPONS[wid as keyof typeof WEAPONS]?.name ?? String(wid);
+    const rn = BR_RARITY_NAMES[Math.max(0, Math.min(3, l.rarity))];
+    if (p.isLocal) this.host.announce(`${name} — ${rn}`, `#${BR_RARITY_COLORS[Math.max(0, Math.min(3, l.rarity))].toString(16).padStart(6, '0')}`);
+    else this.host.announce(`${p.name} picked up ${name} (${rn})`, '#9bf6ff');
+  }
+
+  /** Add an item to the 2-slot bag (stacks same kind up to 3). False when full. */
+  private addToBag(p: Player, kind: BrItemKind): boolean {
+    for (const s of p.battleBag) {
+      if (s && s.k === kind && s.n < 3) {
+        s.n++;
+        return true;
+      }
+    }
+    const empty = p.battleBag.findIndex((s) => s === null);
+    if (empty < 0) return false;
+    p.battleBag[empty] = { k: kind, n: 1 };
+    return true;
+  }
+
+  // ------------------------------------------------------------------ items
+
+  useItem(p: Player, slot: number): void {
+    if (!p.alive || this.blocksControl(p)) return;
+    const s = p.battleBag[slot];
+    if (!s || s.n <= 0) return;
+    const host = this.host;
+    if (s.k === 'medkit') {
+      if (p.health >= p.maxHealth - 0.5) {
+        if (p.isLocal) host.announce('HP ALREADY FULL', '#9bf6ff');
+        return;
+      }
+      p.health = Math.min(p.maxHealth, p.health + 50);
+      if (p.isLocal) host.audio.respawn();
+    } else if (s.k === 'shield') {
+      p.battleShield = Math.min(100, p.battleShield + 50);
+      host.effects.ring(p.chestPosition, 0x6fb8ff, 2, 0.4);
+    } else if (s.k === 'bomb') {
+      this.throwBomb(p);
+    }
+    s.n--;
+    if (s.n <= 0) p.battleBag[slot] = null;
+    if (p.isLocal) host.announce(`${BR_ITEM_NAMES[s.k]} USED`, `#${BR_ITEM_COLORS[s.k].toString(16).padStart(6, '0')}`);
+  }
+
+  dropItem(p: Player, slot: number): void {
+    if (!p.alive || this.blocksControl(p)) return;
+    const s = p.battleBag[slot];
+    if (!s || s.n <= 0) return;
+    const n = s.n;
+    p.battleBag[slot] = null;
+    for (let i = 0; i < Math.min(n, 3); i++) {
+      this.spawnItemLoot(
+        p.position.x + (Math.random() - 0.5) * 2,
+        p.position.y + 0.8,
+        p.position.z + (Math.random() - 0.5) * 2,
+        p.position.y + 0.35,
+        s.k,
+      );
+    }
+    if (p.isLocal) this.host.announce(`${BR_ITEM_NAMES[s.k]} DROPPED`, '#9bf6ff');
+  }
+
+  private throwBomb(p: Player): void {
+    const host = this.host;
+    const chest = p.getChestPosition(this._v);
+    const dir = p.forward;
+    const mesh = new THREE.Mesh(this.bombGeo, this.bombMat);
+    mesh.castShadow = true;
+    host.scene.add(mesh);
+    this.bombs.push({
+      x: chest.x + dir.x * 0.7,
+      y: chest.y + 0.3,
+      z: chest.z + dir.z * 0.7,
+      vx: dir.x * 16,
+      vy: 4.5 + dir.y * 8,
+      vz: dir.z * 16,
+      fuse: BR_BOMB_FUSE,
+      owner: p.id,
+      mesh,
+    });
+    host.effects.burst(chest, 0xffb02e, { count: 8, speed: 3, size: 0.1, life: 0.3 });
+  }
+
+  // ------------------------------------------------------------------ pings
+
+  placePing(p: Player): void {
+    if (!p.alive || this.blocksControl(p)) return;
+    const host = this.host;
+    const eye = p.getEyePosition(this.rayOrigin);
+    const dir = p.forward;
+    const hit = host.physics.raycast(eye, dir, 70, p.collider);
+    const px = hit ? hit.point.x : eye.x + dir.x * 30;
+    const pz = hit ? hit.point.z : eye.z + dir.z * 30;
+    // snap to the ground under the aim point
+    const down = this._v.set(px, (hit ? hit.point.y : eye.y) + 4, pz);
+    const gh = host.physics.raycast(down, this._v2.set(0, -1, 0), 40, null);
+    const gy = gh ? gh.point.y : (hit ? hit.point.y : eye.y - 1);
+    this.pings.push({
+      x: px,
+      y: gy,
+      z: pz,
+      team: p.team,
+      by: p.netKey ?? `bot:${p.id}`,
+      left: BR_PING_TTL,
+    });
+    if (this.pings.length > BR_PING_MAX) this.pings.shift();
+    if (p.isLocal) host.announce('PING SET', '#9be8ff');
+  }
+
+  // ------------------------------------------------------------------ update helpers
+
+  private updateLoot(dt: number, time: number): void {
+    const host = this.host;
+    for (let i = this.loot.length - 1; i >= 0; i--) {
+      const l = this.loot[i];
+      l.age += dt;
+      if (l.age >= BR_LOOT_DESPAWN) {
+        this.loot.splice(i, 1);
+        continue;
+      }
+      if (!l.settled) {
+        l.vy -= 22 * dt;
+        l.x += l.vx * dt;
+        l.y += l.vy * dt;
+        l.z += l.vz * dt;
+        const drag = Math.max(0, 1 - 2.4 * dt);
+        l.vx *= drag;
+        l.vz *= drag;
+        if (l.y <= l.restY) {
+          l.y = l.restY;
+          if (l.vy < -2.5) l.vy = -l.vy * 0.32;
+          else {
+            l.vy = 0;
+            l.settled = true;
+          }
+        }
+      }
+    }
+    void time;
+    // ---- instanced render sync
+    if (!this.loot.length) {
+      if (this.lootMesh) this.lootMesh.count = 0;
+      return;
+    }
+    this.ensureLootMesh();
+    const im = this.lootMesh!;
+    const n = Math.min(this.loot.length, this.lootCap);
+    im.count = n;
+    for (let i = 0; i < n; i++) {
+      const l = this.loot[i];
+      const bob = l.settled ? Math.sin(time * 2.4 + l.id * 1.7) * 0.12 : 0;
+      const sc = (l.kind === 0 ? 0.85 + l.rarity * 0.18 : 0.72) * (1 + Math.sin(time * 3 + l.id) * 0.08);
+      this._e.set(0, time * (l.settled ? 0.8 : 3) + l.id, l.settled ? 0 : time * 2);
+      this._q.setFromEuler(this._e);
+      this._s.setScalar(sc);
+      this._p.set(l.x, l.y + 0.42 + bob, l.z);
+      this._m.compose(this._p, this._q, this._s);
+      im.setMatrixAt(i, this._m);
+      const col = l.kind === 0 ? BR_RARITY_COLORS[Math.max(0, Math.min(3, l.rarity))] : BR_ITEM_COLORS[l.item as BrItemKind];
+      im.setColorAt(i, this._c.setHex(col));
+    }
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    void host;
+  }
+
+  private ensureLootMesh(): void {
+    if (this.lootMesh) return;
+    const geo = new THREE.OctahedronGeometry(0.34, 0);
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35, metalness: 0.45, emissive: 0x222630, emissiveIntensity: 0.7 });
+    const im = new THREE.InstancedMesh(geo, mat, 256);
+    im.count = 0;
+    im.frustumCulled = false;
+    im.userData.mbDynamic = true;
+    this.host.scene.add(im);
+    this.lootMesh = im;
+    this.lootCap = 256;
+  }
+
+  private updatePings(dt: number): void {
+    for (let i = this.pings.length - 1; i >= 0; i--) {
+      this.pings[i].left -= dt;
+      if (this.pings[i].left <= 0) this.pings.splice(i, 1);
+    }
+    // pooled beacon meshes
+    while (this.pingPool.length < this.pings.length) {
+      const m = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.3, 0.55, 34, 10, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0x2fe6ff, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+      );
+      m.position.y = 17;
+      this.pingGroup.add(m);
+      this.pingPool.push(m);
+    }
+    for (let i = 0; i < this.pingPool.length; i++) {
+      const m = this.pingPool[i];
+      const pg = this.pings[i];
+      m.visible = !!pg;
+      if (!pg) continue;
+      m.position.set(pg.x, pg.y + 17, pg.z);
+      const mat = m.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(pg.team === 0 ? 0x2fe6ff : 0xffa42e);
+      mat.opacity = 0.16 + 0.14 * Math.sin(this.host.elapsed * 6 + i) + Math.min(0.2, pg.left * 0.02);
+      const fade = Math.min(1, pg.left / 2);
+      m.scale.set(fade, 1, fade);
+    }
+  }
+
+  private updateBombs(dt: number): void {
+    const host = this.host;
+    const down = this._v2.set(0, -1, 0);
+    for (let i = this.bombs.length - 1; i >= 0; i--) {
+      const b = this.bombs[i];
+      b.fuse -= dt;
+      if (b.fuse <= 0) {
+        this.explodeBomb(b);
+        host.scene.remove(b.mesh);
+        this.bombs.splice(i, 1);
+        continue;
+      }
+      b.vy -= 22 * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.z += b.vz * dt;
+      const drag = Math.max(0, 1 - 0.6 * dt);
+      b.vx *= drag;
+      b.vz *= drag;
+      // rest on terrain
+      this.rayOrigin.set(b.x, b.y + 0.4, b.z);
+      const gh = host.physics.raycast(this.rayOrigin, down, 3.2, null);
+      if (gh && b.y <= gh.point.y + 0.32) {
+        b.y = gh.point.y + 0.32;
+        if (Math.abs(b.vy) > 2) b.vy = -b.vy * 0.3;
+        else {
+          b.vy = 0;
+          b.vx *= 0.6;
+          b.vz *= 0.6;
+        }
+      }
+      b.mesh.position.set(b.x, b.y, b.z);
+      const blink = b.fuse < 0.5 ? (Math.sin(host.elapsed * 30) > 0 ? 1 : 0.25) : 0.7;
+      this.bombMat.emissiveIntensity = blink;
+    }
+  }
+
+  private explodeBomb(b: BrBomb): void {
+    const host = this.host;
+    const owner = host.players.find((p) => p.id === b.owner) ?? null;
+    const R = 6.5;
+    host.effects.burst(new THREE.Vector3(b.x, b.y + 0.4, b.z), 0xffa040, { count: 42, speed: 11, size: 0.2, life: 0.8 });
+    host.effects.ring(new THREE.Vector3(b.x, b.y + 0.3, b.z), 0xff7030, R, 0.5);
+    host.boom?.(b.x, b.y + 0.5, b.z, 0xff7030, R);
+    host.audio.land();
+    for (const p of host.players) {
+      if (!p.alive || p.id === b.owner) continue;
+      const d = Math.hypot(p.position.x - b.x, p.position.z - b.z);
+      if (d > R || Math.abs(p.position.y - b.y) > 7) continue;
+      const fall = 1 - d / R;
+      const dmg = 30 + 80 * fall;
+      const pt = p.chestPosition.clone();
+      host.damagePlayer?.(p, dmg, 'FRAG BOMB', pt);
+      // knockback
+      const kx = (p.position.x - b.x) / Math.max(0.5, d);
+      const kz = (p.position.z - b.z) / Math.max(0.5, d);
+      p.velocity.x += kx * fall * 12;
+      p.velocity.z += kz * fall * 12;
+      p.velocity.y += 4 + fall * 5;
+      p.grounded = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ snapshot / hud helpers
+
+  getLootState(): import('../../shared/net').NetLootState[] | null {
+    if (!this.loot.length) return null;
+    return this.loot.map((l) => ({
+      i: l.id,
+      k: l.kind,
+      w: l.kind === 0 ? l.weapon : undefined,
+      it: l.kind === 1 ? BR_ITEM_KINDS.indexOf(l.item as BrItemKind) : undefined,
+      r: l.rarity,
+      x: l.x,
+      y: l.y,
+      z: l.z,
+    }));
+  }
+
+  getPingState(): import('../../shared/net').NetBrPing[] | null {
+    if (!this.pings.length) return null;
+    return this.pings.map((p) => ({ x: p.x, y: p.y, z: p.z, t: p.team, by: p.by, left: p.left }));
+  }
+
+  getBombState(): import('../../shared/net').NetBrBomb[] | null {
+    if (!this.bombs.length) return null;
+    return this.bombs.map((b) => ({ x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, left: b.fuse }));
+  }
+
+  getZoneState(): { cx: number; cz: number; r: number } | null {
+    const sc = this.host.mapResult.scale || 1;
+    return { cx: this.zone.cx * sc, cz: this.zone.cz * sc, r: this.zone.nr * sc };
+  }
+
+  getLootPrompt(p: Player): string | null {
+    const i = this.nearestLoot(p, 2.6);
+    if (i < 0) return null;
+    const l = this.loot[i];
+    if (l.kind === 0) {
+      const name = WEAPONS[l.weapon as keyof typeof WEAPONS]?.name ?? String(l.weapon);
+      return `${name} · ${BR_RARITY_NAMES[Math.max(0, Math.min(3, l.rarity))]}`;
+    }
+    return `${BR_ITEM_NAMES[l.item as BrItemKind]}${l.item === 'medkit' ? ' +50' : l.item === 'shield' ? ' +50' : ''}`;
+  }
+
+  getBotPoints(): { x: number; z: number }[] | null {
+    return this.botPointsCache;
+  }
+
+  private collectBotPoints(): { x: number; z: number }[] | null {
+    const pts: { x: number; z: number }[] = [];
+    const chests = this.host.mapResult.chests ?? [];
+    for (let i = 0; i < chests.length; i++) {
+      if (!this.opened.has(i)) pts.push({ x: chests[i][0], z: chests[i][2] });
+    }
+    for (const l of this.loot) pts.push({ x: l.x, z: l.z });
+    return pts.length ? pts.slice(0, 240) : null;
   }
 
   private tryBuild(p: Player): boolean {
@@ -2535,6 +3193,26 @@ class BattleroyaleMode implements ModeRuntime {
     }
     this.structMeshes = [];
     this.drops.clear();
+    if (this.lootMesh) {
+      this.lootMesh.removeFromParent();
+      this.lootMesh.geometry.dispose();
+      (this.lootMesh.material as THREE.Material).dispose();
+      this.lootMesh = null;
+    }
+    this.loot.length = 0;
+    for (const m of this.pingPool) {
+      m.removeFromParent();
+      (m.material as THREE.Material).dispose();
+    }
+    this.pingPool = [];
+    this.pings.length = 0;
+    this.pingGroup.removeFromParent();
+    for (const b of this.bombs) {
+      b.mesh.removeFromParent();
+    }
+    this.bombs.length = 0;
+    this.bombGeo.dispose();
+    this.bombMat.dispose();
   }
 }
 

@@ -45,8 +45,11 @@ import { ProjectileSystem, type ProjectileContext } from '../weapons/ProjectileS
 import type {
   NetAbilityState,
   NetBoardEntry,
+  NetBrBomb,
+  NetBrPing,
   NetEvent,
   NetInputMsg,
+  NetLootState,
   NetObjectState,
   NetPlayerState,
   NetGadgetState,
@@ -55,7 +58,7 @@ import type {
   NetSeatInfo,
   NetSnapshot,
 } from '../../shared/net';
-import { NET_EDGE } from '../../shared/net';
+import { NET_EDGE, decodeBrBag, encodeBrBag } from '../../shared/net';
 import { WeaponSystem, type AimInfo, type WeaponContext, type WeaponIntent } from '../weapons/WeaponSystem';
 import { GadgetSystem } from '../weapons/GadgetSystem';
 import { migrateMainId, migrateSubId, isMainId, isSubId, subDef, type MainWeaponId, type SubId } from '../../shared/weapons';
@@ -129,6 +132,29 @@ export interface HudExtra {
   streak?: number;
   radar?: RadarBlip[];
   nametags?: NametagItem[];
+  /** BATTLE ROYALE: inventory panel, item bag, loot prompt and tactical-map data. */
+  br?: BrHudExtra | null;
+}
+
+/** BATTLE ROYALE tactical overview + inventory data for the HUD. */
+export interface BrHudExtra {
+  invOpen: boolean;
+  items: ({ k: string; n: number } | null)[];
+  shield: number;
+  res: number;
+  prompt: string | null;
+  map: {
+    cx: number;
+    cz: number;
+    r: number;
+    /** world-space island radius for minimap scaling */
+    wr: number;
+    /** local player position (minimap self marker) */
+    sx: number;
+    sz: number;
+    dots: { x: number; z: number; team: number; self: boolean; ally: boolean; alive: boolean }[];
+    pings: { x: number; z: number }[];
+  } | null;
 }
 
 export interface HudHost {
@@ -141,6 +167,10 @@ export interface HudHost {
   /** REVIVAL RAIL: HUD rail-picker buttons (no-op outside the select phase). */
   railSelect?(i: number): void;
   railConfirm?(): void;
+  /** BATTLE ROYALE: HUD inventory panel hooks (use/drop bag slot 0|1, toggle panel). */
+  brUseItem?(slot: number): void;
+  brDropItem?(slot: number): void;
+  brToggleInv?(): void;
 }
 
 export interface DamageNumber {
@@ -181,6 +211,9 @@ interface RemoteRuntime {
   railSel: number;
   /** REVIVAL RAIL: guest confirmed the highlighted rail. */
   railConfirm: boolean;
+  /** BATTLE ROYALE: pending item-bag use/drop requests (slot index +1, 0 = none). */
+  useItem: number;
+  dropItem: number;
   /** Scratch objects reused every fixed step (avoids per-step allocations). */
   dir: THREE.Vector3;
   move: MoveIntent;
@@ -202,6 +235,7 @@ interface FrameActions {
   modeCycle: boolean;
   slot1: boolean;
   slot2: boolean;
+  pingPressed: boolean;
   wheel: number;
 }
 
@@ -326,6 +360,8 @@ export class Match {
   killFeed: KillEvent[] = [];
   announcement: { text: string; css: string; until: number } | null = null;
   showScoreboard = false;
+  /** BATTLE ROYALE: inventory panel open (I key / HUD toggle). */
+  brInvOpen = false;
   localAiming = false;
   localCharging = 0;
   sandboxCount = 0;
@@ -527,6 +563,7 @@ export class Match {
         this.weapons.onAnchorRemoved(owner, refund);
         if (owner.isLocal) this.audio.reload();
       },
+      onProjectileStep: (pos, owner) => this.mode.onProjectileNear?.(pos, owner),
     };
     this.projectiles = new ProjectileSystem(this.projCtx, 180);
 
@@ -613,6 +650,7 @@ export class Match {
       finishWithWinner: (team) => this.finishWithWinner(team),
       damagePlayer: (target, amount, label, point) => this.damagePlayer(target, null, amount, label, point),
       grantWeapon: (p, weaponId, slot) => this.grantBattleWeapon(p, weaponId, slot),
+      boom: (x, y, z, color, r) => this.pushNetEvent({ k: 'boom', x, y, z, color, r }),
       say: (who, text) => this.deps.onStorySay?.(who, text),
       storyStage: config.story?.stage,
       storyNg: config.story?.ng === true,
@@ -859,6 +897,8 @@ export class Match {
         idle: 0,
         railSel: -1,
         railConfirm: false,
+        useItem: 0,
+        dropItem: 0,
         dir: new THREE.Vector3(),
         move: { x: 0, y: 0, jumpPressed: false, jumpHeld: false, dashPressed: false, dashHeld: false, slideHeld: false, magnetHeld: false, swingPressed: false, aim: false },
         aim: { dir: new THREE.Vector3(), aimPoint: new THREE.Vector3(), hasAimPoint: false, aiming: false, scoped: false },
@@ -1029,7 +1069,8 @@ export class Match {
       for (const p of this.players) teamCounts[p.team]++;
       for (let i = 0; i < botCount; i++) {
         const spawn = allSpawns.length ? allSpawns[(i * 7) % allSpawns.length] : (sp[i % Math.max(1, sp.length)] ?? this.randomSpawn());
-        const [w1, w2] = pickWeapons(i * 5 + 2, i);
+        // BATTLE ROYALE CPUs drop in melee-only like humans — guns come from chests/loot.
+        const [w1, w2] = ['blade' as WeaponId, 'gauntlets' as WeaponId];
         // team royale: bots reinforce the smaller side; FFA keeps alternating pseudo-teams
         const bt = brTeams ? ((teamCounts[0] <= teamCounts[1] ? 0 : 1) as Team) : ((i % 2) as Team);
         if (brTeams) teamCounts[bt]++;
@@ -1889,7 +1930,11 @@ export class Match {
     rt.fireHeld = !!msg.fh;
     rt.altHeld = !!msg.ah;
     rt.magnetHeld = !!msg.mh;
-    rt.edgeMask |= (num(msg.e) | 0) & 0x7ff;
+    rt.edgeMask |= (num(msg.e) | 0) & 0xfff;
+    const iu = Math.round(num(msg.iu));
+    if (iu === 1 || iu === 2) rt.useItem = iu;
+    const idp = Math.round(num(msg.idp));
+    if (idp === 1 || idp === 2) rt.dropItem = idp;
     const wh = num(msg.wheel) | 0;
     if (wh !== 0) rt.rotateDir = wh > 0 ? 1 : -1;
     rt.lastSeq = num(msg.seq, rt.lastSeq);
@@ -1934,6 +1979,7 @@ export class Match {
       magnetMode: 'attract', rotateDir: 1,
       magnetTarget: null, flash: 0, hit: 0, hitKill: false,
       aiming: false, idle: 0, railSel: -1, railConfirm: false,
+      useItem: 0, dropItem: 0,
       dir: new THREE.Vector3(),
       move: { x: 0, y: 0, jumpPressed: false, jumpHeld: false, dashPressed: false, dashHeld: false, slideHeld: false, magnetHeld: false, swingPressed: false, aim: false },
       aim: { dir: new THREE.Vector3(), aimPoint: new THREE.Vector3(), hasAimPoint: false, aiming: false, scoped: false },
@@ -2107,7 +2153,13 @@ export class Match {
         rr: p.revivalRailGlobal,
         rt: p.revivalPhase === REVIVAL_PHASE.RAIL ? p.revivalT : 0,
         ...(this.modeId === 'battleroyale'
-          ? { brRes: Math.floor(p.battleRes), brPlace: p.battlePlace, brBuild: p.battleBuild }
+          ? {
+              brRes: Math.floor(p.battleRes),
+              brPlace: p.battlePlace,
+              brBuild: p.battleBuild,
+              brIt: encodeBrBag(p.battleBag),
+              brSh: Math.round(p.battleShield),
+            }
           : {}),
       });
       board.push({
@@ -2206,6 +2258,13 @@ export class Match {
       res: this.finished ? this.buildNetResultInfo() : null,
       orb: this.mode.getOrbState?.() ?? null,
       ms: this.mode.getNetState?.() ?? null,
+      ...(this.modeId === 'battleroyale'
+        ? {
+            loot: this.mode.getLootState?.() ?? null,
+            brp: this.mode.getPingState?.() ?? null,
+            brb: this.mode.getBombState?.() ?? null,
+          }
+        : {}),
     };
   }
 
@@ -2239,6 +2298,13 @@ export class Match {
       }
     }
     let dmg = absorbed.remaining;
+    // BATTLE ROYALE shield cell absorbs before health
+    if (dmg > 0 && target.battleShield > 0) {
+      const s = Math.min(target.battleShield, dmg);
+      target.battleShield -= s;
+      dmg -= s;
+      if (s > 0.5) this.effects.ring(target.chestPosition, 0x6fb8ff, 1.4, 0.25);
+    }
     if (dmg <= 0) {
       if (attacker?.isLocal) {
         this.hitMarker = Math.max(this.hitMarker, 0.45);
@@ -2439,6 +2505,8 @@ export class Match {
 
   private onShotFired(player: Player, weapon: WeaponId, charged: boolean): void {
     player.firingKick = 1;
+    // BATTLE ROYALE: gunfire can crack open supply chests (ray approximation; projectiles also report their true path)
+    if (this.modeId === 'battleroyale') this.mode.onShotRay?.(player, weapon);
     // every shot becomes a network event so guests can draw tracers & hear gunfire
     {
       const d = player.forward;
@@ -2525,6 +2593,7 @@ export class Match {
           modeCycle: false,
           slot1: false,
           slot2: false,
+          pingPressed: false,
           wheel: 0,
         }
       : {
@@ -2535,12 +2604,16 @@ export class Match {
           jumpPressed: input.wasPressed('jump'),
           dashPressed: input.wasPressed('dash'),
           abilityPressed: input.wasPressed('ability'),
-          interactPressed: input.wasPressed('interact'),
+          // BATTLE ROYALE: E (magnet key) is the loot-pickup/interact button — the magnet itself is disabled in BR.
+          interactPressed:
+            input.wasPressed('interact') ||
+            (this.modeId === 'battleroyale' && input.wasPressed('magnet')),
           swingPressed: input.wasPressed('swing'),
           viewToggle: input.wasPressed('view'),
           modeCycle: input.wasPressed('magnetMode'),
           slot1: input.wasPressed('weapon1'),
           slot2: input.wasPressed('weapon2'),
+          pingPressed: this.modeId === 'battleroyale' && input.wasPressed('ping'),
           wheel: input.consumeWheel(),
         };
     const sb = {
@@ -2573,6 +2646,15 @@ export class Match {
     if (actions.wheel !== 0) this.rotateDir = actions.wheel > 0 ? 1 : -1;
     if (actions.slot1) this.weapons.switchSlot(this.local, 0);
     if (actions.slot2) this.weapons.switchSlot(this.local, 1);
+    if (actions.pingPressed && this.local.alive) this.mode.placePing?.(this.local);
+    if (this.modeId === 'battleroyale') {
+      if (input.wasKeyPressed('Digit3')) this.brUseItem(0);
+      else if (input.wasKeyPressed('Digit4')) this.brUseItem(1);
+      if (input.wasPressed('inventory')) {
+        this.brInvOpen = !this.brInvOpen;
+        this.audio.uiClick();
+      }
+    }
     // ---- REVIVAL RAIL: rail-selection input for the local player
     if (this.local.revivalPhase === REVIVAL_PHASE.SELECT && !this.localMenuOpen) {
       if (input.wasKeyPressed('Digit1')) {
@@ -2788,7 +2870,8 @@ export class Match {
 
     // ---- local movement
     const mv = this.localMenuOpen ? { x: 0, y: 0 } : input.moveVector();
-    const magRaw = !this.localMenuOpen && local.alive && input.isDown('magnet');
+    // BATTLE ROYALE disables the magnet (E is the pickup/interact key instead)
+    const magRaw = !this.localMenuOpen && local.alive && this.modeId !== 'battleroyale' && input.isDown('magnet');
     const moveIntent = this.localMove;
     moveIntent.x = mv.x;
     moveIntent.y = mv.y;
@@ -2856,6 +2939,7 @@ export class Match {
     bctx.modeObj = this.mode.getModeObject?.() ?? null;
     bctx.convoy = this.mode.getConvoyState?.() ?? null;
     bctx.titan = this.mode.getTitanState?.() ?? null;
+    bctx.brPoints = this.modeId === 'battleroyale' ? this.mode.getBotPoints?.() ?? null : null;
 
     for (const bot of this.bots) {
       const b = bot.player;
@@ -2968,6 +3052,17 @@ export class Match {
       }
       if (mask & NET_EDGE.slot1) this.weapons.switchSlot(rp, 0);
       if (mask & NET_EDGE.slot2) this.weapons.switchSlot(rp, 1);
+      if (rt.useItem) {
+        const s = rt.useItem - 1;
+        rt.useItem = 0;
+        this.mode.useItem?.(rp, s);
+      }
+      if (rt.dropItem) {
+        const s = rt.dropItem - 1;
+        rt.dropItem = 0;
+        this.mode.dropItem?.(rp, s);
+      }
+      if (mask & NET_EDGE.ping) this.mode.placePing?.(rp);
       if (mask & NET_EDGE.interact) {
         if (this.modeId === 'battleroyale' && !(rtarget && !rtarget.spec.fixed)) {
           this.mode.tryInteract?.(rp);
@@ -2998,12 +3093,12 @@ export class Match {
       rmove.dashPressed = !!(mask & NET_EDGE.dash);
       rmove.dashHeld = rt.dashHeld;
       rmove.slideHeld = rt.slideHeld;
-      rmove.magnetHeld = rt.magnetHeld;
+      rmove.magnetHeld = this.modeId === 'battleroyale' ? false : rt.magnetHeld;
       rmove.swingPressed = false;
       rmove.aim = rt.altHeld;
       if (!rpBlocked) stepMovement(rp, rmove, this.moveDeps, dt);
       const rhand = rp.getChestPosition(this.remoteHandV).addScaledVector(rdir, 0.32);
-      if (!rpBlocked) this.magnets.act(rp, rtarget, rt.magnetMode, rt.magnetHeld && !!rtarget, rt.rotateDir, dt, this.time, rhand, this.allyBoost(rp));
+      if (!rpBlocked) this.magnets.act(rp, rtarget, rt.magnetMode, this.modeId !== 'battleroyale' && rt.magnetHeld && !!rtarget, rt.rotateDir, dt, this.time, rhand, this.allyBoost(rp));
       const rwdef = WEAPONS[rp.activeWeapon];
       const rscoped = rwdef.id === 'rail' && rt.altHeld;
       const raimHit = this.physics.raycast(rey, rdir, 120, rp.collider);
@@ -3234,6 +3329,40 @@ export class Match {
 
   private onTimeUp(): void {
     if (this.finished) return;
+    if (this.modeId === 'battleroyale') {
+      // time limit reached: standings decided by kill count (score breaks ties)
+      if (this.config.battle?.teams === true) {
+        const kills: [number, number] = [0, 0];
+        const score: [number, number] = [0, 0];
+        for (const p of this.players) {
+          kills[p.team] += p.stats.kills;
+          score[p.team] += p.stats.score;
+        }
+        if (kills[0] !== kills[1]) this.winnerOverride = kills[0] > kills[1] ? 0 : 1;
+        else if (score[0] !== score[1]) this.winnerOverride = score[0] > score[1] ? 0 : 1;
+        this.announce('TIME — KILL COUNT DECIDES', '#ffd27a');
+        this.finish(false);
+        return;
+      }
+      let best: Player | null = null;
+      let tie = false;
+      for (const p of this.players) {
+        if (!best) {
+          best = p;
+          continue;
+        }
+        if (p.stats.kills > best.stats.kills || (p.stats.kills === best.stats.kills && p.stats.score > best.stats.score)) {
+          best = p;
+          tie = false;
+        } else if (p.stats.kills === best.stats.kills && p.stats.score === best.stats.score) {
+          tie = true;
+        }
+      }
+      this.brWinnerId = best && !tie ? best.id : null;
+      this.announce('TIME — KILL COUNT DECIDES', '#ffd27a');
+      this.finishWithWinner(0);
+      return;
+    }
     if (this.modeId === 'story' || this.modeId === 'rush' || this.modeId === 'survival' || this.modeId === 'trial') {
       // campaign/challenge modes fail on timeout (the mode itself calls finishWithWinner(0) on clear)
       this.finishWithWinner(1);
@@ -3602,7 +3731,58 @@ export class Match {
       streak: this.streaks.get(this.local.id) ?? 0,
       radar,
       nametags,
+      br: this.modeId === 'battleroyale' ? this.buildBrHud() : null,
     };
+  }
+
+  /** BATTLE ROYALE HUD payload: local bag + nearest loot label + tactical map dots. */
+  private buildBrHud(): BrHudExtra {
+    const p = this.local;
+    const zs = this.mode.getZoneState?.() ?? null;
+    const mapDots: { x: number; z: number; team: number; self: boolean; ally: boolean; alive: boolean }[] = [];
+    for (const q of this.players) {
+      if (q === p) continue;
+      mapDots.push({
+        x: q.position.x,
+        z: q.position.z,
+        team: q.team,
+        self: false,
+        ally: !this.isEnemy(p, q),
+        alive: q.alive,
+      });
+    }
+    const pings = (this.mode.getPingState?.() ?? []).map((pg) => ({ x: pg.x, z: pg.z }));
+    const b = this.built.result.bounds;
+    const bcx = (b.minX + b.maxX) / 2;
+    const bcz = (b.minZ + b.maxZ) / 2;
+    const wr = Math.max(Math.abs(b.maxX - bcx), Math.abs(b.minX - bcx), Math.abs(b.maxZ - bcz), Math.abs(b.minZ - bcz));
+    const mkMap = (cx: number, cz: number, r: number) => ({ cx, cz, r, wr, sx: p.position.x, sz: p.position.z, dots: mapDots, pings });
+    return {
+      invOpen: this.brInvOpen,
+      items: p.battleBag.map((s) => (s ? { k: s.k, n: s.n } : null)),
+      shield: Math.round(p.battleShield),
+      res: Math.floor(p.battleRes),
+      prompt: this.mode.getLootPrompt?.(p) ?? null,
+      map: zs ? mkMap(zs.cx, zs.cz, zs.r) : mkMap(bcx, bcz, wr),
+    };
+  }
+
+  /** HUD inventory buttons: use / drop item bag slot (0|1). */
+  brUseItem(slot: number): void {
+    if (this.modeId !== 'battleroyale' || !this.local.alive) return;
+    this.mode.useItem?.(this.local, slot);
+  }
+
+  brDropItem(slot: number): void {
+    if (this.modeId !== 'battleroyale' || !this.local.alive) return;
+    this.mode.dropItem?.(this.local, slot);
+  }
+
+  /** HUD inventory toggle (also bound to the inventory key). */
+  brToggleInv(): void {
+    if (this.modeId !== 'battleroyale') return;
+    this.brInvOpen = !this.brInvOpen;
+    this.audio.uiClick();
   }
 
   /** Convert a world position to screen-space pixels (for damage numbers). */

@@ -32,6 +32,8 @@ export interface OnlineLobbyState {
   createFillBots: boolean;
   /** BATTLE ROYALE entry: pre-select this mode for the next created room. */
   presetMode?: OnlineModeId;
+  /** BATTLE ROYALE auto-matchmaking already fired (quickJoin → join or host a BR room). */
+  brAutoJoin?: boolean;
 }
 
 const CHAT_DRAFT_PREFIX = 'mb_chat_draft_';
@@ -240,6 +242,22 @@ export class OnlineLobbyView {
       this.switchTo(want, room);
     }
     this.updateHeader(room);
+    // BATTLE ROYALE one-click matchmaking: the mode button drops straight into
+    // quickJoin — the server joins an open public BR lobby (or a live match
+    // with seats left) or auto-creates a 99-player room; the 60 s lobby timer
+    // then starts the battle for everyone.
+    if (room && this.state.presetMode === 'battleroyale') this.state.presetMode = undefined;
+    if (
+      !room &&
+      this.state.presetMode === 'battleroyale' &&
+      !this.state.brAutoJoin &&
+      net.connected &&
+      !this.state.busy
+    ) {
+      this.state.brAutoJoin = true;
+      const a = this.ctx.actions;
+      net.quickJoin(a.onlineName(), a.onlineLoadout(), 'battleroyale');
+    }
     if (room) this.updateRoom(room);
     else this.updateEntry();
   }
@@ -1152,7 +1170,7 @@ export class OnlineLobbyView {
     const brTeams = isBR && room.config.brTeams === true;
     const teamBar = this.root.querySelector<HTMLElement>('.ol-team-bar');
     if (teamBar) {
-      teamBar.hidden = isBR && !brTeams;
+      teamBar.hidden = !isHost || (isBR && !brTeams);
       for (const b of [...teamBar.querySelectorAll<HTMLButtonElement>('.ol-team-btn')]) {
         const t = b.dataset.team ?? 'auto';
         const cur = String(me?.teamPref ?? 'auto');

@@ -3926,17 +3926,73 @@ const buildKitMap = (id: string, b: MapBuilder, disposables: (THREE.Material | T
 // BATTLE ROYALE — vast island: rolling terrain, dense city district, wilderness
 // ===========================================================================
 
-const BR_W = 210; // half-extent X — the island is elongated along Z
-const BR_L = 380; // half-extent Z
-const BR_TERRAIN_CELLS_X = 72;
-const BR_TERRAIN_CELLS_Z = 128;
+const BR_R = 330; // island radius — a true CIRCLE, much larger than the old elongated slab
+const BR_GRID = 110; // heightfield cells per side
+const BR_SPAN = (BR_R + 30) * 2; // grid covers the island plus a sea margin
 
-/** Smooth rolling height function shared by the visual mesh, physics heightfield and prop placement. */
-const brHeight = (x: number, z: number): number =>
-  5.2 * Math.sin(x * 0.008 + 1.3) * Math.cos(z * 0.009 - 0.4) +
-  3.1 * Math.sin(x * 0.021 - 0.7) * Math.sin(z * 0.017 + 0.5) +
-  1.6 * Math.sin(x * 0.043 + z * 0.031 + 2.1) +
-  0.8 * Math.sin(x * 0.09 - z * 0.07);
+const _brSS = (a: number, b: number, x: number): number => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+const _brLerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+const _brGauss = (x: number, z: number, hx: number, hz: number, amp: number, sig: number): number => {
+  const dx = x - hx;
+  const dz = z - hz;
+  return amp * Math.exp(-(dx * dx + dz * dz) / (2 * sig * sig));
+};
+
+/** Landmark anchors for the rebuilt island. */
+const BR_CASTLE = { x: -185, z: -165 };
+const BR_PLAZA = { x: 0, z: 0 };
+
+/** Named hills (gaussian mounds) — castle sits on the biggest one. */
+const BR_HILLS: { x: number; z: number; amp: number; sig: number }[] = [
+  { x: BR_CASTLE.x, z: BR_CASTLE.z, amp: 34, sig: 52 },
+  { x: 165, z: -195, amp: 30, sig: 56 },
+  { x: -60, z: 205, amp: 26, sig: 50 },
+  { x: 235, z: 55, amp: 24, sig: 46 },
+  { x: -275, z: 30, amp: 22, sig: 44 },
+  { x: 60, z: -275, amp: 20, sig: 48 },
+];
+
+/** Meandering river polyline (north → south), carved below the waterline. */
+const BR_RIVER: [number, number][] = (() => {
+  const pts: [number, number][] = [];
+  for (let i = 0; i <= 44; i++) {
+    const z = -BR_R + 36 + (i / 44) * (BR_R * 2 - 72);
+    const x = -30 + 105 * Math.sin(z * 0.011 + 0.6) + 44 * Math.sin(z * 0.029 + 2.2);
+    pts.push([x, z]);
+  }
+  return pts;
+})();
+const brRiverDist = (x: number, z: number): number => {
+  let best = Infinity;
+  for (let i = 0; i < BR_RIVER.length - 1; i++) {
+    const ax = BR_RIVER[i][0];
+    const az = BR_RIVER[i][1];
+    const abx = BR_RIVER[i + 1][0] - ax;
+    const abz = BR_RIVER[i + 1][1] - az;
+    const len2 = abx * abx + abz * abz || 1;
+    const t = Math.min(1, Math.max(0, ((x - ax) * abx + (z - az) * abz) / len2));
+    const dx = x - (ax + abx * t);
+    const dz = z - (az + abz * t);
+    const d = dx * dx + dz * dz;
+    if (d < best) best = d;
+  }
+  return Math.sqrt(best);
+};
+const brRiverHalf = (x: number, z: number): number => 12 + 5 * Math.sin(x * 0.045 + z * 0.031);
+
+/** Rolling base height (before flats / river / coastline). */
+const brBaseHeight = (x: number, z: number): number => {
+  let h =
+    4.4 * Math.sin(x * 0.0075 + 1.3) * Math.cos(z * 0.0085 - 0.4) +
+    2.8 * Math.sin(x * 0.019 - 0.7) * Math.sin(z * 0.016 + 0.5) +
+    1.5 * Math.sin(x * 0.04 + z * 0.028 + 2.1) +
+    0.7 * Math.sin(x * 0.085 - z * 0.065);
+  for (const hl of BR_HILLS) h += _brGauss(x, z, hl.x, hl.z, hl.amp, hl.sig);
+  return h;
+};
 
 const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[], dropCount: number): void => {
   let seed = 1234567;
@@ -3947,20 +4003,23 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
   const randRange = (lo: number, hi: number) => lo + rand() * (hi - lo);
 
   // ---- terrain: visual grid + matching Rapier heightfield -------------------
-  const nx = BR_TERRAIN_CELLS_X;
-  const nz = BR_TERRAIN_CELLS_Z;
+  const nx = BR_GRID;
+  const nz = BR_GRID;
   const cvx = nx + 1;
   const cvz = nz + 1;
-  const spanX = BR_W * 2;
-  const spanZ = BR_L * 2;
-  // flattening masks: central plaza + the two home bases get level pads
+  const spanX = BR_SPAN;
+  const spanZ = BR_SPAN;
+  const halfSpan = BR_SPAN / 2;
+  // flattening masks: central plaza, castle plateau, two wilderness camps
+  const castlePlateauH = brBaseHeight(BR_CASTLE.x, BR_CASTLE.z);
   const flatSpots: { x: number; z: number; r: number; h: number }[] = [
-    { x: 0, z: 0, r: 46, h: brHeight(0, 0) },
-    { x: 0, z: -(BR_L - 52), r: 40, h: brHeight(0, -(BR_L - 52)) },
-    { x: 0, z: BR_L - 52, r: 40, h: brHeight(0, BR_L - 52) },
+    { x: BR_PLAZA.x, z: BR_PLAZA.z, r: 54, h: brBaseHeight(BR_PLAZA.x, BR_PLAZA.z) },
+    { x: BR_CASTLE.x, z: BR_CASTLE.z, r: 62, h: castlePlateauH },
+    { x: -40, z: 120, r: 30, h: brBaseHeight(-40, 120) },
+    { x: 150, z: 140, r: 30, h: brBaseHeight(150, 140) },
   ];
   const brH = (x: number, z: number): number => {
-    let h = brHeight(x, z);
+    let h = brBaseHeight(x, z);
     for (const f of flatSpots) {
       const d = Math.hypot(x - f.x, z - f.z);
       if (d < f.r) {
@@ -3968,15 +4027,30 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
         h = h * (1 - t) + f.h * t;
       }
     }
+    // river carve — dips below the waterline through every district
+    const rd = brRiverDist(x, z);
+    const rw = brRiverHalf(x, z);
+    if (rd < rw + 10) {
+      const carve = rd < rw ? 1 - rd / rw : (1 - (rd - rw) / 10) * 0.35;
+      h -= 9 * carve;
+    }
+    // coastline: island falls away into the sea (kill plane catches swimmers)
+    const r = Math.hypot(x, z);
+    const t = _brSS(BR_R - 20, BR_R - 5, r);
+    h = _brLerp(h, -34, t);
     return h;
   };
   const inFlat = (x: number, z: number): boolean =>
-    flatSpots.some((f) => Math.hypot(x - f.x, z - f.z) < f.r * 0.9);
+    flatSpots.some((f) => Math.hypot(x - f.x, z - f.z) < f.r * 0.92);
+  const inRiver = (x: number, z: number): boolean => brRiverDist(x, z) < brRiverHalf(x, z) + 14;
+  const inIsland = (x: number, z: number, margin = 14): boolean => Math.hypot(x, z) < BR_R - margin;
+  const inCity = (x: number, z: number): boolean => x > 30 && x < 275 && z > -165 && z < 175 && Math.hypot(x, z) < BR_R - 16;
+  const inCastle = (x: number, z: number): boolean => Math.hypot(x - BR_CASTLE.x, z - BR_CASTLE.z) < 78;
   const heights = new Float32Array(cvx * cvz); // row-major [z][x]
   for (let j = 0; j < cvz; j++) {
     for (let i = 0; i < cvx; i++) {
-      const x = -BR_W + (i / nx) * spanX;
-      const z = -BR_L + (j / nz) * spanZ;
+      const x = -halfSpan + (i / nx) * spanX;
+      const z = -halfSpan + (j / nz) * spanZ;
       heights[j * cvx + i] = brH(x, z);
     }
   }
@@ -3990,15 +4064,15 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
   const cDirt = new THREE.Color(0x8a6a42);
   const cRock = new THREE.Color(0x6a6a72);
   const cSand = new THREE.Color(0xc2b078);
-  // city district occupies the east-central band — tint its ground darker asphalt
-  const inCity = (x: number, z: number) => x > -10 && x < 185 && z > -80 && z < 185;
+  const cWetSand = new THREE.Color(0x9a8a62);
+  const cSeaFloor = new THREE.Color(0x2e4a44);
   for (let i = 0; i < pos.count; i++) {
     const lx = pos.getX(i);
     const lz = pos.getZ(i);
     const gx = lx;
     const gz = lz;
-    const gi = Math.min(nx, Math.max(0, Math.round(((gx + BR_W) / spanX) * nx)));
-    const gj = Math.min(nz, Math.max(0, Math.round(((gz + BR_L) / spanZ) * nz)));
+    const gi = Math.min(nx, Math.max(0, Math.round(((gx + halfSpan) / spanX) * nx)));
+    const gj = Math.min(nz, Math.max(0, Math.round(((gz + halfSpan) / spanZ) * nz)));
     const h = heights[gj * cvx + gi];
     pos.setY(i, h);
     const hl = heights[gj * cvx + Math.max(0, gi - 1)];
@@ -4007,12 +4081,19 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
     const hu = heights[Math.min(nz, gj + 1) * cvx + gi];
     const slope = Math.sqrt((hr - hl) * (hr - hl) + (hu - hd) * (hu - hd)) / (((spanX / nx) + (spanZ / nz)) * 0.5);
     const patch = Math.sin(gx * 0.05 + gz * 0.043) * Math.cos(gx * 0.031 - gz * 0.06);
-    if (inCity(gx, gz)) {
+    const rd = brRiverDist(gx, gz);
+    const rw = brRiverHalf(gx, gz);
+    if (h < -10) {
+      col.copy(cSeaFloor).offsetHSL(0, 0, patch * 0.02);
+    } else if (h < -1.2) {
+      col.copy(cWetSand);
+    } else if (rd < rw + 7 || h < 0.6) {
+      // river banks + beach ring
+      col.copy(rd < rw ? cWetSand : cSand).offsetHSL(0, 0, patch * 0.03);
+    } else if (inCity(gx, gz)) {
       col.setHex(0x3c4048).offsetHSL(0, 0, patch * 0.02);
-    } else if (slope > 0.55) {
+    } else if (slope > 0.6) {
       col.copy(cRock).offsetHSL(0, 0, patch * 0.03);
-    } else if (h < -2.5) {
-      col.copy(cSand);
     } else {
       col.copy(patch > 0.15 ? cGrass2 : cGrass).offsetHSL(0, 0, patch * 0.04);
       if (patch < -0.55) col.lerp(cDirt, 0.55);
@@ -4033,56 +4114,61 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
   const pheights = new Float32Array(cvx * cvz);
   for (let i = 0; i < cvx; i++) for (let j = 0; j < cvz; j++) pheights[i * cvz + j] = heights[j * cvx + i];
   b.physics.addHeightfield(0, 0, 0, nz, nx, pheights, spanX, 1, spanZ);
-  b.setBounds(BR_W, BR_L);
+  b.setBounds(BR_R + 8, BR_R + 8);
   b.result.killY = -22;
 
-  // invisible boundary walls so nobody leaves the island
-  const wallH = 30;
-  const mkWall = (cx: number, cz: number, hx: number, hz: number) => {
-    b.staticBox(cx, wallH / 2 - 4, cz, hx, wallH / 2 + 4, hz);
-    const m = new THREE.Mesh(new THREE.BoxGeometry(hx * 2, wallH, hz * 2), b.mats.darkMetal);
-    m.position.set(cx, wallH / 2 - 4, cz);
-    m.visible = false;
-    b.root.add(m);
+  // ---- OCEAN: the island sits in a sea — cliff edge drops into it -----------
+  const oceanMat = new THREE.MeshStandardMaterial({ color: 0x16405e, roughness: 0.55, metalness: 0.25, transparent: true, opacity: 0.94 });
+  disposables.push(oceanMat);
+  const ocean = new THREE.Mesh(new THREE.PlaneGeometry(2200, 2200), oceanMat);
+  ocean.rotation.x = -Math.PI / 2;
+  ocean.position.y = -1.4;
+  ocean.userData.mbStatic = true;
+  ocean.receiveShadow = true;
+  b.root.add(ocean);
+  const oceanPrev = b.result.update;
+  b.result.update = (dt, elapsed) => {
+    oceanPrev?.(dt, elapsed);
+    oceanMat.opacity = 0.9 + Math.sin(elapsed * 0.7) * 0.04;
   };
-  mkWall(0, -BR_L - 1, BR_W + 2, 1);
-  mkWall(0, BR_L + 1, BR_W + 2, 1);
-  mkWall(-BR_W - 1, 0, 1, BR_L + 2);
-  mkWall(BR_W + 1, 0, 1, BR_L + 2);
 
   // distant mountain silhouettes (visual only, outside the playfield)
   const mtnMat = new THREE.MeshStandardMaterial({ color: 0x2c3a4a, roughness: 1, flatShading: true });
   disposables.push(mtnMat);
-  for (let i = 0; i < 26; i++) {
-    const a = (i / 26) * Math.PI * 2 + rand() * 0.2;
-    const r = Math.max(BR_W, BR_L) + randRange(60, 200);
-    const h = randRange(60, 190);
-    const rad = randRange(50, 110);
+  for (let i = 0; i < 30; i++) {
+    const a = (i / 30) * Math.PI * 2 + rand() * 0.2;
+    const r = BR_R + randRange(80, 260);
+    const h = randRange(70, 210);
+    const rad = randRange(55, 120);
     const m = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 7), mtnMat);
-    m.position.set(Math.cos(a) * r, h / 2 - 30, Math.sin(a) * r);
+    m.position.set(Math.cos(a) * r, h / 2 - 40, Math.sin(a) * r);
     m.rotation.y = rand() * Math.PI;
     b.root.add(m);
   }
 
-  // ---- CITY DISTRICT: street grid of buildings ------------------------------
-  // district rect: x ~15..175, z -55..175 ; blocks 34m pitch, streets ~13m
-  const cityBuildings: { x: number; z: number; w: number; d: number; h: number; tower: boolean }[] = [];
-  const bx0 = 16;
-  const bz0 = -52;
-  const cell = 34;
+  // ---- CITY DISTRICT: street grid — solid towers + ENTERABLE hall blocks ----
+  // District: x ~55..265, z -140..165 on the east side. ~40% of buildings are
+  // hollow halls you can walk into (door gap + interior), the rest are solid.
+  const cityBuildings: { x: number; z: number; w: number; d: number; h: number; tower: boolean; hall: boolean }[] = [];
+  const hallCenters: { x: number; z: number; w: number; d: number }[] = [];
+  const bx0 = 62;
+  const bz0 = -138;
+  const cell = 40;
   for (let gx = 0; gx < 5; gx++) {
-    for (let gz = 0; gz < 7; gz++) {
-      const cx = bx0 + gx * cell + randRange(-3, 3);
-      const cz = bz0 + gz * cell + randRange(-3, 3);
-      const w = randRange(13, 21);
-      const d = randRange(13, 21);
-      const dcx = cx - 92;
-      const dcz = cz - 62;
-      const tower = Math.hypot(dcx, dcz) < 70 && rand() < 0.6;
-      const h = tower ? randRange(34, 58) : randRange(9, 26);
-      cityBuildings.push({ x: cx, z: cz, w, d, h, tower });
-      // occasionally a second smaller annex
-      if (!tower && rand() < 0.3) {
+    for (let gz = 0; gz < 8; gz++) {
+      const cx = bx0 + gx * cell + randRange(-4, 4);
+      const cz = bz0 + gz * cell + randRange(-4, 4);
+      if (!inIsland(cx, cz, 30) || inRiver(cx, cz) || inCastle(cx, cz)) continue;
+      const w = randRange(14, 22);
+      const d = randRange(14, 22);
+      const dcx = cx - 165;
+      const dcz = cz + 15;
+      const tower = Math.hypot(dcx, dcz) < 75 && rand() < 0.55;
+      const hall = !tower && rand() < 0.45;
+      const h = tower ? randRange(30, 52) : hall ? randRange(7, 11) : randRange(10, 26);
+      cityBuildings.push({ x: cx, z: cz, w, d, h, tower, hall });
+      if (hall) hallCenters.push({ x: cx, z: cz, w, d });
+      if (!tower && !hall && rand() < 0.3) {
         cityBuildings.push({
           x: cx + randRange(-8, 8),
           z: cz + randRange(-8, 8),
@@ -4090,17 +4176,48 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
           d: randRange(7, 11),
           h: randRange(5, 12),
           tower: false,
+          hall: false,
         });
       }
     }
   }
   const winMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false });
   disposables.push(winMat);
+  // instanced window strips — one draw call for the whole district
+  const winGeo = new THREE.BoxGeometry(1, 0.5, 0.12);
+  const winPts: { x: number; y: number; z: number; w: number; ry: number }[] = [];
+  const _mq = new THREE.Quaternion();
+  const _me = new THREE.Euler();
+  const _mv = new THREE.Vector3();
+  const _ms = new THREE.Vector3();
+  const _mm = new THREE.Matrix4();
   for (const bd of cityBuildings) {
     const gy = brH(bd.x, bd.z);
-    const mat = bd.tower ? b.mats.darkMetal : rand() < 0.5 ? b.mats.panelDark : b.mats.panelLight;
-    b.box(bd.w, bd.h, bd.d, bd.x, gy + bd.h / 2, bd.z, mat, { rounded: 0.15, collide: true });
-    // roof cap + antenna on towers
+    const wallMat = bd.tower ? b.mats.darkMetal : rand() < 0.5 ? b.mats.panelDark : b.mats.panelLight;
+    if (bd.hall) {
+      // ENTERABLE HALL: 4 walls (door gap on the south/+z face) + walkable roof.
+      // Interior floor is the terrain itself; a loot chest spawns inside.
+      const t = 0.7;
+      const doorW = 3.6;
+      b.box(bd.w, bd.h, t, bd.x, gy + bd.h / 2, bd.z - bd.d / 2 + t / 2, wallMat, { rounded: 0.08 });
+      b.box(t, bd.h, bd.d, bd.x - bd.w / 2 + t / 2, gy + bd.h / 2, bd.z, wallMat, { rounded: 0.08 });
+      b.box(t, bd.h, bd.d, bd.x + bd.w / 2 - t / 2, gy + bd.h / 2, bd.z, wallMat, { rounded: 0.08 });
+      const segW = (bd.w - doorW) / 2;
+      b.box(segW, bd.h, t, bd.x - doorW / 2 - segW / 2, gy + bd.h / 2, bd.z + bd.d / 2 - t / 2, wallMat, { rounded: 0.08 });
+      b.box(segW, bd.h, t, bd.x + doorW / 2 + segW / 2, gy + bd.h / 2, bd.z + bd.d / 2 - t / 2, wallMat, { rounded: 0.08 });
+      // lintel above the door
+      b.box(doorW + 0.4, bd.h - 3.4, t, bd.x, gy + 3.4 + (bd.h - 3.4) / 2, bd.z + bd.d / 2 - t / 2, wallMat, { rounded: 0.05 });
+      // roof slab — climbable via the grind rail placed later
+      b.box(bd.w + 0.7, 0.7, bd.d + 0.7, bd.x, gy + bd.h + 0.35, bd.z, b.mats.steel, { rounded: 0.1 });
+      // interior light strip so the inside reads at a glance
+      const inner = new THREE.Mesh(new THREE.BoxGeometry(bd.w * 0.5, 0.1, bd.d * 0.5), winMat);
+      inner.position.set(bd.x, gy + bd.h - 0.4, bd.z);
+      inner.userData.mbStatic = true;
+      inner.castShadow = false;
+      b.root.add(inner);
+      continue;
+    }
+    b.box(bd.w, bd.h, bd.d, bd.x, gy + bd.h / 2, bd.z, wallMat, { rounded: 0.15, collide: true });
     b.box(bd.w + 0.5, 0.5, bd.d + 0.5, bd.x, gy + bd.h + 0.2, bd.z, b.mats.steel, { rounded: 0.08, collide: false });
     if (bd.tower) {
       b.cyl(0.12, 0.2, randRange(4, 9), bd.x + bd.w * 0.2, gy + bd.h + 3, bd.z - bd.d * 0.15, b.mats.steel, 6);
@@ -4108,24 +4225,18 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
       beacon.position.set(bd.x + bd.w * 0.2, gy + bd.h + randRange(6, 10), bd.z - bd.d * 0.15);
       beacon.userData.mbDynamic = true;
       b.root.add(beacon);
+      // roof access rail — grind up onto the tower roof
+      b.rail([bd.x + bd.w * 0.3, gy + 1.2, bd.z + bd.d / 2 + 6], [bd.x + bd.w * 0.3, gy + bd.h + 0.6, bd.z + bd.d * 0.3]);
     }
-    // emissive window strips on two faces (visual only, merged by bake)
-    const rows = Math.max(2, Math.floor(bd.h / 4));
+    // window strips (visual only) — collected for one instanced draw call
+    const rows = Math.min(6, Math.max(2, Math.floor(bd.h / 5)));
     for (let r = 0; r < rows; r++) {
       if (rand() < 0.35) continue;
-      const wy = gy + 2.4 + r * 3.6;
-      if (wy > gy + bd.h - 1.4) break;
-      const stripW = bd.w * randRange(0.45, 0.8);
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(stripW, 0.5, 0.12), winMat);
-      strip.position.set(bd.x + randRange(-bd.w * 0.15, bd.w * 0.15), wy, bd.z + bd.d / 2 + 0.08);
-      strip.userData.mbStatic = true;
-      strip.castShadow = false;
-      b.root.add(strip);
-      if (rand() < 0.5) {
-        const strip2 = strip.clone();
-        strip2.position.z = bd.z - bd.d / 2 - 0.08;
-        b.root.add(strip2);
-      }
+      const wy = gy + 2.6 + r * 4.4;
+      if (wy > gy + bd.h - 1.6) break;
+      const stripW = bd.w * randRange(0.4, 0.75);
+      winPts.push({ x: bd.x + randRange(-bd.w * 0.12, bd.w * 0.12), y: wy, z: bd.z + bd.d / 2 + 0.09, w: stripW, ry: 0 });
+      if (rand() < 0.5) winPts.push({ x: bd.x + randRange(-bd.w * 0.12, bd.w * 0.12), y: wy, z: bd.z - bd.d / 2 - 0.09, w: stripW, ry: Math.PI });
     }
     // street-level awning / crate clutter
     if (rand() < 0.6) {
@@ -4134,10 +4245,32 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
         b.mats.hazard, { rounded: 0.08 });
     }
   }
+  if (winPts.length) {
+    const wins = new THREE.InstancedMesh(winGeo, winMat, winPts.length);
+    winPts.forEach((p, i) => {
+      _me.set(0, p.ry, 0);
+      _mq.setFromEuler(_me);
+      _mv.set(p.x, p.y, p.z);
+      _ms.set(p.w, 1, 1);
+      _mm.compose(_mv, _mq, _ms);
+      wins.setMatrixAt(i, _mm);
+    });
+    wins.userData.mbStatic = true;
+    wins.castShadow = false;
+    b.root.add(wins);
+  }
+  // grind rails up to the biggest hall roofs
+  for (const hc of hallCenters.slice(0, 6)) {
+    const gy = brH(hc.x, hc.z);
+    const bd = cityBuildings.find((c) => c.hall && Math.abs(c.x - hc.x) < 1 && Math.abs(c.z - hc.z) < 1);
+    if (!bd) continue;
+    b.rail([hc.x + hc.w * 0.25, gy + 1.2, hc.z + hc.d / 2 + 6], [hc.x + hc.w * 0.25, gy + bd.h + 0.7, hc.z + hc.d * 0.2]);
+  }
   // a few destroyed/half buildings for cover variety
-  for (let i = 0; i < 14; i++) {
-    const x = randRange(10, 180);
-    const z = randRange(-55, 175);
+  for (let i = 0; i < 16; i++) {
+    const x = randRange(45, 270);
+    const z = randRange(-150, 165);
+    if (!inIsland(x, z, 24) || inRiver(x, z)) continue;
     const gy = brH(x, z);
     const w = randRange(8, 14);
     const h = randRange(3, 8);
@@ -4153,11 +4286,11 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
   disposables.push(trunkMat, leafMat, leafMat2);
   const treePts: { x: number; y: number; z: number; s: number; m: THREE.Material }[] = [];
   let guard = 0;
-  while (treePts.length < 420 && guard++ < 4000) {
-    const x = randRange(-BR_W + 12, BR_W - 12);
-    const z = randRange(-BR_L + 12, BR_L - 12);
-    if (inCity(x, z) || inFlat(x, z)) continue;
-    if (Math.hypot(x - 92, z - 62) < 50) continue; // keep city clear
+  while (treePts.length < 520 && guard++ < 6000) {
+    const x = randRange(-BR_R + 18, BR_R - 18);
+    const z = randRange(-BR_R + 18, BR_R - 18);
+    if (!inIsland(x, z, 16)) continue;
+    if (inCity(x, z) || inFlat(x, z) || inRiver(x, z) || inCastle(x, z)) continue;
     const h = brH(x, z);
     if (h < -2) continue;
     treePts.push({ x, y: h, z, s: randRange(0.8, 1.9), m: rand() < 0.5 ? leafMat : leafMat2 });
@@ -4197,10 +4330,11 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
   disposables.push(rockMat);
   const rockPts: { x: number; y: number; z: number; s: number }[] = [];
   guard = 0;
-  while (rockPts.length < 140 && guard++ < 2000) {
-    const x = randRange(-BR_W + 10, BR_W - 10);
-    const z = randRange(-BR_L + 10, BR_L - 10);
-    if (Math.hypot(x - 92, z - 62) < 44 || inFlat(x, z)) continue;
+  while (rockPts.length < 170 && guard++ < 2400) {
+    const x = randRange(-BR_R + 14, BR_R - 14);
+    const z = randRange(-BR_R + 14, BR_R - 14);
+    if (!inIsland(x, z, 12)) continue;
+    if (Math.hypot(x - 165, z + 15) < 60 || inFlat(x, z) || inRiver(x, z)) continue;
     const h = brH(x, z);
     if (h < -2.5) continue;
     rockPts.push({ x, y: h, z, s: randRange(0.7, 3.4) });
@@ -4223,21 +4357,32 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
 
   // ---- LOOT CHESTS -----------------------------------------------------------
   const chestSpots: [number, number, number][] = [];
+  // guaranteed chest inside every enterable hall
+  for (const hc of hallCenters) {
+    const gy = brH(hc.x, hc.z);
+    chestSpots.push([hc.x, gy, hc.z]);
+  }
+  // castle + plaza chests
+  chestSpots.push([BR_CASTLE.x, brH(BR_CASTLE.x, BR_CASTLE.z), BR_CASTLE.z]);
+  chestSpots.push([BR_CASTLE.x + 14, brH(BR_CASTLE.x + 14, BR_CASTLE.z + 10), BR_CASTLE.z + 10]);
+  chestSpots.push([BR_PLAZA.x + 8, brH(BR_PLAZA.x + 8, BR_PLAZA.z - 6), BR_PLAZA.z - 6]);
   guard = 0;
-  const wantChests = 56;
-  while (chestSpots.length < wantChests && guard++ < 4000) {
+  const wantChests = 84;
+  while (chestSpots.length < wantChests && guard++ < 6000) {
     let x: number, z: number;
-    if (rand() < 0.62) {
-      x = randRange(10, 180);
-      z = randRange(-60, 175);
+    if (rand() < 0.55) {
+      x = randRange(40, 265);
+      z = randRange(-155, 165);
+      if (!inIsland(x, z, 18)) continue;
     } else {
-      x = randRange(-BR_W + 15, BR_W - 15);
-      z = randRange(-BR_L + 15, BR_L - 15);
-      if (Math.hypot(x - 92, z - 62) < 48 || inFlat(x, z)) continue;
+      x = randRange(-BR_R + 18, BR_R - 18);
+      z = randRange(-BR_R + 18, BR_R - 18);
+      if (!inIsland(x, z, 16)) continue;
+      if (inFlat(x, z) || inRiver(x, z)) continue;
     }
     const h = brH(x, z);
     if (h < -2) continue;
-    if (chestSpots.some((c) => Math.hypot(c[0] - x, c[2] - z) < 9)) continue;
+    if (chestSpots.some((c) => Math.hypot(c[0] - x, c[2] - z) < 7)) continue;
     chestSpots.push([x, h, z]);
   }
   // instanced chest: body + lid + glow core (opened → scaled to 0 by the mode)
@@ -4284,9 +4429,10 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
   const shardSpots: [number, number, number][] = [];
   guard = 0;
   const wantShards = 280;
-  while (shardSpots.length < wantShards && guard++ < 6000) {
-    const x = randRange(-BR_W + 10, BR_W - 10);
-    const z = randRange(-BR_L + 10, BR_L - 10);
+  while (shardSpots.length < wantShards && guard++ < 9000) {
+    const x = randRange(-BR_R + 12, BR_R - 12);
+    const z = randRange(-BR_R + 12, BR_R - 12);
+    if (!inIsland(x, z, 12) || inRiver(x, z)) continue;
     const h = brH(x, z);
     if (h < -2) continue;
     shardSpots.push([x, h + randRange(0.7, 1.6), z]);
@@ -4324,11 +4470,12 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
   // ---- MAGNET CRATES (physics toys) ------------------------------------------
   const crateSpots: [number, number, number][] = [];
   guard = 0;
-  while (crateSpots.length < 36 && guard++ < 2000) {
-    const x = randRange(-BR_W + 20, BR_W - 20);
-    const z = randRange(-BR_L + 20, BR_L - 20);
+  while (crateSpots.length < 48 && guard++ < 3000) {
+    const x = randRange(-BR_R + 18, BR_R - 18);
+    const z = randRange(-BR_R + 18, BR_R - 18);
+    if (!inIsland(x, z, 16)) continue;
     const h = brH(x, z);
-    if (h < -2 || inCity(x, z) || inFlat(x, z)) continue;
+    if (h < -2 || inCity(x, z) || inFlat(x, z) || inRiver(x, z)) continue;
     crateSpots.push([x, h + 0.8, z]);
   }
   for (const c of crateSpots) {
@@ -4344,38 +4491,41 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
   }
 
   // ---- DROP POINTS + SKY BUNDLE RAILS ----------------------------------------
-  // The rail bundle hovers OFF the north edge of the island so the whole rail
-  // trunk reads as a separate sky installation and every descent line slants
-  // south across the stage instead of dropping through the middle of it.
+  // The rail bundle hangs DIRECTLY ABOVE the island centre. All descent lines
+  // share the same sky anchor, so the squad falls as one vertical trunk and
+  // only fans out horizontally during the last stretch (see ModeLogic update).
   const dropPts: { pos: [number, number, number]; a: [number, number, number]; b: [number, number, number] }[] = [];
-  const bundle = { x: -34, y: 188, z: -BR_L - 55 };
+  const bundle = { x: BR_PLAZA.x, y: 195, z: BR_PLAZA.z };
   guard = 0;
-  const minSep = 13;
+  const minSep = 15;
   const edgeBand = (t: number): [number, number] => {
-    // point on the perimeter band of the ellipse-ish island (t in [0,1] → rim→inner)
+    // polar point on the island disc (t in [0,1] → rim→inner ring)
     const a = rand() * Math.PI * 2;
-    const rx = BR_W * (0.66 + 0.3 * t);
-    const rz = BR_L * (0.66 + 0.3 * t);
-    return [Math.cos(a) * rx * randRange(0.92, 1.04), Math.sin(a) * rz * randRange(0.92, 1.04)];
+    const r = BR_R * (0.58 + 0.4 * t) * randRange(0.94, 1.02);
+    return [Math.cos(a) * r, Math.sin(a) * r];
   };
-  while (dropPts.length < dropCount && guard++ < dropCount * 60) {
+  while (dropPts.length < dropCount && guard++ < dropCount * 80) {
     let x: number, z: number;
     if (rand() < 0.72) {
       // edge-biased: most drops hug the coastline / district edges
       [x, z] = edgeBand(rand());
     } else {
-      x = randRange(-BR_W + 26, BR_W - 26);
-      z = randRange(-BR_L + 26, BR_L - 26);
+      const a = rand() * Math.PI * 2;
+      const r = Math.sqrt(rand()) * (BR_R - 45);
+      x = Math.cos(a) * r;
+      z = Math.sin(a) * r;
     }
-    if (x < -BR_W + 14 || x > BR_W - 14 || z < -BR_L + 14 || z > BR_L - 14) continue;
+    if (!inIsland(x, z, 12) || inRiver(x, z)) continue;
     const h = brH(x, z);
     if (h < -2) continue;
+    if (inCastle(x, z) && rand() < 0.6) continue; // castle gets fewer spawn points
     if (dropPts.some((d) => Math.hypot(d.pos[0] - x, d.pos[2] - z) < minSep)) continue;
-    // sky end: tight cluster around the bundle point so all rails share one trunk
+    // sky end: every rail shares the SAME bundle anchor (±3 jitter) so the
+    // lines visually merge into one trunk high above the arena centre
     const a: [number, number, number] = [
-      bundle.x + randRange(-8, 8),
-      bundle.y + randRange(-5, 7),
-      bundle.z + randRange(-8, 8),
+      bundle.x + randRange(-3, 3),
+      bundle.y + randRange(-2, 4),
+      bundle.z + randRange(-3, 3),
     ];
     dropPts.push({ pos: [x, h + 0.15, z], a, b: [x, h + 0.4, z] });
   }
@@ -4421,6 +4571,21 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
   } else {
     mergedCore?.dispose();
     mergedHalo?.dispose();
+  }
+
+  // the shared descent TRUNK: a thick glowing column under the bundle so the
+  // bundled phase reads as one mass dropping vertically before it fans out
+  {
+    const trunkMat = new THREE.MeshBasicMaterial({ color: 0x2fe6ff, transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    disposables.push(trunkMat);
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 4.5, bundle.y - 30, 20, 1, true), trunkMat);
+    trunk.position.set(bundle.x, (bundle.y + 30) / 2, bundle.z);
+    trunk.userData.mbStatic = true;
+    b.root.add(trunk);
+    const trunkCore = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 1.0, bundle.y - 30, 10, 1, true), b.mats.accent);
+    trunkCore.position.copy(trunk.position);
+    trunkCore.userData.mbStatic = true;
+    b.root.add(trunkCore);
   }
 
   // sky bundle anchor: glowing platform + slowly rotating rings at the rail origin
@@ -4499,121 +4664,99 @@ const buildBattleRoyale = (b: MapBuilder, disposables: (THREE.Material | THREE.T
     }
   }
 
-  // ---- HOME BASES: north "APEX SPIRE" & south "CANOPY ROOST" -----------------
-  // Each base: fortified pad, banner, a DISTINCT sniper nest reachable only by
-  // a grind rail from the base core (no climbable path from the field — bullets
-  // still reach the nest). Team-brigade drops bias toward their own half.
-  const buildBase = (side: -1 | 1, kind: 'spire' | 'canopy'): void => {
-    const bz = side * (BR_L - 52);
-    const by = brH(0, bz);
-    const dir = -side; // face the arena centre
-    const accentMat = side < 0 ? b.mats.accent : b.mats.hazard;
-    // base pad + low bastion walls (entrance gap faces the arena)
-    b.disc(30, 0, by + 0.18, bz, 0.5, b.mats.panelDark, 40);
-    for (let i = 0; i < 10; i++) {
-      const a = (i / 10) * Math.PI * 2;
+  // ---- IRONHAVEN CASTLE: walled keep on the west hill ------------------------
+  // Curtain wall ring with a gate facing the plaza, four corner towers, a tall
+  // keep you can climb via grind rails, and a courtyard full of cover.
+  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x7a7468, roughness: 0.92, metalness: 0.05 });
+  disposables.push(stoneMat);
+  {
+    const cx = BR_CASTLE.x;
+    const cz = BR_CASTLE.z;
+    const gy = brH(cx, cz);
+    const wallR = 36;
+    const gateDeg = 52; // gate faces toward the plaza (east-south-east)
+    // curtain wall segments
+    const segs = 18;
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
       const deg = ((a * 180) / Math.PI + 360) % 360;
-      if (Math.abs(deg - (side < 0 ? 90 : 270)) < 20) continue; // gate faces centre (+z north base, -z south base)
-      b.box(8, 3.4, 1.5, Math.cos(a) * 27, by + 1.7, bz + Math.sin(a) * 27,
-        i % 2 ? b.mats.panel : b.mats.panelDark, { rotY: -a + Math.PI / 2, rounded: 0.08 });
+      if (Math.abs(deg - gateDeg) < 14 || Math.abs(deg - gateDeg + 360) < 14) continue;
+      const wx = cx + Math.cos(a) * wallR;
+      const wz = cz + Math.sin(a) * wallR;
+      const wy = brH(wx, wz);
+      b.box(13.5, 7.5, 2.2, wx, wy + 3.4, wz, i % 3 === 0 ? stoneMat : b.mats.panelDark, { rotY: -a + Math.PI / 2, rounded: 0.08 });
+      // crenellation caps
+      if (i % 2 === 0) b.box(4, 1.4, 2.4, wx, wy + 7.6, wz, b.mats.panel, { rotY: -a + Math.PI / 2, rounded: 0.05, collide: false });
     }
-    // banner pylon
-    b.pillar(0, bz + dir * 20, by, 9, 0.7, b.mats.steel, true);
-    const flag = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2, 0.15), accentMat);
-    flag.position.set(1.7, by + 8, bz + dir * 20);
-    flag.userData.mbStatic = true;
-    b.root.add(flag);
-    // supply crates inside the base
-    for (let i = 0; i < 6; i++) {
-      const a = rand() * Math.PI * 2;
-      b.box(1.8, 1.6, 1.8, Math.cos(a) * randRange(10, 22), by + 0.8, bz + Math.sin(a) * randRange(10, 22),
-        b.mats.hazard, { rotY: rand() * Math.PI, rounded: 0.08 });
-    }
-
-    if (kind === 'spire') {
-      // NORTH — APEX SPIRE: lattice mast + crown nest. Access ONLY via grind rail.
-      const mx = -26, mz = bz + dir * 14;
-      const topY = by + 24;
-      // mast legs (4 corner columns) + cross braces
-      for (const [ox, oz] of [[-2.4, -2.4], [2.4, -2.4], [-2.4, 2.4], [2.4, 2.4]]) {
-        b.box(0.7, 24, 0.7, mx + ox, by + 12, mz + oz, b.mats.darkMetal, { rounded: 0.05 });
-      }
-      for (let i = 0; i < 4; i++) {
-        const yy = by + 4 + i * 5;
-        b.box(5.6, 0.5, 0.5, mx, yy, mz - 2.4, b.mats.steel, { collide: false });
-        b.box(5.6, 0.5, 0.5, mx, yy, mz + 2.4, b.mats.steel, { collide: false });
-        b.box(0.5, 0.5, 5.6, mx - 2.4, yy, mz, b.mats.steel, { collide: false });
-        b.box(0.5, 0.5, 5.6, mx + 2.4, yy, mz, b.mats.steel, { collide: false });
-      }
-      // central column (stops below the nest deck — the deck is the cover)
-      b.box(4.5, 21, 4.5, mx, by + 10.5, mz, b.mats.darkMetal, { rounded: 0.1, collide: true });
-      // nest platform ring at the crown
-      b.disc(7.5, mx, topY, mz, 1.1, b.mats.panelDark, 28);
-      b.disc(5.4, mx, topY + 0.12, mz, 0.5, b.mats.panel, 24);
-      // parapet (low wall — bullets over, bodies blocked on 3 sides; gap faces home)
-      const nestGapDeg = side < 0 ? 270 : 90;
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        const deg = ((a * 180) / Math.PI + 360) % 360;
-        if (Math.abs(deg - nestGapDeg) < 26) continue;
-        b.box(3.4, 1.5, 0.5, mx + Math.cos(a) * 6.4, topY + 1.1, mz + Math.sin(a) * 6.4,
-          b.mats.steel, { rotY: -a, rounded: 0.05 });
-      }
-      // antenna + beacon
-      b.cyl(0.1, 0.16, 7, mx, topY + 4, mz, b.mats.steel, 6);
-      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 10), winMat);
-      beacon.position.set(mx, topY + 7.6, mz);
+    // corner towers
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const tx = cx + Math.cos(a) * wallR;
+      const tz = cz + Math.sin(a) * wallR;
+      const ty = brH(tx, tz);
+      b.cyl(4.6, 5.4, 15, tx, ty + 7, tz, b.mats.darkMetal, 8);
+      b.cyl(5.4, 5.4, 1.6, tx, ty + 15, tz, b.mats.steel, 8);
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 10), winMat);
+      beacon.position.set(tx, ty + 16.8, tz);
       beacon.userData.mbDynamic = true;
       b.root.add(beacon);
-      // grind rail: base-side ground → nest rim. The ONLY way up — no stairs,
-      // so enemies can't climb it; bullets still reach the nest.
-      b.rail([mx, by + 1.2, mz - dir * 12], [mx, topY + 0.9, mz - dir * 5]);
-    } else {
-      // SOUTH — CANOPY ROOST: giant rock spire wrapped by a wooden platform nest.
-      const mx = 26, mz = bz - dir * 14;
-      const rockH = 19;
-      const rock = new THREE.Mesh(new THREE.ConeGeometry(9, rockH, 9, 3), rockMat);
-      rock.position.set(mx, by + rockH / 2 - 1, mz);
-      rock.rotation.y = rand() * Math.PI;
-      rock.castShadow = rock.receiveShadow = true;
-      rock.userData.mbStatic = true;
-      b.root.add(rock);
-      b.staticCyl(mx, by + rockH / 2, mz, rockH / 2, 7.5);
-      const topY = by + rockH - 1;
-      // platform nest cantilevered off the rock's shoulder
-      const px = mx - dir * 6, pz = mz;
-      b.box(11, 1.1, 11, px, topY, pz, b.mats.panelDark, { rounded: 0.15 });
-      b.box(8, 0.6, 8, px, topY + 0.2, pz, b.mats.panel, { collide: false, rounded: 0.1 });
-      // rope-bridge look: plank strips + posts
-      for (let i = -2; i <= 2; i++) {
-        b.box(1.4, 0.18, 9.4, px + i * 1.9, topY + 0.75, pz, b.mats.steel, { collide: false });
-      }
-      // low rail on the field-facing side only
-      b.box(9, 1.1, 0.4, px, topY + 1.4, pz + dir * 4.6, b.mats.steel, { collide: false });
-      b.box(0.4, 1.1, 9, px + dir * 4.6, topY + 1.4, pz, b.mats.steel, { collide: false });
-      // glow totem marker
-      const totem = new THREE.Mesh(new THREE.OctahedronGeometry(0.9, 0), winMat);
-      totem.position.set(px, topY + 3.4, pz);
-      totem.userData.mbDynamic = true;
-      b.root.add(totem);
-      // grind rail from the base core up onto the nest (only way up)
-      b.rail([px, by + 1.2, pz - dir * 16], [px, topY + 1.6, pz]);
     }
-    // base spawn pads for team royale (visual + spawn anchors)
-    b.spawn(0, by + 0.4, bz + dir * 8, side < 0 ? Math.PI : 0, side < 0 ? 0 : 1);
-    b.spawn(-8, by + 0.4, bz + dir * 14, side < 0 ? Math.PI : 0, side < 0 ? 0 : 1);
-    b.spawn(8, by + 0.4, bz + dir * 14, side < 0 ? Math.PI : 0, side < 0 ? 0 : 1);
-  };
-  buildBase(-1, 'spire');
-  buildBase(1, 'canopy');
+    // the KEEP — tall central tower, enterable at ground level via arched door
+    const keepW = 20;
+    const keepD = 20;
+    const keepH = 30;
+    const t = 1.1;
+    const doorW = 4;
+    // walls with door gap on the plaza-facing (+x-ish) side
+    b.box(keepW, keepH, t, cx, gy + keepH / 2, cz - keepD / 2 + t / 2, stoneMat, { rounded: 0.1 });
+    b.box(t, keepH, keepD, cx - keepW / 2 + t / 2, gy + keepH / 2, cz, stoneMat, { rounded: 0.1 });
+    b.box(t, keepH, keepD, cx + keepW / 2 - t / 2, gy + keepH / 2, cz, stoneMat, { rounded: 0.1 });
+    const segW = (keepD - doorW) / 2;
+    b.box(t, keepH, segW, cx + keepW / 2 - t / 2, gy + keepH / 2, cz - doorW / 2 - segW / 2, stoneMat, { rounded: 0.1 });
+    b.box(t, keepH, segW, cx + keepW / 2 - t / 2, gy + keepH / 2, cz + doorW / 2 + segW / 2, stoneMat, { rounded: 0.1 });
+    // lintel over keep door
+    b.box(t, keepH - 4, doorW + 0.4, cx + keepW / 2 - t / 2, gy + 4 + (keepH - 4) / 2, cz, stoneMat, { rounded: 0.08 });
+    // keep roof + battlements
+    b.box(keepW + 1.4, 1.2, keepD + 1.4, cx, gy + keepH + 0.6, cz, b.mats.steel, { rounded: 0.12 });
+    for (let i = 0; i < 6; i++) {
+      b.box(2.2, 1.6, 1.2, cx - keepW / 2 + 2 + i * ((keepW - 4) / 5), gy + keepH + 1.8, cz + keepD / 2 + 0.4, b.mats.panel, { collide: false });
+      b.box(2.2, 1.6, 1.2, cx - keepW / 2 + 2 + i * ((keepW - 4) / 5), gy + keepH + 1.8, cz - keepD / 2 - 0.4, b.mats.panel, { collide: false });
+    }
+    // flag spire on the keep roof
+    b.cyl(0.14, 0.2, 9, cx, gy + keepH + 5, cz, b.mats.steel, 6);
+    const cFlag = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.1, 0.16), b.mats.accent);
+    cFlag.position.set(cx + 1.8, gy + keepH + 8, cz);
+    cFlag.userData.mbStatic = true;
+    b.root.add(cFlag);
+    // courtyard clutter: well + supply crates + banners
+    b.cyl(2.2, 2.6, 1.4, cx - 10, gy + 0.7, cz + 8, stoneMat, 10);
+    b.pillar(cx - 10, cz + 8, gy + 1.4, 4.5, 0.35, b.mats.steel, true);
+    for (let i = 0; i < 8; i++) {
+      const a = rand() * Math.PI * 2;
+      const rr = randRange(6, 26);
+      const px = cx + Math.cos(a) * rr;
+      const pz = cz + Math.sin(a) * rr;
+      if (Math.hypot(px - cx, pz - cz) < 12) continue;
+      const py = brH(px, pz);
+      b.box(randRange(1.5, 2.6), randRange(1, 2), randRange(1.5, 2.6),
+        px, py + 0.7, pz, rand() < 0.5 ? b.mats.hazard : b.mats.steel, { rotY: rand() * Math.PI, rounded: 0.08 });
+    }
+    // grind rails: courtyard → keep roof, and wall-walk access
+    b.rail([cx + keepW / 2 + 10, gy + 1.4, cz + 4], [cx + keepW / 2 - 2, gy + keepH + 1.4, cz + 2]);
+    b.rail([cx - wallR - 8, gy + 1.4, cz - wallR * 0.4], [cx - wallR + 1, gy + 9.5, cz - wallR * 0.35]);
+    // castle spawn pads (visual anchors)
+    b.spawn(cx, gy + 0.4, cz + wallR - 6, Math.atan2(-(cx), -(cz)), 0);
+    b.spawn(cx + 8, gy + 0.4, cz + wallR - 12, 0, 0);
+    b.spawn(cx - 8, gy + 0.4, cz + wallR - 12, 0, 0);
+  }
 
   // ---- EXTRA COVER WALLS: blast walls & ruins scattered through the field -----
-  for (let i = 0; i < 52; i++) {
-    const x = randRange(-BR_W + 20, BR_W - 20);
-    const z = randRange(-BR_L + 20, BR_L - 20);
-    if (inCity(x, z)) continue;
-    if (Math.hypot(x, z) < 52) continue; // plaza handles centre
-    if (Math.abs(z) > BR_L - 70 && Math.abs(x) < 60) continue; // keep bases open
+  for (let i = 0; i < 90; i++) {
+    const x = randRange(-BR_R + 22, BR_R - 22);
+    const z = randRange(-BR_R + 22, BR_R - 22);
+    if (!inIsland(x, z, 18)) continue;
+    if (inCity(x, z) || inRiver(x, z) || inCastle(x, z)) continue;
+    if (Math.hypot(x, z) < 56) continue; // plaza handles centre
     const gy = brH(x, z);
     if (gy < -2) continue;
     const len = randRange(6, 14);

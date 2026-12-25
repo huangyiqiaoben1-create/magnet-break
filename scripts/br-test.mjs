@@ -90,15 +90,22 @@ await G(() => {
   const m = window.__magnetBreak.match;
   for (const d of m.mode.drops.values()) { d.t = 0.999; d.dur = 0.01; }
 });
-await sleep(600);
+// headless rAF can be heavily throttled — wait for the sim to actually tick
+try {
+  await page.waitForFunction(() => {
+    const m = window.__magnetBreak.match;
+    const p = m?.local;
+    return !!p && p.position.y > -20 && p.position.y < 60 && !m.mode.blocksControl(p);
+  }, { timeout: 20000, polling: 250 });
+} catch { /* fall through — the checks below report the failure */ }
 check('local landed on terrain', await G(() => {
   const y = window.__magnetBreak.match.local.position.y;
   return y > -20 && y < 40;
 }), await G(() => String(window.__magnetBreak.match.local.position.y.toFixed(1))));
 check('control restored after landing', await G(() => !window.__magnetBreak.match.mode.blocksControl(window.__magnetBreak.match.local)));
 
-// ---- chest loot: teleport next to the first unopened chest and interact ----
-const chestRes = await G(() => {
+// ---- chest loot: shoot the first unopened chest open (weapon attack, not E) ----
+const chestRes = await G(async () => {
   const m = window.__magnetBreak.match;
   const lp = m.local;
   const chests = m.built.result.chests;
@@ -107,14 +114,24 @@ const chestRes = await G(() => {
   for (let i = 0; i < chests.length; i++) if (!opened.has(i)) { idx = i; break; }
   if (idx < 0) return { ok: false, why: 'no unopened chest' };
   const c = chests[idx];
-  lp.position.set(c[0] + 1.2, c[1] + 0.5, c[2]);
+  // stand 5m away on open ground, aim at the chest
+  lp.position.set(c[0] + 5, c[1] + 0.6, c[2]);
   lp.prevPosition.copy(lp.position);
   lp.velocity.set(0, 0, 0);
-  lp.yaw = Math.atan2(-(c[0] - lp.position.x), -(c[2] - lp.position.z));
+  const dx = c[0] - lp.position.x;
+  const dz = c[2] - lp.position.z;
+  const dy = c[1] - (lp.position.y + 1.55);
+  // local yaw/pitch are driven by the camera controller every frame — aim there
+  m.cameraCtrl.yaw = Math.atan2(-dx, -dz);
+  m.cameraCtrl.pitch = Math.atan2(dy, Math.hypot(dx, dz));
   const before = lp.battleRes;
   const w0 = lp.activeWeapon;
-  const handled = m.mode.tryInteract(lp);
-  return { ok: handled && opened.has(idx) && lp.battleRes > before, idx, res: lp.battleRes, w0, w1: lp.activeWeapon };
+  for (let k = 0; k < 60 && !opened.has(idx); k++) {
+    m.mode.chestCd.fill(0);
+    m.mode.onShotRay(lp, 'vector');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return { ok: opened.has(idx) && lp.battleRes > before, idx, res: lp.battleRes, w0, w1: lp.activeWeapon, hp: m.mode.chestHp?.[idx], pitch: lp.pitch, pos: [lp.position.x.toFixed(1), lp.position.y.toFixed(1), lp.position.z.toFixed(1)], chest: c };
 });
 check('chest opens + grants loot', chestRes.ok === true, JSON.stringify(chestRes));
 

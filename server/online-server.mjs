@@ -42,7 +42,7 @@ const MODE_INFO = {
   survival: { teamSize: 4, timeLimit: 600, scoreLimit: 0 },
   rush: { teamSize: 4, timeLimit: 900, scoreLimit: 0 },
   free: { teamSize: 8, timeLimit: 300, scoreLimit: 25 },
-  battleroyale: { teamSize: 99, timeLimit: 0, scoreLimit: 0 },
+  battleroyale: { teamSize: 99, timeLimit: 600, scoreLimit: 0 },
 };
 // Co-op modes: all humans share team 0 and fight mode-driven AI enemies.
 // (TIME TRIAL stays local — its checkpoint markers are not networked.)
@@ -50,8 +50,8 @@ const COOP_MODES = new Set(['survival', 'rush']);
 const MAPS = ['skyline', 'factory', 'ocean', 'plaza', 'summit', 'ironharbor', 'vanta', 'frostline', 'foundry',
   'terraces', 'clockwork', 'glasshouse', 'bazaar', 'reactor', 'canyon', 'tidal', 'metro', 'monolith', 'helios', 'abyss',
   'battleroyale'];
-const BATTLE_ROYALE_LOBBY_MS = 120000;
-const clampMaxPlayers = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(99, Math.max(29, Math.round(v))) : 29);
+const BATTLE_ROYALE_LOBBY_MS = 60000;
+const clampMaxPlayers = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(99, Math.max(29, Math.round(v))) : 99);
 /** BATTLE ROYALE CPU count: explicit value, else the classic maxPlayers-9 reserve. */
 const brCpu = (room) => {
   const max = roomMaxPlayers(room);
@@ -833,11 +833,26 @@ function handleMessage(peer, msg) {
     }
     case 'quickJoin': {
       const wantMode = typeof msg.mode === 'string' ? msg.mode : null;
+      // BATTLE ROYALE matchmaking also considers live matches — late joiners
+      // drop into the running battle while human seats remain.
+      const brDropIn = wantMode === 'battleroyale';
       const candidate = [...rooms.values()]
-        .filter((r) => r.state === 'lobby' && r.config.public !== false && r.members.length < capacityFor(r.config.mode, r)
+        .filter((r) => (r.state === 'lobby' || (brDropIn && r.state === 'playing'))
+          && r.config.public !== false && r.members.length < capacityFor(r.config.mode, r)
           && (!wantMode || r.config.mode === wantMode))
         .sort((a, b) => b.members.length - a.members.length)[0];
       if (!candidate) {
+        if (brDropIn) {
+          // No public BR room at all → auto-create one (host = this peer) so the
+          // BATTLE ROYALE button is true one-click matchmaking.
+          handleMessage(peer, {
+            t: 'create',
+            name: msg.name,
+            loadout: msg.loadout,
+            config: { mode: 'battleroyale', public: true, fillBots: true, maxPlayers: 99 },
+          });
+          return;
+        }
         send(ws, { t: 'error', msg: '公開ルームが見つかりません — 新しいルームを作成してください', code: 'NO_PUBLIC' });
         return;
       }
@@ -974,8 +989,14 @@ function handleMessage(peer, msg) {
       return;
     }
     case 'team': {
+      // Team selection is HOST-ONLY now: guests cannot pick sides — the host
+      // assigns everyone via teamSet (member badge click in the lobby).
       const room = peer.room;
       if (!room || room.state !== 'lobby') return;
+      if (peer.id !== room.hostId) {
+        send(ws, { t: 'error', msg: 'HOST ONLY' });
+        return;
+      }
       const pref = msg.team === 0 || msg.team === 1 ? msg.team : 'auto';
       peer.teamPref = pref;
       assignTeams(room);

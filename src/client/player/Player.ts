@@ -60,6 +60,10 @@ export class Player {
   battleRes = 0;
   /** BATTLE ROYALE: selected build piece 0=wall 1=floor 2=block. */
   battleBuild = 0;
+  /** BATTLE ROYALE: item bag — 2 slots of {kind,count} (medkit/shield/bomb). */
+  battleBag: ({ k: import('../../shared/types').BrItemKind; n: number } | null)[] = [null, null];
+  /** BATTLE ROYALE: temporary shield HP that absorbs damage before health. */
+  battleShield = 0;
   /** BATTLE ROYALE: structures placed by this player (sync + cap). */
   battleBuilt = 0;
   invuln = 0;
