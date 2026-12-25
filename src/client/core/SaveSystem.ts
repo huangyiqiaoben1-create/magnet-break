@@ -297,9 +297,14 @@ const sanitizeProfile = (raw: unknown): Profile => {
   base.unlocked.forEach(pushUnlock);
   if (Array.isArray(raw.unlocked)) raw.unlocked.forEach(pushUnlock);
   // CITYCORE grandfathering: saves predating the MAGNET SHOP economy carry no
-  // `arsenal:` keys — they keep full arsenal ownership. New profiles already
-  // have STARTER_ARSENAL keys via defaultProfile().
-  if (!unlocked.some((k) => k.startsWith('arsenal:'))) {
+  // `arsenal:` keys in their STORED unlocked list — they keep full arsenal
+  // ownership. (Check raw.unlocked, not the merged list: defaultProfile()
+  // always contributes the two STARTER_ARSENAL keys.) Fresh profiles and
+  // post-purchase saves already carry arsenal keys and are untouched.
+  const rawHasArsenal =
+    Array.isArray(raw.unlocked) &&
+    raw.unlocked.some((k) => typeof k === 'string' && k.startsWith('arsenal:'));
+  if (!rawHasArsenal) {
     for (const it of ARSENAL) pushUnlock(`arsenal:${it.id}`);
   }
   const unseen: string[] = [];
