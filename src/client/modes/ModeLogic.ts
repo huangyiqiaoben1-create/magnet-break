@@ -3089,13 +3089,30 @@ class BattleroyaleMode implements ModeRuntime {
 
   getLootPrompt(p: Player): string | null {
     const i = this.nearestLoot(p, 2.6);
-    if (i < 0) return null;
-    const l = this.loot[i];
-    if (l.kind === 0) {
-      const name = WEAPONS[l.weapon as keyof typeof WEAPONS]?.name ?? String(l.weapon);
-      return `${name} · ${BR_RARITY_NAMES[Math.max(0, Math.min(3, l.rarity))]}`;
+    if (i >= 0) {
+      const l = this.loot[i];
+      if (l.kind === 0) {
+        const name = WEAPONS[l.weapon as keyof typeof WEAPONS]?.name ?? String(l.weapon);
+        return `${name} · ${BR_RARITY_NAMES[Math.max(0, Math.min(3, l.rarity))]}`;
+      }
+      return `${BR_ITEM_NAMES[l.item as BrItemKind]}${l.item === 'medkit' ? ' +50' : l.item === 'shield' ? ' +50' : ''}`;
     }
-    return `${BR_ITEM_NAMES[l.item as BrItemKind]}${l.item === 'medkit' ? ' +50' : l.item === 'shield' ? ' +50' : ''}`;
+    // no ground loot in reach — hint when an unopened cache is roughly in front
+    const ci = this.nearestChest(p, 16);
+    if (ci >= 0) {
+      const chests = this.host.mapResult.chests ?? [];
+      const c = p.getChestPosition(this._v);
+      const eye = p.getEyePosition(this.rayOrigin);
+      const ch = chests[ci];
+      const dx = ch[0] - eye.x;
+      const dy = ch[1] - eye.y;
+      const dz = ch[2] - eye.z;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const f = p.forward;
+      const dot = (dx * f.x + dy * f.y + dz * f.z) / len;
+      if (dot > 0.55) return '[LMB] SHOOT TO OPEN CACHE';
+    }
+    return null;
   }
 
   getBotPoints(): { x: number; z: number }[] | null {

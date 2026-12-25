@@ -711,7 +711,7 @@ export class Hud {
     }
 
     // ---- pickup prompt
-    this.setText('brPrompt', br.prompt ? `[E] ${br.prompt}` : '');
+    this.setText('brPrompt', br.prompt ? (br.prompt.startsWith('[') ? br.prompt : `[E] ${br.prompt}`) : '');
 
     // ---- inventory panel
     this.setText('brRes', `RES ${br.res}`);
