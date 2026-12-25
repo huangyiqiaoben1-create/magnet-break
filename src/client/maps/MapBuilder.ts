@@ -27,12 +27,23 @@ export class MapBuilder {
   physics: PhysicsWorld;
   /** Uniform arena scale. Builders keep authoring in original units; visuals are scaled by root, colliders/results by S. */
   readonly scale: number;
+  /**
+   * STAGE ELONGATION: anisotropic depth stretch applied in authoring space.
+   * Every z coordinate and z-extent passed through the builder helpers is
+   * multiplied by this factor (physics colliders included), so maps read
+   * "taller" (longer north–south) without distorting round geometry — cylinders
+   * and discs keep circular footprints, only their placement stretches.
+   * Direct `b.root.add` meshes bypass this; builders must scale those z values
+   * by `b.zStretch` themselves.
+   */
+  zStretch = 1;
   private tempMaterials: (THREE.Material | THREE.Texture)[] = [];
 
-  constructor(scene: THREE.Scene, physics: PhysicsWorld, theme: MapTheme, scale = 1) {
+  constructor(scene: THREE.Scene, physics: PhysicsWorld, theme: MapTheme, scale = 1, zStretch = 1) {
     this.scene = scene;
     this.physics = physics;
     this.scale = scale;
+    this.zStretch = zStretch;
     this.root = new THREE.Group();
     this.root.name = 'map';
     this.root.scale.setScalar(scale);
@@ -63,19 +74,19 @@ export class MapBuilder {
   /** Scale-aware static box collider (authoring units → world). */
   staticBox(cx: number, cy: number, cz: number, hx: number, hy: number, hz: number, rotY = 0): void {
     const s = this.scale;
-    this.physics.addStaticBox(cx * s, cy * s, cz * s, hx * s, hy * s, hz * s, rotY);
+    this.physics.addStaticBox(cx * s, cy * s, cz * s * this.zStretch, hx * s, hy * s, hz * s * this.zStretch, rotY);
   }
 
   /** Scale-aware static cylinder collider (authoring units → world). */
   staticCyl(cx: number, cy: number, cz: number, halfHeight: number, radius: number): void {
     const s = this.scale;
-    this.physics.addStaticCylinder(cx * s, cy * s, cz * s, halfHeight * s, radius * s);
+    this.physics.addStaticCylinder(cx * s, cy * s, cz * s * this.zStretch, halfHeight * s, radius * s);
   }
 
   /** Scale-aware arena bounds for gameplay logic (authoring half extents → world). */
   setBounds(hx: number, hz: number): void {
     const s = this.scale;
-    this.result.bounds = { minX: -hx * s, maxX: hx * s, minZ: -hz * s, maxZ: hz * s };
+    this.result.bounds = { minX: -hx * s, maxX: hx * s, minZ: -hz * s * this.zStretch, maxZ: hz * s * this.zStretch };
   }
 
   /** Axis-aligned (or Y-rotated) box mesh with optional static collider. y is the centre. */
@@ -89,12 +100,13 @@ export class MapBuilder {
     mat: THREE.Material,
     opts: { rotY?: number; collide?: boolean; cast?: boolean; receive?: boolean; rounded?: number; parent?: THREE.Object3D } = {},
   ): THREE.Mesh {
+    const zs = this.zStretch;
     const geo =
       opts.rounded && opts.rounded > 0
-        ? new RoundedBoxGeometry(w, h, d, 2, Math.min(opts.rounded, Math.min(w, h, d) * 0.4))
-        : new THREE.BoxGeometry(w, h, d);
+        ? new RoundedBoxGeometry(w, h, d * zs, 2, Math.min(opts.rounded, Math.min(w, h, d) * 0.4))
+        : new THREE.BoxGeometry(w, h, d * zs);
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(x, y, z);
+    mesh.position.set(x, y, z * zs);
     if (opts.rotY) mesh.rotation.y = opts.rotY;
     mesh.castShadow = opts.cast ?? true;
     mesh.receiveShadow = opts.receive ?? true;
@@ -102,7 +114,7 @@ export class MapBuilder {
     (opts.parent ?? this.root).add(mesh);
     if (opts.collide !== false) {
       const s = this.scale;
-      this.physics.addStaticBox(x * s, y * s, z * s, (w / 2) * s, (h / 2) * s, (d / 2) * s, opts.rotY ?? 0);
+      this.physics.addStaticBox(x * s, y * s, z * s * zs, (w / 2) * s, (h / 2) * s, (d / 2) * s * zs, opts.rotY ?? 0);
     }
     return mesh;
   }
@@ -134,7 +146,7 @@ export class MapBuilder {
     parent?: THREE.Object3D,
   ): THREE.Mesh {
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radiusTop, radiusBottom, height, seg), mat);
-    mesh.position.set(x, y, z);
+    mesh.position.set(x, y, z * this.zStretch);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.userData.mbStatic = true;
@@ -145,20 +157,20 @@ export class MapBuilder {
   /** Solid circular floor. */
   disc(radius: number, x: number, topY: number, z: number, thickness: number, mat: THREE.Material, seg = 48): THREE.Mesh {
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius * 1.01, thickness, seg), mat);
-    mesh.position.set(x, topY - thickness / 2, z);
+    mesh.position.set(x, topY - thickness / 2, z * this.zStretch);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.userData.mbStatic = true;
     this.root.add(mesh);
     const s = this.scale;
-    this.physics.addStaticCylinder(x * s, (topY - thickness / 2) * s, z * s, (thickness / 2) * s, radius * s);
+    this.physics.addStaticCylinder(x * s, (topY - thickness / 2) * s, z * s * this.zStretch, (thickness / 2) * s, radius * s);
     return mesh;
   }
 
   glowStrip(x: number, y: number, z: number, w: number, h: number, d: number, mat?: THREE.Material): THREE.Mesh {
     const m = mat ?? this.mats.accent;
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
-    mesh.position.set(x, y, z);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d * this.zStretch), m);
+    mesh.position.set(x, y, z * this.zStretch);
     mesh.userData.mbStatic = true;
     this.root.add(mesh);
     return mesh;
@@ -201,8 +213,8 @@ export class MapBuilder {
     mat?: THREE.Material,
     rotY = 0,
   ): THREE.Mesh {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat ?? this.mats.steel);
-    mesh.position.set(x, y, z);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d * this.zStretch), mat ?? this.mats.steel);
+    mesh.position.set(x, y, z * this.zStretch);
     mesh.rotation.y = rotY;
     mesh.castShadow = true;
     mesh.userData.mbStatic = true;
@@ -213,19 +225,22 @@ export class MapBuilder {
   /** Safety railing (visual only) from A to B at height y. */
   fence(ax: number, az: number, bx: number, bz: number, y: number, height = 1.05, mat?: THREE.Material): void {
     const m = mat ?? this.mats.steel;
+    const zs = this.zStretch;
     const dx = bx - ax;
-    const dz = bz - az;
+    const dz = (bz - az) * zs; // bar math in stretched space so rails reach the posts
     const len = Math.hypot(dx, dz);
     const ang = Math.atan2(dx, dz);
     const posts = Math.max(2, Math.round(len / 2.2));
     for (let i = 0; i <= posts; i++) {
       const t = i / posts;
       const px = ax + dx * t;
-      const pz = az + dz * t;
+      const pz = az + (bz - az) * t;
       this.railBar(px, y + height / 2, pz, 0.07, height, 0.07, m);
     }
-    this.railBar(ax + dx / 2, y + height, az + dz / 2, 0.06, 0.06, len, m, ang);
-    this.railBar(ax + dx / 2, y + height * 0.55, az + dz / 2, 0.045, 0.045, len, this.mats.accentSoft, ang);
+    // railBar re-applies zs to z/d — pass authored mid-z and pre-divided length
+    const barD = len / zs;
+    this.railBar((ax + bx) / 2, y + height, (az + bz) / 2, 0.06, 0.06, barD, m, ang);
+    this.railBar((ax + bx) / 2, y + height * 0.55, (az + bz) / 2, 0.045, 0.045, barD, this.mats.accentSoft, ang);
   }
 
   /** Text/neon billboard. */
@@ -275,7 +290,7 @@ export class MapBuilder {
     const frame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, h + 0.2, 0.12), this.mats.panelDark);
     frame.position.z = 0;
     group.add(frame);
-    group.position.set(x, y, z);
+    group.position.set(x, y, z * this.zStretch);
     group.rotation.y = rotY;
     (parent ?? this.root).add(group);
     return group;
@@ -283,15 +298,16 @@ export class MapBuilder {
 
   private pt(x: number, y: number, z: number): [number, number, number] {
     const s = this.scale;
-    return [x * s, y * s, z * s];
+    return [x * s, y * s, z * s * this.zStretch];
   }
 
   mag(spec: MagObjectSpec): void {
     const s = this.scale;
+    const zs = this.zStretch;
     const scaled: MagObjectSpec = {
       ...spec,
-      position: [spec.position[0] * s, spec.position[1] * s, spec.position[2] * s],
-      half: [spec.half[0] * s, spec.half[1] * s, spec.half[2] * s],
+      position: [spec.position[0] * s, spec.position[1] * s, spec.position[2] * s * zs],
+      half: [spec.half[0] * s, spec.half[1] * s, spec.half[2] * s * zs],
     };
     this.result.magnetSpecs.push(scaled);
   }
@@ -306,16 +322,16 @@ export class MapBuilder {
 
   goal(team: Team, cx: number, cy: number, cz: number, hx: number, hy: number, hz: number): void {
     const s = this.scale;
-    const g: GoalSpec = { team, center: [cx * s, cy * s, cz * s], half: [hx * s, hy * s, hz * s] };
+    const g: GoalSpec = { team, center: [cx * s, cy * s, cz * s * this.zStretch], half: [hx * s, hy * s, hz * s * this.zStretch] };
     this.result.goals.push(g);
   }
 
   rail(a: [number, number, number], b: [number, number, number]): void {
     const spec: RailSpec = { a: this.pt(a[0], a[1], a[2]), b: this.pt(b[0], b[1], b[2]) };
     this.result.rails.push(spec);
-    // visual
-    const va = new THREE.Vector3(...a);
-    const vb = new THREE.Vector3(...b);
+    // visual (z already stretched to match the gameplay spec)
+    const va = new THREE.Vector3(a[0], a[1], a[2] * this.zStretch);
+    const vb = new THREE.Vector3(b[0], b[1], b[2] * this.zStretch);
     const len = va.distanceTo(vb);
     const mid = va.clone().add(vb).multiplyScalar(0.5);
     const dir = vb.clone().sub(va).normalize();
@@ -347,7 +363,7 @@ export class MapBuilder {
     );
     this.tempMaterials.push(ring.material);
     ring.rotation.x = -Math.PI / 2;
-    ring.position.set(x, y + 0.04, z);
+    ring.position.set(x, y + 0.04, z * this.zStretch);
     this.root.add(ring);
   }
 
@@ -372,11 +388,11 @@ export class MapBuilder {
   ): void {
     const s = this.scale;
     const h: MapHazard = {
-      min: [(cx - hx) * s, (cy - hy) * s, (cz - hz) * s],
-      max: [(cx + hx) * s, (cy + hy) * s, (cz + hz) * s],
+      min: [(cx - hx) * s, (cy - hy) * s, (cz - hz) * s * this.zStretch],
+      max: [(cx + hx) * s, (cy + hy) * s, (cz + hz) * s * this.zStretch],
       kind,
       amount,
-      dir: opts.dir ? [opts.dir[0] * s, opts.dir[1] * s, opts.dir[2] * s] : undefined,
+      dir: opts.dir ? [opts.dir[0] * s, opts.dir[1] * s, opts.dir[2] * s * this.zStretch] : undefined,
       label: opts.label ?? 'HAZARD',
       period: opts.period,
       duty: opts.duty,

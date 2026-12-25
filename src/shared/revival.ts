@@ -110,42 +110,60 @@ export function buildRevivalLayout(
   const cx = (bounds.minX + bounds.maxX) / 2;
   const cz = (bounds.minZ + bounds.maxZ) / 2;
   const tw = REVIVAL_TWEAKS[mapId] ?? {};
+  const halfW = w / 2;
+  const halfD = d / 2;
 
-  const railY = tw.railY ?? clamp(w * 0.078, 5.0, 9.2);
-  const spread = (tw.spread ?? 0.14) * d * 0.5;
-  const margin = tw.margin ?? clamp(w * 0.055, 4, 9);
-  const endInset = tw.endInset ?? 0.12; // fraction of half-width kept before centre
-
-  const sidePointX = { left: bounds.minX + margin, right: bounds.maxX - margin };
-  const sideDir = { left: 1, right: -1 } as const;
-  const endX = {
-    left: cx - (w / 2) * endInset,
-    right: cx + (w / 2) * endInset,
-  };
+  const railY = tw.railY ?? clamp(w * 0.08, 5.2, 9.6);
+  const spread = (tw.spread ?? 0.13) * halfD;
+  // Revival points float OUTSIDE the stage body so the rail corridor stays
+  // clear of the arena floor plane.
+  const gap = tw.margin ?? clamp(w * 0.06, 5, 11);
+  // Each side's anchor is biased toward its home end (left → -z, right → +z)
+  // so players leaving a base find their side's rail immediately.
+  const sideBias = halfD * 0.3;
+  // Per-rail centre-line inset (fraction of half-width the terminus keeps
+  // before centre). UPPER pushes deep, CENTER stays shallow inside own half
+  // so materializing never drops you nose-to-nose with the enemy, LOWER is
+  // a mid push. `endInset` tweaks scale the whole table.
+  const insetK = (tw.endInset ?? 0.12) / 0.12;
+  const railInserts = [0.1, 0.3, 0.16].map((v) => clamp(v * insetK, 0.06, 0.42));
+  // Descent stations along the long (z) axis, mirrored per side: far edge,
+  // home-side mid, opposite mid. All are biased toward the map edges so the
+  // materialize point is never the direct centre confrontation.
+  const stationL = [-0.68, -0.34, 0.16];
+  const stationR = [0.68, 0.34, -0.16];
+  const railLift = [0.9, 0.15, -0.55];
+  const fan = [-1, 0, 1];
 
   const makeSide = (side: 'left' | 'right'): RevivalSideDef => {
-    const dir = sideDir[side];
-    const sx = sidePointX[side];
-    const ex = endX[side];
-    // z offsets authored so the fan reads UPPER / CENTER / LOWER from above
-    // (+z is "lower" on screen for the left side coming from -x).
-    const zIn = [-1, 0, 1];
-    const zOut = [-0.42, 0, 0.42];
-    const point: [number, number, number] = [sx, railY + 1.35, cz];
-    const rails: RevivalRailDef[] = zIn.map((zi, i) => {
-      const za = cz + zi * spread * 0.95;
-      const zb = cz + zOut[i] * spread;
-      const ax = sx + dir * 3.2;
-      const bx = ex;
-      const ay = railY + (i === 1 ? 0.15 : 0);
-      const by = railY * 0.62;
-      // spawn hint: on the stage floor just inside the rail terminus
-      const spawnZ = clamp(zb * 1.18, bounds.minZ + d * 0.08, bounds.maxZ - d * 0.08);
-      const spawn: [number, number, number] = [bx - dir * 4.5, 0.6, spawnZ];
+    const dir = side === 'left' ? 1 : -1;
+    const stations = side === 'left' ? stationL : stationR;
+    const anchorZ = cz + (side === 'left' ? -sideBias : sideBias);
+    const sx = side === 'left' ? bounds.minX - gap : bounds.maxX + gap;
+    // face the stage centre from the revival point
+    const fx = cx - sx;
+    const fz = cz - anchorZ;
+    const fl = Math.hypot(fx, fz) || 1;
+    const yaw = Math.atan2(-fx / fl, -fz / fl);
+    const point: [number, number, number] = [sx, railY + 1.35, anchorZ];
+    const rails: RevivalRailDef[] = stations.map((sz, i) => {
+      const zb = cz + sz * halfD;
+      const za = anchorZ + fan[i] * spread * 0.9;
+      const ax = sx + dir * 4.2;
+      const bx = cx - dir * halfW * railInserts[i];
+      const ay = railY + railLift[i];
+      const by = railY * 0.55;
+      // spawn hint: on the stage floor just inside the rail terminus,
+      // pushed toward the nearest z-edge and back toward own half.
+      const spawnZ = clamp(
+        cz + (zb - cz) * 1.6,
+        bounds.minZ + halfD * 0.14,
+        bounds.maxZ - halfD * 0.14,
+      );
+      const spawn: [number, number, number] = [bx - dir * 5, 0.6, spawnZ];
       return { a: [ax, ay, za], b: [bx, by, zb], spawn };
     });
-    // face the stage centre from the revival point (forward = (-sin yaw, -cos yaw))
-    return { point, yaw: side === 'left' ? -Math.PI / 2 : Math.PI / 2, rails };
+    return { point, yaw, rails };
   };
 
   return { left: makeSide('left'), right: makeSide('right') };

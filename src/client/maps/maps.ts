@@ -42,9 +42,10 @@ const goalZone = (b: MapBuilder, team: Team, z: number, x = 0, baseY = 0): void 
     side: THREE.DoubleSide,
     toneMapped: false,
   });
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(11.4, 4.4), holoMat);
+  const zs = b.zStretch;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(11.4, 4.4 * zs), holoMat);
   floor.rotation.x = -Math.PI / 2;
-  floor.position.set(x, 0.04 + baseY, z);
+  floor.position.set(x, 0.04 + baseY, z * zs);
   b.root.add(floor);
   const railMat = new THREE.MeshBasicMaterial({ color, toneMapped: false });
   // arch posts
@@ -53,19 +54,19 @@ const goalZone = (b: MapBuilder, team: Team, z: number, x = 0, baseY = 0): void 
   b.box(posts * 2 + 0.6, 0.5, 0.9, x, 4.9 + baseY, z, b.mats.panelDark, { rounded: 0.08 });
   for (const sx of [-posts, posts]) {
     for (let i = 0; i < 4; i++) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.72, 0.96), railMat);
-      strip.position.set(x + sx + (sx < 0 ? 0.3 : -0.3), 0.8 + i * 1.05 + baseY, z);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.72, 0.96 * zs), railMat);
+      strip.position.set(x + sx + (sx < 0 ? 0.3 : -0.3), 0.8 + i * 1.05 + baseY, z * zs);
       b.root.add(strip);
     }
   }
-  const bar = new THREE.Mesh(new THREE.BoxGeometry(posts * 2 - 0.3, 0.14, 1.0), railMat);
-  bar.position.set(x, 4.68 + baseY, z);
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(posts * 2 - 0.3, 0.14, 1.0 * zs), railMat);
+  bar.position.set(x, 4.68 + baseY, z * zs);
   b.root.add(bar);
   // side energy lines leading into the goal
   for (const sx of [-1, 1]) {
     for (let i = 0; i < 5; i++) {
-      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.7), railMat);
-      dash.position.set(x + sx * 5.5, 0.05 + baseY, z - Math.sign(z) * (2.4 + i * 1.15));
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.7 * zs), railMat);
+      dash.position.set(x + sx * 5.5, 0.05 + baseY, (z - Math.sign(z) * (2.4 + i * 1.15)) * zs);
       b.root.add(dash);
     }
   }
@@ -292,10 +293,19 @@ const buildSkyline = (b: MapBuilder, disposables: (THREE.Material | THREE.Textur
         new THREE.BoxGeometry(w + 0.1, 0.35 + rand() * 0.5, d + 0.1),
         i % 2 === 0 ? beaconMat : ringMat,
       );
-      band.position.set(x, -30 + h * (0.3 + k * 0.11), z);
+      band.position.set(x, -30 + h * (0.3 + k * 0.11), z * b.zStretch);
       b.root.add(band);
     }
   }
+
+  // SNIPER NESTS — antenna masts rising behind each home base. Rail-only.
+  sniperNest(b, { x: -19, z: -23, side: -1, h: 11, style: 'antenna' }, disposables);
+  sniperNest(b, { x: 19, z: 23, side: 1, h: 11.5, style: 'antenna' }, disposables);
+  // extra blast walls across the deck
+  coverWalls(b, 101, 7, -24, 24, -18, 18, {
+    hMin: 2.2, hMax: 3.8,
+    avoid: (x, z) => Math.abs(x) < 9 && Math.abs(z) < 9 || Math.hypot(x + 19, z + 23) < 9 || Math.hypot(x - 19, z - 23) < 9,
+  });
 
   boundary(b, 33, 35);
   teamSpawns(b, -29.5, [-8.2, -5, -1.7, 1.7, 5, 8.2]);
@@ -390,12 +400,12 @@ const buildFactory = (b: MapBuilder, disposables: (THREE.Material | THREE.Textur
     b.box(5.0, 0.55, 5.0, x, 5.1, z, m.darkMetal, { rounded: 0.08, collide: false });
     // hazard strips on the anvil edge
     b.glowStrip(x, 0.92, z - 2.32, 4.2, 0.06, 0.1, m.accent);
-    const head = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.0, 3.4), pressMat);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.0, 3.4 * b.zStretch), pressMat);
     head.castShadow = true;
-    head.position.set(x, baseY, z);
+    head.position.set(x, baseY, z * b.zStretch);
     b.root.add(head);
     const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 1.6, 12), m.steel);
-    piston.position.set(x, baseY + 1.2, z);
+    piston.position.set(x, baseY + 1.2, z * b.zStretch);
     b.root.add(piston);
     presses.push({ head, piston, baseY, phase });
   };
@@ -441,6 +451,14 @@ const buildFactory = (b: MapBuilder, disposables: (THREE.Material | THREE.Textur
     b.box(0.5, 2.0, 0.5, x, 5.2, 0, armMat, { rounded: 0.05, collide: false });
     b.box(0.4, 0.4, 3.0, x, 4.2, 1.3, armMat, { rounded: 0.05, collide: false });
   }
+
+  // SNIPER NESTS — exhaust stacks behind each home base. Rail-only.
+  sniperNest(b, { x: -19, z: -22, side: -1, h: 12, style: 'stack' }, disposables);
+  sniperNest(b, { x: 19, z: 22, side: 1, h: 12.5, style: 'stack' }, disposables);
+  coverWalls(b, 202, 8, -25, 25, -19, 19, {
+    hMin: 2.4, hMax: 4.2,
+    avoid: (x, z) => (Math.abs(x) < 8 && Math.abs(z) < 8) || Math.hypot(x + 19, z + 22) < 9 || Math.hypot(x - 19, z - 22) < 9,
+  });
 
   // spawns, goals, core
   defaultSpawns(b, -29.5);
@@ -513,7 +531,7 @@ const buildOcean = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)
     const a = (i / 12) * Math.PI * 2;
     const len = 29.4 - 8.4;
     const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.03, len), ringMat);
-    spoke.position.set(Math.cos(a) * (8.4 + len / 2), 0.03, Math.sin(a) * (8.4 + len / 2));
+    spoke.position.set(Math.cos(a) * (8.4 + len / 2), 0.03, Math.sin(a) * (8.4 + len / 2) * b.zStretch);
     spoke.rotation.y = -a + Math.PI / 2;
     b.root.add(spoke);
   }
@@ -621,9 +639,20 @@ const buildOcean = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)
     const lampMat = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0x7fffd4 : 0xffa42e, toneMapped: false });
     disposables.push(lampMat);
     const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.8, 10, 8), lampMat);
-    lamp.position.set(Math.cos(a) * r, h - 3, Math.sin(a) * r);
+    lamp.position.set(Math.cos(a) * r, h - 3, Math.sin(a) * r * b.zStretch);
     b.root.add(lamp);
   }
+
+  // SNIPER NESTS — rock perches on the rim islands behind each base. Rail-only.
+  sniperNest(b, { x: -16, z: -19.5, side: -1, h: 10, style: 'perch' }, disposables);
+  sniperNest(b, { x: 16, z: 19.5, side: 1, h: 10.5, style: 'perch' }, disposables);
+  coverWalls(b, 303, 6, -25, 25, -22, 22, {
+    hMin: 1.8, hMax: 3.2,
+    avoid: (x, z) =>
+      Math.hypot(x, z) > 26 || Math.hypot(x, z) < 9 ||
+      Math.hypot(x + 16, z + 19.5) < 9 || Math.hypot(x - 16, z - 19.5) < 9 ||
+      (Math.abs(z) > 19 && Math.abs(x) < 11),
+  });
 
   // spawns, goals & core
   teamSpawns(b, -26.6, [-7.5, -4.5, -1.5, 1.5, 4.5, 7.5]);
@@ -739,8 +768,8 @@ const buildPlaza = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)
   for (const [x, z] of [[-10.5, -15], [10.5, 15], [-10.5, 15], [10.5, -15]] as const) {
     b.box(3.6, 2.7, 3.6, x, 1.35, z, m.panelDark, { rounded: 0.12 });
     b.box(4.0, 0.28, 4.0, x, 2.84, z, m.panelLight, { rounded: 0.08, collide: false });
-    const neon = new THREE.Mesh(new THREE.BoxGeometry(3.7, 0.2, 3.7), Math.abs(x) > 10 && z > 0 ? pinkMat : violetMat);
-    neon.position.set(x, 2.0, z);
+    const neon = new THREE.Mesh(new THREE.BoxGeometry(3.7, 0.2, 3.7 * b.zStretch), Math.abs(x) > 10 && z > 0 ? pinkMat : violetMat);
+    neon.position.set(x, 2.0, z * b.zStretch);
     b.root.add(neon);
     b.sign(Math.abs(z) > 14 && z < 0 ? 'ARCADE' : z > 0 ? 'NEON' : 'FLUX', '24H', x, 3.8, z, 3.2, 1.0, z > 0 ? Math.PI : 0, z > 0 ? 0xff4d8d : 0x9b5cff);
   }
@@ -753,7 +782,7 @@ const buildPlaza = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)
     // neon plant tree
     b.cyl(0.16, 0.24, 2.8, sx * 13.6, 2.5, sx * -3.6, m.darkMetal, 8);
     const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(1.05, 1), sx > 0 ? pinkMat : violetMat);
-    leaves.position.set(sx * 13.6, 4.1, sx * -3.6);
+    leaves.position.set(sx * 13.6, 4.1, sx * -3.6 * b.zStretch);
     b.root.add(leaves);
   }
 
@@ -769,9 +798,17 @@ const buildPlaza = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)
   for (let i = 0; i < 6; i++) {
     const x = -22 + i * 8.8;
     const l = new THREE.Mesh(new THREE.OctahedronGeometry(0.35, 0), i % 2 === 0 ? lanternMat : pinkMat);
-    l.position.set(x, 11 + (i % 2) * 0.8, -19);
+    l.position.set(x, 11 + (i % 2) * 0.8, -19 * b.zStretch);
     b.root.add(l);
   }
+
+  // SNIPER NESTS — observatory domes behind each home base. Rail-only.
+  sniperNest(b, { x: -14, z: -21, side: -1, h: 10, style: 'dome' }, disposables);
+  sniperNest(b, { x: 14, z: 21, side: 1, h: 10.5, style: 'dome' }, disposables);
+  coverWalls(b, 404, 6, -17, 17, -20, 20, {
+    hMin: 1.6, hMax: 3.0,
+    avoid: (x, z) => Math.hypot(x, z) < 8 || Math.hypot(x + 14, z + 21) < 8 || Math.hypot(x - 14, z - 21) < 8,
+  });
 
   // spawns, goals, core
   defaultSpawns(b, -29.5);
@@ -905,7 +942,7 @@ const buildSummit = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture
     b.glowStrip(cx, top + 0.02, cz, 3.6, 0.04, 0.1, m.accent).castShadow = false;
     const halo = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.05, 6, 40), APEX_RING);
     halo.rotation.x = Math.PI / 2;
-    halo.position.set(cx, top + 0.45, cz);
+    halo.position.set(cx, top + 0.45, cz * b.zStretch);
     b.root.add(halo);
   }
 
@@ -943,12 +980,25 @@ const buildSummit = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture
     const y = 6 + ((i * 7) % 26);
     const isle = new THREE.Mesh(new THREE.ConeGeometry(7 + (i % 4) * 2.5, 5, 6), m.darkMetal);
     isle.rotation.x = Math.PI;
-    isle.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
+    isle.position.set(Math.cos(a) * r, y, Math.sin(a) * r * b.zStretch);
     b.root.add(isle);
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(7 + (i % 4) * 2.5, 6 + (i % 3) * 2, 0.8, 6), i % 2 === 0 ? m.panel : m.panelLight);
     cap.position.set(isle.position.x, y + 2.8, isle.position.z);
     b.root.add(cap);
   }
+
+  // SNIPER NESTS — summit arches on the outer corners behind each base.
+  // Rail-only: the arch legs are sheer and there is no stair.
+  sniperNest(b, { x: -26.5, z: -22, side: -1, h: 11, style: 'arch' }, disposables);
+  sniperNest(b, { x: 26.5, z: 22, side: 1, h: 11.5, style: 'arch' }, disposables);
+  coverWalls(b, 505, 6, -24, 24, -20, 20, {
+    hMin: 2.0, hMax: 3.6,
+    avoid: (x, z) =>
+      Math.hypot(x, z) < 9 || (Math.abs(x) > 8.5 && Math.abs(z) > 7.5) ||
+      (Math.abs(z) > 14.5 && Math.abs(z) < 17.5 && Math.abs(x) < 11) ||
+      (Math.abs(z) > 19 && Math.abs(z) < 22 && Math.abs(x) < 14) ||
+      Math.hypot(x + 26.5, z + 22) < 8 || Math.hypot(x - 26.5, z - 22) < 8,
+  });
 
   // spawns, goals, core
   defaultSpawns(b, -29.5);
@@ -1014,7 +1064,7 @@ const buildIronharbor = (b: MapBuilder, disposables: (THREE.Material | THREE.Tex
     b.box(6, 0.1, 64, sx * 29, -0.4, 0, m.darkMetal, { collide: false, cast: false });
     const waterMat = new THREE.MeshBasicMaterial({ color: 0x0a2e40, toneMapped: false });
     disposables.push(waterMat);
-    const water = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 64), waterMat);
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 64 * b.zStretch), waterMat);
     water.rotation.x = -Math.PI / 2;
     water.position.set(sx * 29, -0.34, 0);
     b.root.add(water);
@@ -1034,7 +1084,7 @@ const buildIronharbor = (b: MapBuilder, disposables: (THREE.Material | THREE.Tex
   const currentMat = new THREE.MeshBasicMaterial({ color: 0x35b6ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   disposables.push(currentMat);
   for (const sx of [-1, 1]) {
-    const strip = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 56), currentMat);
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 56 * b.zStretch), currentMat);
     strip.rotation.x = -Math.PI / 2;
     strip.position.set(sx * 10.5, 0.035, 0);
     strip.rotation.z = sx * 0; // flow visual chevrons added below
@@ -1044,7 +1094,7 @@ const buildIronharbor = (b: MapBuilder, disposables: (THREE.Material | THREE.Tex
       const ch = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.9, 4), currentMat);
       ch.rotation.x = Math.PI / 2;
       ch.rotation.z = sx > 0 ? -Math.PI / 2 : Math.PI / 2;
-      ch.position.set(sx * 10.5 + (sx > 0 ? -0.8 : 0.8), 0.06, -24 + i * 7);
+      ch.position.set(sx * 10.5 + (sx > 0 ? -0.8 : 0.8), 0.06, (-24 + i * 7) * b.zStretch);
       b.root.add(ch);
     }
     b.hazard(sx * 10.5, 1.2, 0, 2.3, 1.2, 28, 'push', 14, { dir: [-sx, 0, 0], label: 'HARBOR CURRENT' });
@@ -1055,9 +1105,9 @@ const buildIronharbor = (b: MapBuilder, disposables: (THREE.Material | THREE.Tex
   const tideMat = new THREE.MeshBasicMaterial({ color: 0x35b6ff, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   disposables.push(tideMat);
   for (const sz of [-1, 1]) {
-    const strip = new THREE.Mesh(new THREE.PlaneGeometry(24, 6.4), tideMat);
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(24, 6.4 * b.zStretch), tideMat);
     strip.rotation.x = -Math.PI / 2;
-    strip.position.set(0, 0.032, sz * 22);
+    strip.position.set(0, 0.032, sz * 22 * b.zStretch);
     b.root.add(strip);
   }
 
@@ -1085,7 +1135,7 @@ const buildIronharbor = (b: MapBuilder, disposables: (THREE.Material | THREE.Tex
   const craneHooks: { g: THREE.Group; phase: number; z: number; hook: THREE.Mesh }[] = [];
   for (const [x, z] of [[-24, -16], [24, -16], [-24, 16], [24, 16]] as const) {
     const g = new THREE.Group();
-    g.position.set(x, 0, z);
+    g.position.set(x, 0, z * b.zStretch);
     // beam reaches 7 units toward the arena centre; hook sits at mid-span
     const inX = x > 0 ? -1 : 1;
     const beam = new THREE.Mesh(new THREE.BoxGeometry(14, 0.7, 1.1), craneMat);
@@ -1109,6 +1159,17 @@ const buildIronharbor = (b: MapBuilder, disposables: (THREE.Material | THREE.Tex
     b.root.add(g);
     craneHooks.push({ g, phase: x + z, z, hook: hookBox });
   }
+
+  // SNIPER NESTS — gantry skybridges behind each home base. Rail-only.
+  sniperNest(b, { x: -14, z: -23, side: -1, h: 10, style: 'beam' }, disposables);
+  sniperNest(b, { x: 14, z: 23, side: 1, h: 10.5, style: 'beam' }, disposables);
+  coverWalls(b, 606, 6, -26, 26, -20, 20, {
+    hMin: 2.2, hMax: 3.8,
+    avoid: (x, z) =>
+      (Math.abs(x) < 10 && Math.abs(z) < 6) || Math.abs(Math.abs(x) - 10.5) < 3.2 ||
+      Math.hypot(x + 14, z + 23) < 9 || Math.hypot(x - 14, z - 23) < 9 ||
+      (Math.abs(z) > 18 && Math.abs(x) < 12),
+  });
 
   boundary(b, 32, 35, m.darkMetal);
   teamSpawns(b, -29.5, [-8.2, -5, -1.7, 1.7, 5, 8.2]);
@@ -1220,7 +1281,7 @@ const buildVanta = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)
   const padSpots: [number, number, number][] = [[-24, -24, 0], [24, -24, 2.2], [-24, 24, 4.4], [24, 24, 6.6]];
   padSpots.forEach(([x, z, off], i) => {
     const pad = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.1, 0.08, 24), sweepMat);
-    pad.position.set(x, 0.05, z);
+    pad.position.set(x, 0.05, z * b.zStretch);
     b.root.add(pad);
     sweepPads.push(pad);
     const period = 7;
@@ -1233,9 +1294,9 @@ const buildVanta = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)
   disposables.push(staticMat);
   for (const sx of [-1, 1]) {
     for (const z of [-11, 3, 17]) {
-      const zone = new THREE.Mesh(new THREE.PlaneGeometry(9, 8), staticMat);
+      const zone = new THREE.Mesh(new THREE.PlaneGeometry(9, 8 * b.zStretch), staticMat);
       zone.rotation.x = -Math.PI / 2;
-      zone.position.set(sx * 20.5, 0.03, z);
+      zone.position.set(sx * 20.5, 0.03, z * b.zStretch);
       b.root.add(zone);
       b.hazard(sx * 20.5, 1.0, z, 4.5, 1.0, 4.0, 'slow', 2.6, { label: 'ARCHIVE STATIC' });
     }
@@ -1253,10 +1314,20 @@ const buildVanta = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)
   const shards: THREE.Mesh[] = [];
   for (let i = 0; i < 10; i++) {
     const s = new THREE.Mesh(new THREE.OctahedronGeometry(0.28 + (i % 3) * 0.12, 0), shardMat);
-    s.position.set(-24 + (i * 5.3) % 48, 5.5 + (i % 4) * 1.6, -26 + (i * 7.1) % 52);
+    s.position.set(-24 + (i * 5.3) % 48, 5.5 + (i % 4) * 1.6, (-26 + (i * 7.1) % 52) * b.zStretch);
     b.root.add(s);
     shards.push(s);
   }
+
+  // SNIPER NESTS — crystalline shards behind each home base. Rail-only.
+  sniperNest(b, { x: -12, z: -23, side: -1, h: 11, style: 'shard' }, disposables);
+  sniperNest(b, { x: 12, z: 23, side: 1, h: 11.5, style: 'shard' }, disposables);
+  coverWalls(b, 707, 5, -26, 26, -19, 19, {
+    hMin: 2.0, hMax: 3.6,
+    avoid: (x, z) =>
+      Math.abs(x) > 9.5 || Math.hypot(x, z) < 8 || Math.abs(z) > 18.5 ||
+      Math.hypot(x + 12, z + 23) < 8 || Math.hypot(x - 12, z - 23) < 8,
+  });
 
   boundary(b, 31, 34, m.panelDark);
   teamSpawns(b, -29.5, [-8.2, -5, -1.7, 1.7, 5, 8.2]);
@@ -1333,7 +1404,8 @@ const buildFrostline = (b: MapBuilder, disposables: (THREE.Material | THREE.Text
   for (const [x, z, r] of frostSpots) {
     const sheet = new THREE.Mesh(new THREE.CircleGeometry(r, 24), frostMat);
     sheet.rotation.x = -Math.PI / 2;
-    sheet.position.set(x, 0.035, z);
+    sheet.scale.y = b.zStretch; // plane local-y maps to world z after the flat rotation
+    sheet.position.set(x, 0.035, z * b.zStretch);
     b.root.add(sheet);
     b.hazard(x, 0.9, z, r, 0.9, r, 'slow', 2.2, { label: 'FROST FIELD' });
   }
@@ -1373,11 +1445,11 @@ const buildFrostline = (b: MapBuilder, disposables: (THREE.Material | THREE.Text
   const ventSpots: [number, number][] = [[-8, -8], [8, -8], [-8, 8], [8, 8], [0, -24], [0, 24]];
   for (const [x, z] of ventSpots) {
     const pad = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.7, 0.1, 20), ventMat);
-    pad.position.set(x, 0.06, z);
+    pad.position.set(x, 0.06, z * b.zStretch);
     b.root.add(pad);
     // rising steam cone (visual)
     const steam = new THREE.Mesh(new THREE.ConeGeometry(0.9, 3.4, 10, 1, true), ventMat);
-    steam.position.set(x, 1.8, z);
+    steam.position.set(x, 1.8, z * b.zStretch);
     b.root.add(steam);
     b.hazard(x, 0.8, z, 1.5, 0.8, 1.5, 'launch', 11.5, { label: 'CRYO VENT' });
   }
@@ -1386,9 +1458,9 @@ const buildFrostline = (b: MapBuilder, disposables: (THREE.Material | THREE.Text
   const draftMat = new THREE.MeshBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   disposables.push(draftMat);
   for (const [x, z, dx, dz] of [[-12, -12, -1, -1], [12, -12, 1, -1], [-12, 12, -1, 1], [12, 12, 1, 1]] as const) {
-    const zone = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), draftMat);
+    const zone = new THREE.Mesh(new THREE.PlaneGeometry(7, 7 * b.zStretch), draftMat);
     zone.rotation.x = -Math.PI / 2;
-    zone.position.set(x, 0.03, z);
+    zone.position.set(x, 0.03, z * b.zStretch);
     b.root.add(zone);
     b.hazard(x, 1.0, z, 3.5, 1.0, 3.5, 'push', 16, { dir: [dx, 0.15, dz], label: 'COLD DRAFT' });
   }
@@ -1408,6 +1480,18 @@ const buildFrostline = (b: MapBuilder, disposables: (THREE.Material | THREE.Text
   b.mag({ type: 'panel', weight: 'light', position: [7, 1.4, 18], half: [1.8, 1.4, 0.09], color: 0xbfe8ff, label: 'ICE PANEL', breakable: true, hp: 55, fixed: true });
   b.mag({ type: 'panel', weight: 'light', position: [-7, 1.4, 18], half: [1.8, 1.4, 0.09], color: 0xbfe8ff, label: 'ICE PANEL', breakable: true, hp: 55, fixed: true });
   b.mag({ type: 'panel', weight: 'light', position: [7, 1.4, -18], half: [1.8, 1.4, 0.09], color: 0xbfe8ff, label: 'ICE PANEL', breakable: true, hp: 55, fixed: true });
+
+  // SNIPER NESTS — cryo observatories behind each home base. Rail-only.
+  sniperNest(b, { x: 12, z: -26, side: -1, h: 10, style: 'dome' }, disposables);
+  sniperNest(b, { x: -12, z: 26, side: 1, h: 10.5, style: 'dome' }, disposables);
+  coverWalls(b, 808, 6, -24, 24, -21, 21, {
+    hMin: 1.8, hMax: 3.4,
+    avoid: (x, z) =>
+      Math.hypot(x, z) < 9 || (Math.abs(z) > 11.5 && Math.abs(z) < 16.5 && Math.abs(x) < 21) ||
+      (Math.abs(x) > 14 && Math.abs(z) < 10) ||
+      [[0, -24], [0, 24], [8, -8], [-8, 8], [8, 8], [-8, -8], [-18, -4], [18, 4], [-4, -20], [4, 20], [-22, -22], [22, 22]].some(([px, pz]) => Math.hypot(x - px, z - pz) < 4) ||
+      Math.hypot(x - 12, z + 26) < 8 || Math.hypot(x + 12, z - 26) < 8,
+  });
 
   boundary(b, 31, 33, m.panelLight);
   teamSpawns(b, -28.5, [-8.2, -5, -1.7, 1.7, 5, 8.2]);
@@ -1468,12 +1552,13 @@ const buildFoundry = (b: MapBuilder, disposables: (THREE.Material | THREE.Textur
   disposables.push(lavaMat, lavaMat2);
   const lavaChannels: THREE.Mesh[] = [];
   const addLavaStrip = (x: number, z: number, w: number, d: number): void => {
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(w, 0.12, d), lavaMat);
-    strip.position.set(x, 0.06, z);
+    const zs = b.zStretch;
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(w, 0.12, d * zs), lavaMat);
+    strip.position.set(x, 0.06, z * zs);
     b.root.add(strip);
     lavaChannels.push(strip);
-    const core = new THREE.Mesh(new THREE.BoxGeometry(w * 0.6, 0.14, d * 0.6), lavaMat2);
-    core.position.set(x, 0.07, z);
+    const core = new THREE.Mesh(new THREE.BoxGeometry(w * 0.6, 0.14, d * 0.6 * zs), lavaMat2);
+    core.position.set(x, 0.07, z * zs);
     b.root.add(core);
   };
   // two longitudinal channels + one transverse + crucible moat ring segments
@@ -1486,10 +1571,12 @@ const buildFoundry = (b: MapBuilder, disposables: (THREE.Material | THREE.Textur
   // small lava pools in the quadrants
   for (const [x, z] of [[-19, -20], [19, 20], [-19, 20], [19, -20]] as const) {
     const pool = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.6, 0.1, 24), lavaMat);
-    pool.position.set(x, 0.05, z);
+    pool.scale.z = b.zStretch;
+    pool.position.set(x, 0.05, z * b.zStretch);
     b.root.add(pool);
     const poolCore = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.7, 0.12, 20), lavaMat2);
-    poolCore.position.set(x, 0.06, z);
+    poolCore.scale.z = b.zStretch;
+    poolCore.position.set(x, 0.06, z * b.zStretch);
     b.root.add(poolCore);
     b.hazard(x, 0.8, z, 2.6, 0.8, 2.6, 'damage', 24, { label: 'LAVA POOL' });
   }
@@ -1522,7 +1609,7 @@ const buildFoundry = (b: MapBuilder, disposables: (THREE.Material | THREE.Textur
   const slagSpots: [number, number, number][] = [[-18, -10, 0], [18, 10, 2], [-18, 10, 4], [18, -10, 6], [0, -26, 1], [0, 26, 3]];
   slagSpots.forEach(([x, z, off]) => {
     const pad = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.6, 0.1, 18), slagMat);
-    pad.position.set(x, 0.06, z);
+    pad.position.set(x, 0.06, z * b.zStretch);
     b.root.add(pad);
     b.hazard(x, 0.8, z, 1.4, 0.8, 1.4, 'launch', 10.5, { label: 'SLAG VENT', period: 6, duty: 0.5, offset: off });
   });
@@ -1531,9 +1618,9 @@ const buildFoundry = (b: MapBuilder, disposables: (THREE.Material | THREE.Textur
   const hazeMat = new THREE.MeshBasicMaterial({ color: 0xff6b3c, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   disposables.push(hazeMat);
   for (const [x, z] of [[-7, -7], [7, -7], [-7, 7], [7, 7]] as const) {
-    const zone = new THREE.Mesh(new THREE.PlaneGeometry(6, 6), hazeMat);
+    const zone = new THREE.Mesh(new THREE.PlaneGeometry(6, 6 * b.zStretch), hazeMat);
     zone.rotation.x = -Math.PI / 2;
-    zone.position.set(x, 0.03, z);
+    zone.position.set(x, 0.03, z * b.zStretch);
     b.root.add(zone);
     const dx = Math.sign(x);
     const dz = Math.sign(z);
@@ -1555,12 +1642,26 @@ const buildFoundry = (b: MapBuilder, disposables: (THREE.Material | THREE.Textur
     for (const z of [-18, 18]) {
       b.box(0.5, 8.5, 0.5, sx * 27, 4.25, z, m.darkMetal, { rounded: 0.05 });
       b.box(10, 0.6, 0.8, sx * 22, 8.4, z, m.hazard, { collide: false, rounded: 0.05 });
-      const hook = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.2, 1.2), m.panelDark);
-      hook.position.set(sx * 22, 7.4, z);
+      const hook = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.2, 1.2 * b.zStretch), m.panelDark);
+      hook.position.set(sx * 22, 7.4, z * b.zStretch);
       hook.castShadow = true;
       b.root.add(hook);
     }
   }
+
+  // SNIPER NESTS — blast furnaces in the back corners behind each base.
+  // Rail-only: the stack is sheer and the approach lane skirts the lava.
+  sniperNest(b, { x: -24, z: -24, side: -1, h: 12, style: 'stack' }, disposables);
+  sniperNest(b, { x: 24, z: 24, side: 1, h: 12.5, style: 'stack' }, disposables);
+  coverWalls(b, 909, 6, -26, 26, -22, 22, {
+    hMin: 2.2, hMax: 4.0,
+    avoid: (x, z) =>
+      Math.hypot(x, z) < 9 || Math.abs(Math.abs(x) - 11) < 2.2 || (Math.abs(z) < 1.8 && Math.abs(x) < 13) ||
+      [[-19, -20], [19, 20], [-19, 20], [19, -20]].some(([px, pz]) => Math.hypot(x - px, z - pz) < 4.5) ||
+      [[-7, -16], [7, 16], [-7, 16], [7, -16], [-25, 0], [25, 0]].some(([px, pz]) => Math.hypot(x - px, z - pz) < 4) ||
+      Math.abs(x) > 24 && Math.abs(z) > 15 ||
+      Math.hypot(x + 24, z + 24) < 9 || Math.hypot(x - 24, z - 24) < 9,
+  });
 
   boundary(b, 31, 33, m.darkMetal);
   teamSpawns(b, -28.5, [-8.2, -5, -1.7, 1.7, 5, 8.2]);
@@ -1640,6 +1741,8 @@ interface KitSpec {
   anchors?: KitAnchor[];
   crates?: KitCrate[];
   defaultMags?: boolean;
+  /** [north(-z) nest, south(+z) nest] — rail-only sniper perches on home decks. */
+  nests?: [NestOpts, NestOpts];
   dress: DressFn;
 }
 
@@ -1662,7 +1765,7 @@ const mkFlat = (d: KitDisp, hex: number, opacity: number): THREE.MeshBasicMateri
 /** Freestanding decorative mesh (not baked into static batches — safe to animate). */
 const deco = (b: MapBuilder, geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, rotY = 0, parent?: THREE.Object3D): THREE.Mesh => {
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.set(x, y, z);
+  mesh.position.set(x, y, z * b.zStretch);
   mesh.rotation.y = rotY;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
@@ -1677,7 +1780,7 @@ const planter = (b: MapBuilder, x: number, y: number, z: number, leaf: THREE.Mat
 /** Small glowing sphere on a thin post. Returns the lantern group for sway animation. */
 const lanternPost = (b: MapBuilder, x: number, y: number, z: number, glow: THREE.Material, h = 1.6): THREE.Group => {
   const g = new THREE.Group();
-  g.position.set(x, y, z);
+  g.position.set(x, y, z * b.zStretch);
   const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, h, 6), b.mats.darkMetal);
   post.position.y = h / 2;
   post.castShadow = true;
@@ -1687,6 +1790,284 @@ const lanternPost = (b: MapBuilder, x: number, y: number, z: number, glow: THREE
   g.add(bulb);
   b.root.add(g);
   return g;
+};
+
+// ===========================================================================
+// SNIPER NESTS — one per home base per map. Each nest is a raised firing
+// platform reachable ONLY by grinding the accent rail up its support (no
+// stairs, no climbable geometry). Bullets still reach the nest; enemies can
+// shoot it but cannot climb onto it.
+// ===========================================================================
+type NestStyle = 'spire' | 'perch' | 'dome' | 'arch' | 'beam' | 'stack' | 'antenna' | 'shard';
+interface NestOpts {
+  /** authoring-space centre of the nest support */
+  x: number; z: number;
+  /** -1 = north(-z) base, +1 = south(+z) base */
+  side: -1 | 1;
+  /** support height (authoring units). Default 10. */
+  h?: number;
+  style: NestStyle;
+  /** floor height under the nest (for elevated bases). Default 0. */
+  baseY?: number;
+  /** unit-ish direction the access rail approaches from. Default: toward (0,0). */
+  approach?: [number, number];
+}
+
+const sniperNest = (b: MapBuilder, o: NestOpts, d?: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  const dir = -o.side; // face the arena centre
+  const baseY = o.baseY ?? 0;
+  const h = o.h ?? 10;
+  const topY = baseY + h;
+  const { x, z } = o;
+  const nestMat = m.panelDark;
+  const trimMat = m.steel;
+  // unit vector from the nest toward the field — rails always approach from
+  // the field side regardless of where the nest sits.
+  const [ax, az] = o.approach ?? [-x, -z];
+  const al = Math.hypot(ax, az) || 1;
+  const ux = ax / al, uz = az / al;
+  const std = (hex: number, rough = 0.8, metal = 0.2): THREE.MeshStandardMaterial => {
+    const mt = new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: metal });
+    d?.push(mt);
+    return mt;
+  };
+  const markerMat = new THREE.MeshBasicMaterial({
+    color: o.side < 0 ? 0x54e0ff : 0xffa42e,
+    transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending,
+    depthWrite: false, toneMapped: false,
+  });
+  d?.push(markerMat);
+
+  // shared finish: firing platform + partial parapet (gap faces the arena
+  // centre) + marker beacon + the ONLY way up (a grind rail).
+  const finishNest = (deckW: number, deckD: number, deckY: number): void => {
+    b.platform(deckW, deckD, x, deckY, z, 0.7, nestMat, { rounded: 0.1 });
+    b.platform(deckW * 0.7, deckD * 0.7, x, deckY + 0.06, z, 0.3, m.panelLight, { collide: false, rounded: 0.08 });
+    // parapet: both x edges + the edge AWAY from the arena centre
+    b.box(0.4, 1.0, deckD - 1.2, x - deckW / 2 + 0.4, deckY + 0.5, z, trimMat, { rounded: 0.05 });
+    b.box(0.4, 1.0, deckD - 1.2, x + deckW / 2 - 0.4, deckY + 0.5, z, trimMat, { rounded: 0.05 });
+    b.box(deckW - 1.2, 1.0, 0.4, x, deckY + 0.5, z - dir * (deckD / 2 - 0.4), trimMat, { rounded: 0.05 });
+    const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), markerMat);
+    beacon.position.set(x, deckY + 2.6, z * b.zStretch);
+    beacon.userData.mbDynamic = true;
+    b.root.add(beacon);
+    b.rail(
+      [x + ux * (deckD / 2 + 7), baseY + 1.2, z + uz * (deckD / 2 + 7)],
+      [x + ux * (deckD / 2 + 0.6), deckY + 0.9, z + uz * (deckD / 2 + 0.6)],
+    );
+  };
+
+  switch (o.style) {
+    case 'spire': {
+      // lattice mast + crown deck (BR-style silhouette, slimmer)
+      const leg = 2.0;
+      for (const [ox, oz] of [[-leg, -leg], [leg, -leg], [-leg, leg], [leg, leg]]) {
+        b.box(0.55, h, 0.55, x + ox, baseY + h / 2, z + oz, m.darkMetal, { rounded: 0.04 });
+      }
+      for (let i = 0; i < 4; i++) {
+        const yy = baseY + h * (0.18 + i * 0.2);
+        b.box(leg * 2 + 0.5, 0.4, 0.4, x, yy, z - leg, trimMat, { collide: false });
+        b.box(leg * 2 + 0.5, 0.4, 0.4, x, yy, z + leg, trimMat, { collide: false });
+        b.box(0.4, 0.4, leg * 2 + 0.5, x - leg, yy, z, trimMat, { collide: false });
+        b.box(0.4, 0.4, leg * 2 + 0.5, x + leg, yy, z, trimMat, { collide: false });
+      }
+      b.box(3.2, h * 0.82, 3.2, x, baseY + h * 0.41, z, m.darkMetal, { rounded: 0.08 });
+      finishNest(7.5, 7.5, topY);
+      b.cyl(0.08, 0.14, 4.5, x, topY + 2.4, z, trimMat, 6);
+      break;
+    }
+    case 'perch': {
+      // rock spire + cantilevered deck
+      const rockH = h * 0.92;
+      const rock = new THREE.Mesh(new THREE.ConeGeometry(6.5, rockH, 8, 3), std(0x5a5148, 0.95, 0.05));
+      rock.position.set(x, baseY + rockH / 2 - 0.5, z * b.zStretch);
+      rock.rotation.y = x * 0.7 + z;
+      rock.castShadow = rock.receiveShadow = true;
+      rock.userData.mbStatic = true;
+      b.root.add(rock);
+      b.staticCyl(x, baseY + rockH / 2, z, rockH / 2, 5.2);
+      const deckY = baseY + rockH - 0.5;
+      const px = x + ux * 4.5, pz = z + uz * 4.5;
+      b.box(10, 1.0, 10, px, deckY, pz, nestMat, { rounded: 0.15 });
+      b.box(7, 0.5, 7, px, deckY + 0.12, pz, m.panel, { collide: false, rounded: 0.1 });
+      for (let i = -2; i <= 2; i++) {
+        b.box(1.3, 0.16, 8.6, px + i * 1.8, deckY + 0.62, pz, trimMat, { collide: false });
+      }
+      // low rail on the field-facing edge only
+      b.box(8, 1.0, 0.4, px + ux * 4.4, deckY + 1.2, pz + uz * 4.4, trimMat, { collide: false });
+      b.box(0.4, 1.0, 8, px + ux * 4.4, deckY + 1.2, pz + uz * 4.4, trimMat, { collide: false });
+      const totem = new THREE.Mesh(new THREE.OctahedronGeometry(0.8, 0), markerMat);
+      totem.position.set(px, deckY + 3.2, pz * b.zStretch);
+      totem.userData.mbDynamic = true;
+      b.root.add(totem);
+      b.rail(
+        [px + ux * 14, baseY + 1.2, pz + uz * 14],
+        [px + ux * 4.6, deckY + 1.4, pz + uz * 4.6],
+      );
+      break;
+    }
+    case 'dome': {
+      // observatory drum with an open crown deck; a half-dome sits behind as
+      // a silhouette so it never blocks the firing lane
+      b.cyl(4.4, 5.0, h * 0.8, x, baseY + h * 0.4, z, nestMat, 18);
+      b.staticCyl(x, baseY + h * 0.4, z, h * 0.4, 4.7);
+      const drumTop = baseY + h * 0.8;
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(3.6, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), std(0x8a97a8, 0.4, 0.6));
+      dome.position.set(x, drumTop + 1.1, (z - dir * 4.2) * b.zStretch);
+      dome.castShadow = dome.receiveShadow = true;
+      dome.userData.mbStatic = true;
+      b.root.add(dome);
+      b.cyl(3.7, 3.9, 1.2, x, drumTop + 0.5, z - dir * 4.2, trimMat, 16);
+      finishNest(8.5, 8.5, drumTop + 0.2);
+      break;
+    }
+    case 'arch': {
+      // gateway arch — platform spanning two pylons
+      const legH = h * 0.8;
+      for (const ox of [-4.2, 4.2]) {
+        b.box(1.6, legH, 1.6, x + ox, baseY + legH / 2, z, m.darkMetal, { rounded: 0.08 });
+      }
+      b.box(10.5, 1.4, 2.2, x, baseY + legH + 0.7, z, nestMat, { rounded: 0.1 });
+      for (let i = -2; i <= 2; i++) {
+        b.box(0.5, 2.2, 0.5, x + i * 2.1, baseY + legH - 0.4, z + dir * 0.9, trimMat, { collide: false });
+      }
+      finishNest(8.5, 5.5, baseY + legH + 1.5);
+      break;
+    }
+    case 'beam': {
+      // twin pylons + skybridge deck
+      for (const ox of [-5.5, 5.5]) {
+        b.box(1.4, h * 0.85, 1.4, x + ox, baseY + h * 0.425, z, m.darkMetal, { rounded: 0.08 });
+        b.box(2.6, 0.8, 2.6, x + ox, baseY + h * 0.85 + 0.4, z, trimMat, { rounded: 0.05 });
+      }
+      b.box(13, 0.9, 7, x, baseY + h * 0.85 + 0.9, z, nestMat, { rounded: 0.08 });
+      b.glowStrip(x, baseY + h * 0.85 + 1.38, z, 11, 0.05, 0.16).castShadow = false;
+      // parapet on the edge AWAY from the field + short lips on the x ends —
+      // the approach side stays open for the rail.
+      b.box(12, 1.0, 0.4, x, baseY + h * 0.85 + 1.9, z - dir * 3.1, trimMat, { collide: false });
+      b.box(0.4, 1.0, 5.6, x - 6.1, baseY + h * 0.85 + 1.9, z, trimMat, { collide: false });
+      b.box(0.4, 1.0, 5.6, x + 6.1, baseY + h * 0.85 + 1.9, z, trimMat, { collide: false });
+      const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), markerMat);
+      beacon.position.set(x, baseY + h * 0.85 + 3.4, z * b.zStretch);
+      beacon.userData.mbDynamic = true;
+      b.root.add(beacon);
+      b.rail(
+        [x + ux * 16, baseY + 1.2, z + uz * 16],
+        [x + ux * 3.2, baseY + h * 0.85 + 2.5, z + uz * 3.2],
+      );
+      break;
+    }
+    case 'stack': {
+      // industrial chimney + crown deck
+      b.cyl(3.4, 4.6, h, x, baseY + h / 2, z, nestMat, 16);
+      b.staticCyl(x, baseY + h / 2, z, h / 2, 3.9);
+      for (let i = 0; i < 3; i++) {
+        b.cyl(4.0 - i * 0.3, 4.3 - i * 0.3, 0.7, x, baseY + h * (0.55 + i * 0.16), z, trimMat, 16);
+      }
+      b.disc(6.4, x, topY, z, 0.8, m.panel, 20);
+      // crown rim wall (gap toward field)
+      for (let i = 0; i < 7; i++) {
+        const a = (i / 7) * Math.PI * 2;
+        const deg = ((a * 180) / Math.PI + 360) % 360;
+        const gapDeg = dir > 0 ? 90 : 270;
+        if (Math.abs(deg - gapDeg) < 30) continue;
+        b.box(2.6, 1.1, 0.5, x + Math.cos(a) * 5.4, topY + 0.9, z + Math.sin(a) * 5.4,
+          trimMat, { rotY: -a + Math.PI / 2, rounded: 0.05 });
+      }
+      const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), markerMat);
+      beacon.position.set(x, topY + 2.8, z * b.zStretch);
+      beacon.userData.mbDynamic = true;
+      b.root.add(beacon);
+      b.rail(
+        [x + ux * 13, baseY + 1.2, z + uz * 13],
+        [x + ux * 4.8, topY + 0.9, z + uz * 4.8],
+      );
+      break;
+    }
+    case 'antenna': {
+      // slim mast + small ring platform near the top
+      b.cyl(0.35, 0.9, h, x, baseY + h / 2, z, m.darkMetal, 8);
+      b.staticCyl(x, baseY + h / 2, z, h / 2, 0.7);
+      for (let i = 0; i < 3; i++) {
+        const yy = baseY + h * (0.45 + i * 0.18);
+        b.box(3.2 - i * 0.5, 0.3, 0.3, x, yy, z, trimMat, { collide: false });
+        b.box(0.3, 0.3, 3.2 - i * 0.5, x, yy, z, trimMat, { collide: false });
+      }
+      const deckY = baseY + h * 0.82;
+      b.disc(4.2, x, deckY, z, 0.6, nestMat, 18);
+      b.glowStrip(x, deckY + 0.05, z, 6.4, 0.05, 0.18).castShadow = false;
+      // short lip on the edge away from the field
+      b.box(5.6, 0.9, 0.35, x, deckY + 0.6, z - dir * 3.4, trimMat, { collide: false });
+      const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.6, 0), markerMat);
+      beacon.position.set(x, deckY + 2.4, z * b.zStretch);
+      beacon.userData.mbDynamic = true;
+      b.root.add(beacon);
+      b.cyl(0.06, 0.1, 3.4, x, deckY + 2.2, z, trimMat, 6);
+      b.rail(
+        [x + ux * 11, baseY + 1.2, z + uz * 11],
+        [x + ux * 3.4, deckY + 0.8, z + uz * 3.4],
+      );
+      break;
+    }
+    case 'shard': {
+      // crystalline spire + floating deck (monolith/vanta flavour)
+      const shardH = h * 0.9;
+      const shard = deco(b, new THREE.ConeGeometry(3.6, shardH, 6), std(0x3a3f66, 0.5, 0.5), x, baseY + shardH / 2, z, 0.4);
+      shard.castShadow = true;
+      b.staticCyl(x, baseY + shardH / 2, z, shardH / 2, 2.6);
+      const deckY = baseY + shardH + 1.2;
+      b.box(8.5, 0.8, 8.5, x, deckY, z, nestMat, { rounded: 0.12, rotY: 0.3 });
+      b.box(6, 0.4, 6, x, deckY + 0.1, z, m.glass, { collide: false, rounded: 0.08 });
+      for (const [ox, oz] of [[-3.6, -3.6], [3.6, -3.6], [-3.6, 3.6], [3.6, 3.6]] as const) {
+        b.box(0.4, 1.0, 0.4, x + ox, deckY + 0.7, z + oz, trimMat, { collide: false });
+      }
+      const shardTip = deco(b, new THREE.OctahedronGeometry(0.9, 0), markerMat, x, deckY + 3.0, z);
+      shardTip.userData.mbDynamic = true;
+      b.rail(
+        [x + ux * 13, baseY + 1.2, z + uz * 13],
+        [x + ux * 3.4, deckY + 0.9, z + uz * 3.4],
+      );
+      break;
+    }
+  }
+};
+
+/** deterministic PRNG for scatter placement (stable across reloads) */
+const mulberry32 = (seed: number): (() => number) => {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+/** Scatter low cover walls across the field — the "more walls" pass. */
+const coverWalls = (
+  b: MapBuilder,
+  seed: number,
+  count: number,
+  x0: number, x1: number, z0: number, z1: number,
+  opts: { baseY?: number; hMin?: number; hMax?: number; avoid?: (x: number, z: number) => boolean } = {},
+): void => {
+  const rand = mulberry32(seed);
+  const hMin = opts.hMin ?? 2.4;
+  const hMax = opts.hMax ?? 4.2;
+  const by = opts.baseY ?? 0;
+  for (let i = 0; i < count; i++) {
+    const x = x0 + rand() * (x1 - x0);
+    const z = z0 + rand() * (z1 - z0);
+    if (opts.avoid?.(x, z)) continue;
+    const h = hMin + rand() * (hMax - hMin);
+    const len = 5 + rand() * 8;
+    const mat = rand() < 0.55 ? b.mats.panelDark : rand() < 0.8 ? b.mats.panel : b.mats.hazard;
+    b.box(len, h, 0.9 + rand() * 0.7, x, by + h / 2, z, mat, { rotY: rand() * Math.PI, rounded: 0.06 });
+    if (rand() < 0.4) {
+      b.box(len * 0.45, h * 0.55, 0.9, x + len * 0.4, by + h * 0.28, z + 1.6, mat, { rotY: rand() * Math.PI, rounded: 0.05 });
+    }
+  }
 };
 
 // ===========================================================================
@@ -1744,7 +2125,7 @@ const dressTerraces: DressFn = (b, spec, d, anims) => {
 
   // rotating halo ring above the L3 keep (spoked so rotation reads)
   const halo = new THREE.Group();
-  halo.position.set(0, 6.1, 1);
+  halo.position.set(0, 6.1, 1 * b.zStretch);
   const ringMesh = new THREE.Mesh(new THREE.TorusGeometry(5.4, 0.07, 6, 48), greenGlow);
   ringMesh.rotation.x = Math.PI / 2;
   halo.add(ringMesh);
@@ -1772,7 +2153,7 @@ const dressClockwork: DressFn = (b, spec, d, anims) => {
   const gears: { g: THREE.Group; dir: number; speed: number }[] = [];
   const makeGear = (x: number, z: number, r: number, dir: number): void => {
     const g = new THREE.Group();
-    g.position.set(x, 0.16, z);
+    g.position.set(x, 0.16, z * b.zStretch);
     const discM = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.05, 0.24, 24), brass);
     discM.position.y = 0.12;
     g.add(discM);
@@ -1795,7 +2176,7 @@ const dressClockwork: DressFn = (b, spec, d, anims) => {
 
   // ---- great vertical gear on the north skyline ----
   const wallGear = new THREE.Group();
-  wallGear.position.set(0, 6.4, -30.6);
+  wallGear.position.set(0, 6.4, -30.6 * b.zStretch);
   const wgRing = new THREE.Mesh(new THREE.TorusGeometry(4.2, 0.4, 8, 40), brass);
   wallGear.add(wgRing);
   for (let i = 0; i < 8; i++) {
@@ -1826,7 +2207,7 @@ const dressClockwork: DressFn = (b, spec, d, anims) => {
       b.box(2.5, 0.4, 2.5, tx, 8.1, tz, brass, { collide: false });
       // clock head facing arena centre
       const head = new THREE.Group();
-      head.position.set(tx, 9.0, tz);
+      head.position.set(tx, 9.0, tz * b.zStretch);
       head.lookAt(0, 9.0, 0);
       const face = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 0.18, 20), clockFace);
       face.rotation.x = Math.PI / 2;
@@ -1921,7 +2302,7 @@ const dressGlasshouse: DressFn = (b, spec, d, anims) => {
     const a = ((i % 4) / 4) * Math.PI * 2 + (lower ? 0 : 0.4);
     const len = topY - 2.1;
     const g = new THREE.Group();
-    g.position.set(Math.cos(a) * r, topY, Math.sin(a) * r);
+    g.position.set(Math.cos(a) * r, topY, Math.sin(a) * r * b.zStretch);
     const strand = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.05, len, 5), leaf);
     strand.position.y = -len / 2;
     g.add(strand);
@@ -2123,10 +2504,10 @@ const dressCanyon: DressFn = (b, spec, d, anims) => {
 
   // ---- dry riverbed strip + pebbles ----
   const bed = deco(b, new THREE.BoxGeometry(7, 0.05, 72, ), rockDark, 0, 0.02, 0);
-  bed.scale.z = 1; bed.receiveShadow = true;
+  bed.scale.z = b.zStretch; bed.receiveShadow = true;
   for (let i = 0; i < 24; i++) {
     const px = (Math.random() - 0.5) * 5;
-    const pz = (Math.random() - 0.5) * 66;
+    const pz = (Math.random() - 0.5) * 66 * b.zStretch;
     const s = 0.2 + Math.random() * 0.4;
     b.box(s, s * 0.6, s * 1.4, px, s * 0.3, pz, i % 2 ? rock : rockDark, { collide: false, cast: false, rotY: Math.random() * 3 });
   }
@@ -2158,7 +2539,7 @@ const dressCanyon: DressFn = (b, spec, d, anims) => {
   for (let i = 0; i < 90; i++) {
     dpos[i * 3] = (Math.random() - 0.5) * 44;
     dpos[i * 3 + 1] = 0.5 + Math.random() * 7;
-    dpos[i * 3 + 2] = (Math.random() - 0.5) * 70;
+    dpos[i * 3 + 2] = (Math.random() - 0.5) * 70 * b.zStretch;
   }
   dustGeo.setAttribute('position', new THREE.BufferAttribute(dpos, 3));
   const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ color: 0xffc890, size: 0.1, transparent: true, opacity: 0.5, depthWrite: false }));
@@ -2198,7 +2579,7 @@ const dressTidal: DressFn = (b, spec, d, anims) => {
   const buoys: THREE.Group[] = [];
   for (const [bx, bz] of [[-27, -12], [-27, 0], [-27, 12], [27, -12], [27, 0], [27, 12]] as const) {
     const g = new THREE.Group();
-    g.position.set(bx, 0, bz);
+    g.position.set(bx, 0, bz * b.zStretch);
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 2.0, 8), m.steel);
     post.position.y = 1.0;
     g.add(post);
@@ -2225,7 +2606,7 @@ const dressTidal: DressFn = (b, spec, d, anims) => {
   // ---- sandbars ----
   for (const [bx, bz, br] of [[-6, 24, 3.2], [6, -24, 2.6], [-28, 8, 2.2], [28, -8, 2.4]] as const) {
     const bar = deco(b, new THREE.CylinderGeometry(br, br * 1.2, 0.5, 14), sand, bx, -0.05, bz);
-    bar.scale.z = 0.55;
+    bar.scale.z = 0.55 * b.zStretch;
     bar.receiveShadow = true;
   }
 
@@ -2234,6 +2615,7 @@ const dressTidal: DressFn = (b, spec, d, anims) => {
   for (const [mx, mz, mw] of [[-14, 0, 10], [14, 0, 10]] as const) {
     const mist = deco(b, new THREE.PlaneGeometry(mw, 30), mkFlat(d, 0x9adfe8, 0.07), mx, 1.1, mz);
     mist.rotation.y = Math.PI / 2;
+    mist.scale.x = b.zStretch; // local x maps to world z after the yaw
     mist.castShadow = false; mist.receiveShadow = false;
     mists.push(mist);
   }
@@ -2299,6 +2681,7 @@ const dressMetro: DressFn = (b, spec, d, anims) => {
   // ---- trench mist ----
   const trenchMist = deco(b, new THREE.PlaneGeometry(11, 20), mkFlat(d, 0x6a9ac8, 0.1), 0, -6, 0);
   trenchMist.rotation.y = Math.PI / 2;
+  trenchMist.scale.x = b.zStretch;
   trenchMist.castShadow = false; trenchMist.receiveShadow = false;
 
   anims.push((_dt, el) => {
@@ -2353,7 +2736,7 @@ const dressMonolith: DressFn = (b, spec, d, anims) => {
     const r = 20 + Math.random() * 30;
     spos[i * 3] = Math.cos(a) * r;
     spos[i * 3 + 1] = 12 + Math.random() * 26;
-    spos[i * 3 + 2] = Math.sin(a) * r;
+    spos[i * 3 + 2] = Math.sin(a) * r * b.zStretch;
   }
   starGeo.setAttribute('position', new THREE.BufferAttribute(spos, 3));
   const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xcfd4ff, size: 0.16, transparent: true, opacity: 0.75, depthWrite: false }));
@@ -2383,7 +2766,7 @@ const dressHelios: DressFn = (b, spec, d, anims) => {
   const panels: THREE.Object3D[] = [];
   const addPanel = (x: number, z: number, y: number, rotY: number): void => {
     const g = new THREE.Group();
-    g.position.set(x, y, z);
+    g.position.set(x, y, z * b.zStretch);
     g.rotation.y = rotY;
     const frame = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.12, 2.4), frameMat);
     frame.position.y = 0.55;
@@ -2487,7 +2870,7 @@ const dressAbyss: DressFn = (b, spec, d, anims) => {
   for (let i = 0; i < 110; i++) {
     mpos[i * 3] = (Math.random() - 0.5) * 52;
     mpos[i * 3 + 1] = -12 + Math.random() * 14;
-    mpos[i * 3 + 2] = (Math.random() - 0.5) * 52;
+    mpos[i * 3 + 2] = (Math.random() - 0.5) * 52 * b.zStretch;
   }
   moteGeo.setAttribute('position', new THREE.BufferAttribute(mpos, 3));
   const motes = new THREE.Points(moteGeo, new THREE.PointsMaterial({ color: 0x35f0d0, size: 0.18, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false }));
@@ -2575,6 +2958,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: -26, y: 2.4, z: -26 }, { x: 26, y: 2.4, z: -26 }, { x: -26, y: 2.4, z: 26 }, { x: 26, y: 2.4, z: 26 },
       { x: 0, y: 2.4, z: -30 }, { x: 0, y: 2.4, z: 30 },
     ],
+    nests: [
+      { x: -18, z: -33, side: -1, h: 10, style: 'beam', baseY: 1.15 },
+      { x: 18, z: 33, side: 1, h: 10.5, style: 'beam', baseY: 1.15 },
+    ],
     dress: dressTerraces,
   },
   clockwork: {
@@ -2652,6 +3039,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: -26, z: 0, weight: 'light', y: 0.9 }, { x: 26, z: 0, weight: 'light', y: 0.9 },
       { x: 0, z: 0, weight: 'medium', y: 2.2 },
     ],
+    nests: [
+      { x: -14, z: -28.5, side: -1, h: 9.5, style: 'arch', baseY: 1.15 },
+      { x: 14, z: 28.5, side: 1, h: 10, style: 'arch', baseY: 1.15 },
+    ],
     dress: dressClockwork,
   },
   glasshouse: {
@@ -2711,6 +3102,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: 0, y: 12.5, z: 0, r: 3 },
       { x: 0, y: 3.4, z: -28 }, { x: 0, y: 3.4, z: 28 }, { x: -28, y: 3.4, z: 0 }, { x: 28, y: 3.4, z: 0 },
     ],
+    nests: [
+      { x: -14, z: -27.25, side: -1, h: 9.5, style: 'dome', baseY: 1.15 },
+      { x: 14, z: 27.25, side: 1, h: 10, style: 'dome', baseY: 1.15 },
+    ],
     dress: dressGlasshouse,
   },
   bazaar: {
@@ -2767,6 +3162,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: -8, y: 2.4, z: -18 }, { x: 8, y: 2.4, z: -18 }, { x: -8, y: 2.4, z: 18 }, { x: 8, y: 2.4, z: 18 },
       { x: 0, y: 5.5, z: 0 },
       { x: -32, y: 2.6, z: -16 }, { x: 32, y: 2.6, z: 16 }, { x: -32, y: 2.6, z: 16 }, { x: 32, y: 2.6, z: -16 },
+    ],
+    nests: [
+      { x: -7, z: -23.5, side: -1, h: 9.5, style: 'arch', baseY: 1.15 },
+      { x: 7, z: 23.5, side: 1, h: 10, style: 'arch', baseY: 1.15 },
     ],
     dress: dressBazaar,
   },
@@ -2838,6 +3237,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: 0, y: 3.8, z: 0 },
       { x: 0, y: 2.7, z: -28 }, { x: 0, y: 2.7, z: 28 }, { x: -28, y: 2.7, z: 0 }, { x: 28, y: 2.7, z: 0 },
     ],
+    nests: [
+      { x: -16, z: -27.25, side: -1, h: 11, style: 'stack', baseY: 1.15 },
+      { x: 16, z: 27.25, side: 1, h: 11.5, style: 'stack', baseY: 1.15 },
+    ],
     dress: dressReactor,
   },
   canyon: {
@@ -2906,6 +3309,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: 0, z: 24, weight: 'medium' }, { x: 0, z: -24, weight: 'light' },
       { x: 14, z: 0, weight: 'light' }, { x: -14, z: 0, weight: 'medium' },
       { x: 0, z: 0, weight: 'heavy' },
+    ],
+    nests: [
+      { x: -16, z: -36, side: -1, h: 10, style: 'beam', baseY: 1.15 },
+      { x: 16, z: 36, side: 1, h: 10.5, style: 'beam', baseY: 1.15 },
     ],
     dress: dressCanyon,
   },
@@ -2981,6 +3388,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: 15, z: 15, weight: 'medium' }, { x: -15, z: -15, weight: 'medium' },
       { x: 15, z: -15, weight: 'light' }, { x: -15, z: 15, weight: 'light' },
     ],
+    nests: [
+      { x: -12, z: -27.25, side: -1, h: 10, style: 'beam', baseY: 1.15 },
+      { x: 12, z: 27.25, side: 1, h: 10.5, style: 'beam', baseY: 1.15 },
+    ],
     dress: dressTidal,
   },
   metro: {
@@ -3045,6 +3456,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: -9, y: 5.5, z: 0 }, { x: 9, y: 5.5, z: 0 },
       { x: -34, y: 2.6, z: -13 }, { x: 34, y: 2.6, z: -13 }, { x: -34, y: 2.6, z: 13 }, { x: 34, y: 2.6, z: 13 },
     ],
+    nests: [
+      { x: -18, z: -23.75, side: -1, h: 10, style: 'antenna', baseY: 1.15 },
+      { x: 18, z: 23.75, side: 1, h: 10.5, style: 'antenna', baseY: 1.15 },
+    ],
     dress: dressMetro,
   },
   monolith: {
@@ -3105,6 +3520,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: 20, z: -20, weight: 'light' }, { x: -20, z: 20, weight: 'medium' },
       { x: 20, z: 0, weight: 'light' }, { x: -20, z: 0, weight: 'medium' },
       { x: 0, z: -20, weight: 'light' }, { x: 0, z: 20, weight: 'medium' },
+    ],
+    nests: [
+      { x: -15, z: -31.75, side: -1, h: 11, style: 'shard', baseY: 1.15 },
+      { x: 15, z: 31.75, side: 1, h: 11.5, style: 'shard', baseY: 1.15 },
     ],
     dress: dressMonolith,
   },
@@ -3178,6 +3597,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: 0, y: 2.6, z: -24 }, { x: 0, y: 2.6, z: 24 },
       { x: -34, y: 2.8, z: -12 }, { x: 34, y: 2.8, z: 12 }, { x: -34, y: 2.8, z: 12 }, { x: 34, y: 2.8, z: -12 },
     ],
+    nests: [
+      { x: -16, z: -21.75, side: -1, h: 10, style: 'beam', baseY: 1.15 },
+      { x: 16, z: 21.75, side: 1, h: 10.5, style: 'beam', baseY: 1.15 },
+    ],
     dress: dressHelios,
   },
   abyss: {
@@ -3228,6 +3651,10 @@ const KIT_SPECS: Record<string, KitSpec> = {
       { x: 0, y: 4.4, z: 0 },
       { x: -14, y: 9, z: -14 }, { x: 14, y: 9, z: -14 }, { x: -14, y: 9, z: 14 }, { x: 14, y: 9, z: 14 },
       { x: -33, y: 2.4, z: -33 }, { x: 33, y: 2.4, z: -33 }, { x: -33, y: 2.4, z: 33 }, { x: 33, y: 2.4, z: 33 },
+    ],
+    nests: [
+      { x: 22, z: -35, side: -1, h: 10, style: 'perch', baseY: 1.2, approach: [-1, 0] },
+      { x: -22, z: 35, side: 1, h: 10.5, style: 'perch', baseY: 1.2, approach: [1, 0] },
     ],
     dress: dressAbyss,
   },
@@ -3305,9 +3732,9 @@ const buildKitMap = (id: string, b: MapBuilder, disposables: (THREE.Material | T
     if (p.kind === 'hole') {
       const deepMat = new THREE.MeshBasicMaterial({ color: 0x03182e, toneMapped: false });
       disposables.push(deepMat);
-      const deep = new THREE.Mesh(new THREE.PlaneGeometry(p.w + 8, p.d + 8), deepMat);
+      const deep = new THREE.Mesh(new THREE.PlaneGeometry(p.w + 8, p.d * b.zStretch + 8), deepMat);
       deep.rotation.x = -Math.PI / 2;
-      deep.position.set(p.x, -16, p.z);
+      deep.position.set(p.x, -16, p.z * b.zStretch);
       b.root.add(deep);
       continue;
     }
@@ -3317,9 +3744,9 @@ const buildKitMap = (id: string, b: MapBuilder, disposables: (THREE.Material | T
     const hzMat = new THREE.MeshBasicMaterial({ color: pitColor(p.kind), transparent: true, opacity: p.kind === 'slow' ? 0.4 : 0.2, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
     disposables.push(hzMat);
     pulseMats.push(hzMat);
-    const strip = new THREE.Mesh(new THREE.PlaneGeometry(p.w, p.d), hzMat);
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(p.w, p.d * b.zStretch), hzMat);
     strip.rotation.x = -Math.PI / 2;
-    strip.position.set(p.x, baseY + 0.05, p.z);
+    strip.position.set(p.x, baseY + 0.05, p.z * b.zStretch);
     b.root.add(strip);
     const cy = baseY + (p.kind === 'slow' ? 1.4 : p.kind === 'launch' ? 1.2 : 1.0);
     const hy = p.kind === 'slow' ? 1.3 : p.kind === 'launch' ? 1.2 : 1.1;
@@ -3346,6 +3773,31 @@ const buildKitMap = (id: string, b: MapBuilder, disposables: (THREE.Material | T
 
   // ---- bespoke dressing + animation hooks ----
   spec.dress(b, spec, disposables, anims);
+
+  // ---- sniper nests (one per home base, on the spawn deck) ----
+  if (spec.nests) {
+    for (const n of spec.nests) sniperNest(b, n, disposables);
+  }
+
+  // ---- cover walls: scattered mid-field barriers. Kept out of the spawn
+  // decks / goal mouths (|z| band), hole pits, the core ring and nest rails.
+  {
+    const wallRand = mulberry32(0xC0FFEE + spec.hx * 7 + spec.hz * 13);
+    const holeRects = (spec.pits ?? []).filter((p) => p.kind === 'hole');
+    const nestGuards = (spec.nests ?? []).map((n) => [n.x, n.z, 20] as const);
+    const wz = spec.hz - (spec.spawnDeckY === 0 ? 14 : 12);
+    for (let i = 0; i < 18; i++) {
+      const x = (wallRand() * 2 - 1) * (spec.hx - 4);
+      const z = (wallRand() * 2 - 1) * wz;
+      if (Math.hypot(x, z) < 8) continue;
+      if (holeRects.some((p) => Math.abs(x - p.x) < p.w / 2 + 2 && Math.abs(z - p.z) < p.d / 2 + 2)) continue;
+      if (nestGuards.some(([nx, nz, r]) => Math.hypot(x - nx, z - nz) < r)) continue;
+      const h = 2.6 + wallRand() * 1.8;
+      const len = 5 + wallRand() * 7;
+      const mat = wallRand() < 0.55 ? m.panelDark : wallRand() < 0.8 ? m.panel : m.hazard;
+      b.box(len, h, 0.9 + wallRand() * 0.6, x, supportY(x, z) + h / 2, z, mat, { rotY: wallRand() * Math.PI, rounded: 0.06 });
+    }
+  }
 
   // ---- spawns / goals / core ----
   // BATTLE EVOLUTION: spawn line sits well inside the arena and goal zones hug
@@ -4198,7 +4650,7 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
         skyTop: 0x1c0c04,
         skyBottom: 0xb35a1a,
         killY: -12,
-      }, 1.4);
+      }, 1.4, 1.5);
       buildFactory(b, disposables);
       result = b.finish();
       break;
@@ -4214,7 +4666,7 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
         skyTop: 0x062a4a,
         skyBottom: 0x9ff7ea,
         killY: -2.0,
-      }, 1.4);
+      }, 1.4, 1.5);
       buildOcean(b, disposables);
       result = b.finish();
       break;
@@ -4230,7 +4682,7 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
         skyTop: 0x0e0524,
         skyBottom: 0x7a2a8a,
         killY: -12,
-      }, 1.4);
+      }, 1.4, 1.5);
       buildPlaza(b, disposables);
       result = b.finish();
       break;
@@ -4246,7 +4698,7 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
         skyTop: 0x050a24,
         skyBottom: 0xffe0b0,
         killY: -12,
-      }, 1.3);
+      }, 1.3, 1.55);
       buildSummit(b, disposables);
       result = b.finish();
       break;
@@ -4262,7 +4714,7 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
         skyTop: 0x1c0c04,
         skyBottom: 0xd87a2a,
         killY: -12,
-      }, 1.32);
+      }, 1.32, 1.5);
       buildIronharbor(b, disposables);
       result = b.finish();
       break;
@@ -4278,7 +4730,7 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
         skyTop: 0x04050f,
         skyBottom: 0x3a2a7a,
         killY: -12,
-      }, 1.32);
+      }, 1.32, 1.5);
       buildVanta(b, disposables);
       result = b.finish();
       break;
@@ -4294,7 +4746,7 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
         skyTop: 0x04121f,
         skyBottom: 0xcfeaff,
         killY: -12,
-      }, 1.32);
+      }, 1.32, 1.5);
       buildFrostline(b, disposables);
       result = b.finish();
       break;
@@ -4310,7 +4762,7 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
         skyTop: 0x1c0505,
         skyBottom: 0xd84a1a,
         killY: -12,
-      }, 1.32);
+      }, 1.32, 1.5);
       buildFoundry(b, disposables);
       result = b.finish();
       break;
@@ -4326,21 +4778,21 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
     case 'monolith':
     case 'helios':
     case 'abyss': {
-      const kitThemes: Record<string, { accent: number; sunDir: [number, number, number]; ambientColor: number; sunColor: number; fogColor: number; fogDensity: number; skyTop: number; skyBottom: number; killY: number; scale: number }> = {
-        terraces:   { accent: 0x4dff7a, sunDir: [0.4, 0.85, 0.3], ambientColor: 0x4a7a4a, sunColor: 0xfff4d0, fogColor: 0x2a5a34, fogDensity: 0.005, skyTop: 0x081408, skyBottom: 0xa8e88a, killY: -12, scale: 1.15 },
-        clockwork:  { accent: 0xffc94d, sunDir: [-0.4, 0.8, 0.45], ambientColor: 0x6a5a30, sunColor: 0xffe8b0, fogColor: 0x4a3410, fogDensity: 0.006, skyTop: 0x140e04, skyBottom: 0xd8a84a, killY: -12, scale: 1.15 },
-        glasshouse: { accent: 0x7fffd4, sunDir: [0.35, 0.9, -0.3], ambientColor: 0x6a9a8a, sunColor: 0xeafff8, fogColor: 0x1a4a44, fogDensity: 0.004, skyTop: 0x02100f, skyBottom: 0xb8fff0, killY: -12, scale: 1.1 },
-        bazaar:     { accent: 0xff6b8a, sunDir: [0.3, 0.78, -0.5], ambientColor: 0x6a3040, sunColor: 0xffd0c0, fogColor: 0x3a0e20, fogDensity: 0.008, skyTop: 0x12040c, skyBottom: 0xd86a8a, killY: -12, scale: 1.15 },
-        reactor:    { accent: 0x6fd8ff, sunDir: [-0.35, 0.85, 0.4], ambientColor: 0x3a5a7a, sunColor: 0xd8ecff, fogColor: 0x0a1c30, fogDensity: 0.007, skyTop: 0x020814, skyBottom: 0x4a8ac8, killY: -12, scale: 1.15 },
-        canyon:     { accent: 0xff9a4d, sunDir: [0.5, 0.75, 0.3], ambientColor: 0x7a4a28, sunColor: 0xffe0b0, fogColor: 0x5a2a10, fogDensity: 0.007, skyTop: 0x180a04, skyBottom: 0xe89a5a, killY: -12, scale: 1.2 },
-        tidal:      { accent: 0x4dd8c8, sunDir: [-0.3, 0.88, 0.4], ambientColor: 0x4a7a80, sunColor: 0xf0fff8, fogColor: 0x14444a, fogDensity: 0.005, skyTop: 0x02141a, skyBottom: 0x8ae8d8, killY: -12, scale: 1.15 },
-        metro:      { accent: 0x54e0ff, sunDir: [0.25, 0.8, -0.4], ambientColor: 0x3a4a5a, sunColor: 0xcfe0ff, fogColor: 0x0a1220, fogDensity: 0.009, skyTop: 0x04060f, skyBottom: 0x2a4a6a, killY: -9, scale: 1.2 },
-        monolith:   { accent: 0x8f9bff, sunDir: [0.3, 0.82, -0.45], ambientColor: 0x4a4a6a, sunColor: 0xd8d8ff, fogColor: 0x0a0a18, fogDensity: 0.009, skyTop: 0x04040c, skyBottom: 0x3a3a6a, killY: -12, scale: 1.2 },
-        helios:     { accent: 0xc8ff4d, sunDir: [0.45, 0.9, 0.25], ambientColor: 0x6a7a3a, sunColor: 0xfffbe0, fogColor: 0x2a3a10, fogDensity: 0.005, skyTop: 0x0a1404, skyBottom: 0xc8e88a, killY: -12, scale: 1.15 },
-        abyss:      { accent: 0x1a5cff, sunDir: [-0.3, 0.85, -0.35], ambientColor: 0x1a3a6a, sunColor: 0xbfe0ff, fogColor: 0x04101e, fogDensity: 0.008, skyTop: 0x01040c, skyBottom: 0x1a3a6a, killY: -22, scale: 1.2 },
+      const kitThemes: Record<string, { accent: number; sunDir: [number, number, number]; ambientColor: number; sunColor: number; fogColor: number; fogDensity: number; skyTop: number; skyBottom: number; killY: number; scale: number; zs: number }> = {
+        terraces:   { accent: 0x4dff7a, sunDir: [0.4, 0.85, 0.3], ambientColor: 0x4a7a4a, sunColor: 0xfff4d0, fogColor: 0x2a5a34, fogDensity: 0.005, skyTop: 0x081408, skyBottom: 0xa8e88a, killY: -12, scale: 1.15, zs: 1.4 },
+        clockwork:  { accent: 0xffc94d, sunDir: [-0.4, 0.8, 0.45], ambientColor: 0x6a5a30, sunColor: 0xffe8b0, fogColor: 0x4a3410, fogDensity: 0.006, skyTop: 0x140e04, skyBottom: 0xd8a84a, killY: -12, scale: 1.15, zs: 1.4 },
+        glasshouse: { accent: 0x7fffd4, sunDir: [0.35, 0.9, -0.3], ambientColor: 0x6a9a8a, sunColor: 0xeafff8, fogColor: 0x1a4a44, fogDensity: 0.004, skyTop: 0x02100f, skyBottom: 0xb8fff0, killY: -12, scale: 1.1, zs: 1.45 },
+        bazaar:     { accent: 0xff6b8a, sunDir: [0.3, 0.78, -0.5], ambientColor: 0x6a3040, sunColor: 0xffd0c0, fogColor: 0x3a0e20, fogDensity: 0.008, skyTop: 0x12040c, skyBottom: 0xd86a8a, killY: -12, scale: 1.15, zs: 1.4 },
+        reactor:    { accent: 0x6fd8ff, sunDir: [-0.35, 0.85, 0.4], ambientColor: 0x3a5a7a, sunColor: 0xd8ecff, fogColor: 0x0a1c30, fogDensity: 0.007, skyTop: 0x020814, skyBottom: 0x4a8ac8, killY: -12, scale: 1.15, zs: 1.45 },
+        canyon:     { accent: 0xff9a4d, sunDir: [0.5, 0.75, 0.3], ambientColor: 0x7a4a28, sunColor: 0xffe0b0, fogColor: 0x5a2a10, fogDensity: 0.007, skyTop: 0x180a04, skyBottom: 0xe89a5a, killY: -12, scale: 1.2, zs: 1.55 },
+        tidal:      { accent: 0x4dd8c8, sunDir: [-0.3, 0.88, 0.4], ambientColor: 0x4a7a80, sunColor: 0xf0fff8, fogColor: 0x14444a, fogDensity: 0.005, skyTop: 0x02141a, skyBottom: 0x8ae8d8, killY: -12, scale: 1.15, zs: 1.4 },
+        metro:      { accent: 0x54e0ff, sunDir: [0.25, 0.8, -0.4], ambientColor: 0x3a4a5a, sunColor: 0xcfe0ff, fogColor: 0x0a1220, fogDensity: 0.009, skyTop: 0x04060f, skyBottom: 0x2a4a6a, killY: -9, scale: 1.2, zs: 1.5 },
+        monolith:   { accent: 0x8f9bff, sunDir: [0.3, 0.82, -0.45], ambientColor: 0x4a4a6a, sunColor: 0xd8d8ff, fogColor: 0x0a0a18, fogDensity: 0.009, skyTop: 0x04040c, skyBottom: 0x3a3a6a, killY: -12, scale: 1.2, zs: 1.45 },
+        helios:     { accent: 0xc8ff4d, sunDir: [0.45, 0.9, 0.25], ambientColor: 0x6a7a3a, sunColor: 0xfffbe0, fogColor: 0x2a3a10, fogDensity: 0.005, skyTop: 0x0a1404, skyBottom: 0xc8e88a, killY: -12, scale: 1.15, zs: 1.4 },
+        abyss:      { accent: 0x1a5cff, sunDir: [-0.3, 0.85, -0.35], ambientColor: 0x1a3a6a, sunColor: 0xbfe0ff, fogColor: 0x04101e, fogDensity: 0.008, skyTop: 0x01040c, skyBottom: 0x1a3a6a, killY: -22, scale: 1.2, zs: 1.5 },
       };
       const t = kitThemes[id];
-      b = new MapBuilder(scene, physics, t, t.scale);
+      b = new MapBuilder(scene, physics, t, t.scale, t.zs);
       buildKitMap(id, b, disposables);
       result = b.finish();
       break;
@@ -4373,7 +4825,7 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
         skyTop: 0x071c3c,
         skyBottom: 0x9fe2ff,
         killY: -12,
-      }, 1.4);
+      }, 1.4, 1.5);
       buildSkyline(b, disposables);
       result = b.finish();
       break;
