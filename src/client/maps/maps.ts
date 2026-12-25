@@ -4886,6 +4886,101 @@ const cityBlock = (
   rim(0.35, d + 0.7, cx - hw, cz);
   rim(0.35, d + 0.7, cx + hw, cz);
 
+  // ---- architectural dressing -------------------------------------------------
+  // plinth skirt + crown cornice (visual only — the wall colliders stay authoritative)
+  b.box(w + 1.4, 0.55, d + 1.4, cx, 0.275, cz, m.darkMetal, { collide: false, cast: false, rounded: 0.05 });
+  b.box(w + 0.55, 0.32, d + 0.55, cx, h + 0.4, cz, m.panelLight, { collide: false, cast: false, rounded: 0.04 });
+  // rooftop plant boxes for silhouette variety
+  b.box(2.2, 0.9, 1.6, cx - hw * 0.45, h + 0.75, cz - hd * 0.3, m.panelDark, { collide: false, rounded: 0.06 });
+  b.box(1.4, 0.6, 1.2, cx + hw * 0.4, h + 0.6, cz + hd * 0.35, m.steel, { collide: false, rounded: 0.05 });
+
+  // window bands: emissive panes on every wall face, skipping the door bay.
+  // Two rows on tall walls; the door wall keeps windows only beside the gap.
+  const winMat = new THREE.MeshBasicMaterial({
+    color: 0xcfeaff, transparent: true, opacity: 0.5, toneMapped: false,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(winMat);
+  const off = t / 2 + 0.04;
+  const winZ = (z: number, x: number, y: number): void => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.05, 0.07), winMat);
+    mesh.position.set(x, y, z);
+    b.root.add(mesh);
+  };
+  const winX = (x: number, z: number, y: number): void => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.05, 1.5), winMat);
+    mesh.position.set(x, y, z);
+    b.root.add(mesh);
+  };
+  const rows = [2.35, 3.85];
+  // N/S walls run along X — panes face ±z
+  for (const z of [cz - hd - off, cz + hd + off]) {
+    const isDoorWall = (door === 'N' && z < cz) || (door === 'S' && z > cz);
+    for (let x = cx - hw + 1.9; x <= cx + hw - 1.6; x += 3.3) {
+      if (isDoorWall && Math.abs(x - doorC) < doorW / 2 + 1.15) continue;
+      for (const y of rows) winZ(z, x, y);
+    }
+  }
+  // E/W walls run along Z — panes face ±x
+  for (const x of [cx - hw - off, cx + hw + off]) {
+    const isDoorWall = (door === 'W' && x < cx) || (door === 'E' && x > cx);
+    for (let z = cz - hd + 1.9; z <= cz + hd - 1.6; z += 3.3) {
+      if (isDoorWall && Math.abs(z - doorC) < doorW / 2 + 1.15) continue;
+      for (const y of rows) winX(x, z, y);
+    }
+  }
+
+  // entrance canopy + threshold step on the plaza side
+  {
+    const cw = doorW + 1.5; // span along the wall
+    const cd = 1.9; // projection toward the plaza
+    const cy = doorH + 0.62;
+    const horizontal = door === 'N' || door === 'S';
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(horizontal ? cw : cd, 0.16, horizontal ? cd : cw),
+      m.panelDark,
+    );
+    canopy.userData.mbStatic = true;
+    canopy.castShadow = false;
+    const step = new THREE.Mesh(
+      new THREE.BoxGeometry(horizontal ? doorW + 0.5 : 0.9, 0.12, horizontal ? 0.9 : doorW + 0.5),
+      m.panelLight,
+    );
+    step.userData.mbStatic = true;
+    if (horizontal) {
+      const z = door === 'N' ? cz - hd : cz + hd;
+      const sgn = door === 'N' ? -1 : 1;
+      canopy.position.set(cx, cy, z + sgn * (cd / 2 - 0.1));
+      step.position.set(cx, 0.06, z + sgn * 0.55);
+      for (const sx of [g0 - 0.2, g1 + 0.2]) {
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.7, 0.1), m.steel);
+        strut.position.set(sx, cy - 0.45, canopy.position.z - sgn * 0.6);
+        strut.userData.mbStatic = true;
+        b.root.add(strut);
+      }
+    } else {
+      const x = door === 'E' ? cx + hw : cx - hw;
+      const sgn = door === 'E' ? 1 : -1;
+      canopy.position.set(x + sgn * (cd / 2 - 0.1), cy, cz);
+      step.position.set(x + sgn * 0.55, 0.06, cz);
+      for (const sz of [g0 - 0.2, g1 + 0.2]) {
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.7, 0.1), m.steel);
+        strut.position.set(canopy.position.x - sgn * 0.6, cy - 0.45, sz);
+        strut.userData.mbStatic = true;
+        b.root.add(strut);
+      }
+    }
+    b.root.add(canopy, step);
+    // canopy edge light
+    const edge = new THREE.Mesh(
+      new THREE.BoxGeometry(horizontal ? cw : 0.1, 0.07, horizontal ? 0.1 : cw),
+      rimMat,
+    );
+    edge.position.copy(canopy.position);
+    edge.position.y = cy - 0.1;
+    b.root.add(edge);
+  }
+
   // door position + outward normal (toward the plaza)
   const out: CityDoorOut =
     door === 'N' ? { x: cx, z: cz - hd, nx: 0, nz: -1 }
@@ -4978,6 +5073,67 @@ const cityWeaponDisplay = (b: MapBuilder, itemId: string, x: number, y: number, 
   b.root.add(wm);
 };
 
+// ---- CITYCORE street furniture -------------------------------------------------
+
+/** Slim street lamp: pole + glowing head. Visual only. */
+const cityLamp = (b: MapBuilder, x: number, z: number, color: number, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  b.cyl(0.07, 0.11, 4.6, x, 2.3, z, m.darkMetal, 8);
+  const headMat = new THREE.MeshBasicMaterial({ color, toneMapped: false });
+  disposables.push(headMat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), headMat);
+  head.position.set(x, 4.75, z);
+  b.root.add(head);
+  const halo = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.03, 6, 24), headMat);
+  halo.position.set(x, 4.45, z);
+  halo.rotation.x = Math.PI / 2;
+  b.root.add(halo);
+};
+
+/** Plaza bench with backrest. */
+const cityBench = (b: MapBuilder, x: number, z: number, rotY: number): void => {
+  const m = b.mats;
+  const g = new THREE.Group();
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.12, 0.55), m.panelDark);
+  seat.position.y = 0.48;
+  const back = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.5, 0.1), m.panelDark);
+  back.position.set(0, 0.85, -0.24);
+  for (const sx of [-0.75, 0.75]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.48, 0.5), m.steel);
+    leg.position.set(sx, 0.24, 0);
+    g.add(leg);
+  }
+  g.add(seat, back);
+  g.position.set(x, 0, z);
+  g.rotation.y = rotY;
+  g.traverse((o) => { o.userData.mbStatic = true; });
+  b.root.add(g);
+};
+
+/** Square planter with a glowing shrub. */
+const cityPlanter = (b: MapBuilder, x: number, z: number, color: number, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  b.box(1.5, 0.55, 1.5, x, 0.28, z, m.panelDark, { rounded: 0.08 });
+  const bushMat = new THREE.MeshStandardMaterial({
+    color: 0x1d3a2a, emissive: color, emissiveIntensity: 0.18,
+    metalness: 0.1, roughness: 0.9,
+  });
+  disposables.push(bushMat);
+  const bush = new THREE.Mesh(new THREE.IcosahedronGeometry(0.62, 1), bushMat);
+  bush.position.set(x, 0.95, z);
+  bush.scale.y = 0.8;
+  b.root.add(bush);
+};
+
+/** Freestanding holo billboard on a pylon. */
+const cityBillboard = (b: MapBuilder, x: number, z: number, rotY: number, text: string, sub: string, color: number, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  b.cyl(0.09, 0.14, 3.4, x, 1.7, z, m.darkMetal, 8);
+  const sign = b.sign(text, sub, x, 4.6, z, 7.5, 1.9, rotY, color);
+  sign.userData.mbDynamic = true;
+  void disposables;
+};
+
 const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
   const m = b.mats;
 
@@ -5012,6 +5168,34 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
     strip.rotation.y = ang;
     strip.userData.mbStatic = true;
     b.root.add(strip);
+  }
+
+  // ---- street furniture: lamps, benches, planters, holo billboards -----------
+  for (const [lx, lz, lc] of [
+    [-14, -16, 0x54e0ff], [-14, -30, 0x54e0ff],
+    [14, -16, 0xb46bff], [14, -30, 0xb46bff],
+    [-16, 0, 0xff4d8d], [16, 0, 0x4dffa8],
+    [-8, 20, 0xff8ad8], [8, 20, 0xff8ad8],
+    [-22, -8, 0x54e0ff], [22, -8, 0xb46bff],
+  ] as const) cityLamp(b, lx, lz, lc, disposables);
+  cityBench(b, -8, -13, 0);
+  cityBench(b, 8, -13, Math.PI);
+  cityBench(b, -8, 12, Math.PI / 2);
+  cityBench(b, 8, 12, -Math.PI / 2);
+  cityBench(b, -13, 24, 0.4);
+  cityBench(b, 13, 24, Math.PI - 0.4);
+  cityPlanter(b, -11, -17, 0x54e0ff, disposables);
+  cityPlanter(b, 11, -17, 0xb46bff, disposables);
+  cityPlanter(b, -11, 9, 0xff4d8d, disposables);
+  cityPlanter(b, 11, 9, 0x4dffa8, disposables);
+  cityPlanter(b, -5, 22, 0x7dff6a, disposables);
+  cityPlanter(b, 5, 22, 0xff8ad8, disposables);
+  cityBillboard(b, -20, -10, Math.PI / 2, 'MAGNET BREAK', 'CONTROL THE FIELD', 0x54e0ff, disposables);
+  cityBillboard(b, 20, -10, -Math.PI / 2, 'WILDSHIFT', 'VAELORA — LIVE', 0x7dff6a, disposables);
+  // supply crates clustered by the service doors
+  for (const [cx2, cz2] of [[-15, -29], [-16.5, -28.6], [-15.8, -27.9], [15, -29], [16.2, -28.5]] as const) {
+    b.box(0.9, 0.9, 0.9, cx2, 0.45, cz2, m.panelDark, { rounded: 0.06 });
+    b.glowStrip(cx2, 0.7, cz2, 0.9, 0.08, 0.9);
   }
 
   // ---- central MB monument ------------------------------------------------
@@ -5051,6 +5235,16 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
   // test-range back bar (cosmetic firing lane)
   b.box(10, 0.5, 0.4, -24.6, 1.1, -18.2, m.steel, { rounded: 0.05 });
   b.glowStrip(-24.6, 1.42, -18.2, 10, 0.08, 0.1);
+  // sales counter just inside the door + rack shelving on the north wall
+  b.box(3.2, 1.15, 0.9, -19.2, 0.58, -24, m.panelDark, { rounded: 0.08 });
+  b.glowStrip(-19.2, 1.2, -23.5, 3.2, 0.07, 0.07);
+  for (let i = 0; i < 3; i++) {
+    b.box(0.5, 2.2, 4.5, -32.5, 1.1, -28 + i * 4.4, m.steel, { rounded: 0.04 });
+    b.glowStrip(-32.2, 1.6, -28 + i * 4.4, 0.06, 1.6, 4.0);
+  }
+  // hanging stock board inside the shop
+  const shopBoard = b.sign('ARSENAL', '1,000 CR — ALL STOCK', -26, 4.1, -20.4, 6, 1.1, 0, 0x54e0ff);
+  shopBoard.userData.mbDynamic = true;
 
   // ONLINE LOBBY — east-north, the biggest block.
   cityBlock(b, 26, -24, 18, 16, 'W', 'ONLINE LOBBY', 'ネットワーク', 0xb46bff, disposables);
@@ -5066,12 +5260,40 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
   b.root.add(uplink);
   disposables.push(uplink.material as THREE.Material);
   b.box(7.4, 3.8, 0.3, 26, 3.4, -31.6, m.panelDark, { collide: false });
+  // reception desk + side holo columns + ceiling light ring
+  b.box(4.5, 1.05, 0.9, 21.5, 0.53, -21, m.panelDark, { rounded: 0.1 });
+  b.glowStrip(21.5, 1.12, -20.6, 4.5, 0.06, 0.06);
+  for (const hx of [19, 33]) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.45, 4.4, 10, 1, true), m.glass);
+    col.position.set(hx, 2.2, -28.5);
+    col.userData.mbStatic = true;
+    b.root.add(col);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.12, 10), new THREE.MeshBasicMaterial({ color: 0xb46bff, toneMapped: false }));
+    cap.position.set(hx, 4.45, -28.5);
+    b.root.add(cap);
+    disposables.push(col.material as THREE.Material, cap.material as THREE.Material);
+  }
+  const lobbyRing = new THREE.Mesh(new THREE.TorusGeometry(4.5, 0.07, 8, 48), new THREE.MeshBasicMaterial({ color: 0xb46bff, toneMapped: false, transparent: true, opacity: 0.6 }));
+  lobbyRing.rotation.x = Math.PI / 2;
+  lobbyRing.position.set(26, 4.6, -24);
+  b.root.add(lobbyRing);
+  disposables.push(lobbyRing.material as THREE.Material);
 
   // ZERO CURRENT OPS — west block.
   cityBlock(b, -34, 4, 14, 14, 'E', 'ZERO CURRENT OPS', '作戦本部', 0xff4d8d, disposables);
   b.box(5, 3.2, 0.4, -36.5, 1.9, 4, m.panelDark, { rounded: 0.08 });
   b.glowStrip(-36.5, 3.55, 4, 5, 0.1, 0.5);
   b.box(2.2, 1.1, 0.8, -35.5, 0.55, 8.5, m.steel, { rounded: 0.08 });
+  // ops wall: mission board + monitor stack
+  const opsBoard = b.sign('ZERO CURRENT', 'CAMPAIGN FILE', -40.4, 3.4, 4, 5.5, 1.6, Math.PI / 2, 0xff4d8d);
+  opsBoard.userData.mbDynamic = true;
+  for (let i = 0; i < 3; i++) {
+    const mon = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.95), new THREE.MeshBasicMaterial({ color: 0xff4d8d, transparent: true, opacity: 0.5, toneMapped: false, side: THREE.DoubleSide }));
+    mon.position.set(-39.6, 2.6 + i * 0.2, 1 + i * 1.7);
+    mon.rotation.y = Math.PI / 2;
+    b.root.add(mon);
+    disposables.push(mon.material as THREE.Material);
+  }
 
   // TRAINING FACILITY — east block.
   cityBlock(b, 34, 4, 14, 14, 'W', 'TRAINING FACILITY', '訓練施設', 0x4dffa8, disposables);
@@ -5086,6 +5308,12 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
     b.root.add(head);
     disposables.push(head.material as THREE.Material);
   }
+  // firing-lane floor markings + side barriers
+  for (let i = 0; i < 4; i++) {
+    b.box(0.18, 0.03, 8, 30.5 + i * 2.3, 0.02, 4, m.accentSoft, { collide: false, cast: false });
+  }
+  b.box(9, 0.9, 0.25, 34, 0.45, 9.8, m.panelDark, { rounded: 0.05 });
+  b.glowStrip(34, 0.95, 9.7, 9, 0.07, 0.07);
 
   // STYLE STUDIO — north block.
   cityBlock(b, 0, -38, 16, 12, 'S', 'STYLE STUDIO', 'スタイル', 0xff8ad8, disposables);
@@ -5099,6 +5327,39 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
     fig.position.set(dx, 2.1, -41);
     b.root.add(fig);
     disposables.push(fig.material as THREE.Material);
+  }
+  // fitting mirror wall + garment rail
+  const mirror = new THREE.Mesh(new THREE.PlaneGeometry(9, 3.2), m.glass);
+  mirror.position.set(0, 2.0, -43.6);
+  mirror.rotation.y = Math.PI;
+  b.root.add(mirror);
+  b.box(5.5, 0.08, 0.08, -4.2, 1.75, -37.5, m.steel, { collide: false });
+  for (let i = 0; i < 5; i++) {
+    const garment = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.5, 3, 8), new THREE.MeshStandardMaterial({ color: [0xff8ad8, 0x54e0ff, 0xb46bff, 0x4dffa8, 0xffd27a][i], roughness: 0.8, metalness: 0.1 }));
+    garment.position.set(-6.4 + i * 1.1, 1.35, -37.5);
+    b.root.add(garment);
+    disposables.push(garment.material as THREE.Material);
+  }
+
+  // CAREER CENTER — south-east block: records hall with holo boards.
+  cityBlock(b, 17, 17, 12, 12, 'W', 'CAREER CENTER', 'キャリア', 0xffd27a, disposables);
+  // holo career boards on the east wall
+  for (let i = 0; i < 3; i++) {
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 1.9), new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.4 + i * 0.08, toneMapped: false, side: THREE.DoubleSide }));
+    board.position.set(22.4, 2.6, 14.5 + i * 2.4);
+    board.rotation.y = -Math.PI / 2;
+    b.root.add(board);
+    disposables.push(board.material as THREE.Material);
+  }
+  // record desk + trophy shelf
+  b.box(3.4, 1.0, 0.9, 14.5, 0.5, 20.5, m.panelDark, { rounded: 0.08 });
+  b.glowStrip(14.5, 1.06, 20.1, 3.4, 0.06, 0.06);
+  b.box(0.4, 2.0, 3.0, 21.8, 1.0, 19.5, m.steel, { rounded: 0.05 });
+  for (let i = 0; i < 3; i++) {
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.4, 10), m.gold);
+    cup.position.set(21.8, 1.35 + i * 0.62, 18.6 + i * 0.9);
+    b.root.add(cup);
+    disposables.push(cup.material as THREE.Material);
   }
 
   // WILDSHIFT GATE — south edge arch with a living portal.

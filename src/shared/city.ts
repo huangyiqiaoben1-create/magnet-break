@@ -35,7 +35,7 @@ export const CITY_SPOTS: CitySpot[] = [
   { id: 'train', x: 26.8, z: 4, label: 'TRAINING FACILITY', color: 0x4dffa8 },
   { id: 'style', x: 0, z: -30.2, label: 'STYLE STUDIO', color: 0xff8ad8 },
   { id: 'wilds', x: 0, z: 31, label: 'WILDSHIFT GATE', color: 0x7dff6a },
-  { id: 'career', x: 13, z: 13, label: 'CAREER TERMINAL', color: 0xffd27a },
+  { id: 'career', x: 12.4, z: 17, label: 'CAREER CENTER', color: 0xffd27a },
 ];
 
 export interface CityNpcDef {
@@ -48,7 +48,7 @@ export interface CityNpcDef {
   linesJa: string[];
 }
 
-/** Ambient citizens — wander-free idle NPCs with proximity comms. */
+/** Ambient citizens — slow ambient wander with proximity comms. */
 export const CITY_NPCS: CityNpcDef[] = [
   {
     id: 'VEX', name: 'VEX', color: 0x54e0ff, x: -21, z: -21,
@@ -64,7 +64,7 @@ export const CITY_NPCS: CityNpcDef[] = [
     ],
   },
   {
-    id: 'MIRA', name: 'MIRA', color: 0xb46bff, x: 21, z: -21,
+    id: 'MIRA', name: 'MIRA', color: 0xb46bff, x: 26, z: -22,
     lines: [
       'The lobby uplink is always open. Step up to the terminal and the network finds you.',
       'Holograms in here are courtesy of whoever is actually online. Wave at them.',

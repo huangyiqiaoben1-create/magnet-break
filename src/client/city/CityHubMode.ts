@@ -77,6 +77,8 @@ interface CityNpc {
   color: number;
   model: PlayerModel;
   pos: THREE.Vector3;
+  home: THREE.Vector3;
+  phase: number;
   lines: string[];
   lineIdx: number;
   cooldown: number;
@@ -118,6 +120,8 @@ export class CityHubMode implements ModeRuntime {
         color: def.color,
         model,
         pos,
+        home: pos.clone(),
+        phase: Math.random() * Math.PI * 2,
         lines: lang && def.linesJa.length ? def.linesJa : def.lines,
         lineIdx: 0,
         cooldown: 3 + Math.random() * 5,
@@ -159,6 +163,13 @@ export class CityHubMode implements ModeRuntime {
     let nd = Infinity;
     for (const n of this.npcs) {
       n.cooldown -= dt;
+      // slow ambient wander around the home post (visual only, stays inside rooms)
+      n.pos.set(
+        n.home.x + Math.sin(this.time * 0.32 + n.phase) * 1.1,
+        n.home.y,
+        n.home.z + Math.cos(this.time * 0.23 + n.phase * 1.7) * 0.85,
+      );
+      n.model.root.position.copy(n.pos);
       const dx = lp.position.x - n.pos.x;
       const dz = lp.position.z - n.pos.z;
       const d = Math.hypot(dx, dz);
