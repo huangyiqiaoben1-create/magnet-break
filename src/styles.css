@@ -6476,7 +6476,8 @@ body.is-mobile .hud-radar {
 .story-next {
   display: flex;
   align-items: center;
-  gap: 18px;
+  flex-wrap: wrap;
+  gap: 12px 18px;
   padding: 14px 18px;
   border: 1px solid rgba(255, 210, 122, 0.35);
   border-radius: 12px;
@@ -7476,3 +7477,33 @@ body.reduce-motion .story-detail-ov { transition: none; }
 .fb-who { color: rgba(160, 200, 225, 0.8); font-size: 12px; }
 .dev-console { border-color: rgba(255, 210, 122, 0.3); }
 .dev-console .account-card-nested { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; }
+
+/* ==========================================================================
+   Short-viewport pass — keep every screen reachable
+   .screen defaults to overflow:hidden, so on short/wide windows (e.g. a
+   1280x600 desktop) screens taller than the viewport lost their bottom
+   buttons entirely. Let the screen itself scroll instead.
+   ========================================================================== */
+@media (max-height: 800px) {
+  .screen {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  /* the title screen hides overflow for its backdrop; re-enable vertical
+     scroll only, keep horizontal clipping */
+  .screen-title {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+}
+
+/* deployment cinematic on very short screens (landscape phones): keep the
+   info card clear of the bottom status/skip bar */
+@media (max-height: 540px) {
+  .mb-intro-ui { padding: 10px 14px; }
+  .mb-intro-info { bottom: auto; top: 54px; }
+  .mb-intro-row { font-size: 10px; gap: 8px; }
+  .mb-intro-row .k { min-width: 5.5em; }
+  .mb-intro-status { max-width: 46vw; }
+  .mb-intro-btn { min-height: 40px; padding: 7px 12px; font-size: 12px; }
+}
