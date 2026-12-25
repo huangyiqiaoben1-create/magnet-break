@@ -2067,7 +2067,7 @@ const BR_RARITY_COLORS = [0x9fb4c8, 0x4da3ff, 0xb46bff, 0xffb02e] as const;
 const BR_ITEM_COLORS: Record<BrItemKind, number> = { medkit: 0x7dff9a, shield: 0x6fb8ff, bomb: 0xff5f5f };
 const BR_ITEM_NAMES: Record<BrItemKind, string> = { medkit: 'MEDKIT', shield: 'SHIELD CELL', bomb: 'FRAG BOMB' };
 const BR_LOOT_DESPAWN = 30;
-const BR_CHEST_HP = 100;
+const BR_CHEST_HP = 45;
 const BR_PING_TTL = 14;
 const BR_PING_MAX = 24;
 const BR_BOMB_FUSE = 1.7;
@@ -2561,14 +2561,28 @@ class BattleroyaleMode implements ModeRuntime {
 
   /** Approximate shot ray vs unopened chests (hitscan weapons + general coverage). */
   onShotRay(p: Player, weapon: WeaponId): void {
-    // WEAPONS mixes legacy flat defs and WEAPON 2.0 equip defs (stats under .ranged)
+    // WEAPONS mixes legacy flat defs and WEAPON 2.0 equip defs (stats under .ranged/.melee)
     const def = WEAPONS[weapon as keyof typeof WEAPONS] as
-      | { range?: number; damage?: number; ranged?: { range?: number; damage?: number } }
+      | { range?: number; damage?: number; kind?: string; ranged?: { range?: number; damage?: number }; melee?: { range?: number; damage?: number } }
       | undefined;
-    const rr = def?.ranged ?? def;
-    if (!rr || (rr.range ?? 0) < 6) return; // melee/gadgets don't crack caches
+    if (!def) return;
     const chests = this.host.mapResult.chests ?? [];
     if (!chests.length) return;
+    const rr = def?.ranged ?? def;
+    // melee / melee-range weapons crack a chest on contact instead of firing a ray
+    if (!rr || (rr.range ?? 0) < 6) {
+      const c = p.getChestPosition(this._v);
+      let best = -1;
+      let bestD = 3.6;
+      for (let i = 0; i < chests.length; i++) {
+        if (this.opened.has(i)) continue;
+        const ch = chests[i];
+        const d = Math.hypot(ch[0] - c.x, ch[1] - c.y, ch[2] - c.z);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      if (best >= 0) this.damageChest(best, 14, p);
+      return;
+    }
     const eye = p.getEyePosition(this.rayOrigin);
     const dir = p.forward;
     const range = Math.min(120, rr.range ?? 60);
@@ -2586,8 +2600,8 @@ class BattleroyaleMode implements ModeRuntime {
       const ddx = c[0] - px;
       const ddy = c[1] - py;
       const ddz = c[2] - pz;
-      if (ddx * ddx + ddy * ddy + ddz * ddz < 2.4) {
-        this.damageChest(i, Math.max(8, (rr.damage ?? 10) * 0.55), p);
+      if (ddx * ddx + ddy * ddy + ddz * ddz < 3.4) {
+        this.damageChest(i, Math.max(12, (rr.damage ?? 10) * 0.8), p);
         return;
       }
     }
@@ -2602,8 +2616,8 @@ class BattleroyaleMode implements ModeRuntime {
       const dx = c[0] - pos.x;
       const dy = c[1] - pos.y;
       const dz = c[2] - pos.z;
-      if (dx * dx + dy * dy + dz * dz < 2.6) {
-        this.damageChest(i, 14, owner);
+      if (dx * dx + dy * dy + dz * dz < 4.2) {
+        this.damageChest(i, 22, owner);
         return;
       }
     }
