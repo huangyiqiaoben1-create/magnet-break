@@ -137,6 +137,10 @@ export class StageEditor {
   private lighting: LightingRig | null = null;
   private skyTime = 0;
 
+  // autosave
+  private autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private saving = false;
+
   // camera rig
   private camTarget = new THREE.Vector3(0, 1, 0);
   private camYaw = Math.PI * 0.25;
@@ -243,7 +247,7 @@ export class StageEditor {
         <div class="se-issues" style="flex:1;overflow-y:auto;padding:0 8px 8px;font-size:10px;color:#c8d8ec;"></div>
       </div>
       <div class="se-hint" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;letter-spacing:1px;color:#7d93ad;background:rgba(5,9,20,.7);padding:5px 12px;border:1px solid rgba(47,230,255,.15);pointer-events:none;">
-        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point · ALT+click=air point (PgUp/PgDn height) · ENTER/RMB=done · ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · Shift/Alt snap · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
+        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point · ALT+click=air point (PgUp/PgDn height) · ENTER/RMB=done · ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · drag snap 0.5 (Shift 0.25 / Alt free) · auto-save · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
       </div>
       <div class="se-library" style="display:none;position:absolute;inset:52px 0 0 0;pointer-events:auto;background:rgba(3,6,14,.94);overflow-y:auto;padding:16px;"></div>
     `;
@@ -690,7 +694,7 @@ export class StageEditor {
       if (hit) {
         const delta = hit.point.clone().sub(this.drag.grab);
         delta.y = 0;
-        this.moveSelected(delta, e.shiftKey);
+        this.moveSelected(delta, this.snapStep(e));
         this.drag.grab = hit.point.clone();
       }
     } else if (this.drag.kind === 'place') {
@@ -957,15 +961,21 @@ export class StageEditor {
     this.markDirty();
   }
 
-  private moveSelected(delta: THREE.Vector3, snapGrid: boolean): void {
-    const d = snapGrid ? new THREE.Vector3(snap(delta.x), 0, snap(delta.z)) : delta.clone();
+  /** Move selected placements by a raw world-space delta, quantizing each
+   *  final position to `step` (0 = free). Quantizing the *position* rather
+   *  than the per-event delta keeps small cursor movements from being
+   *  swallowed — the old code snapped each delta to 0.5 so Shift-drag
+   *  micro-moves rounded to zero and the object felt stuck. */
+  private moveSelected(delta: THREE.Vector3, step: number): void {
+    const d = delta.clone();
     d.y = 0;
     if (d.lengthSq() < 1e-6) return;
+    const q = (v: number): number => (step > 0 ? Math.round(v / step) * step : v);
     for (const id of this.expandGroupIds(this.state.selected)) {
       const pl = this.findPlacement(id);
       if (pl && !pl.locked) {
-        pl.pos[0] = snap(pl.pos[0] + d.x);
-        pl.pos[2] = snap(pl.pos[2] + d.z);
+        pl.pos[0] = q(pl.pos[0] + d.x);
+        pl.pos[2] = q(pl.pos[2] + d.z);
       }
     }
     this.rebuildLevel();
@@ -2122,16 +2132,29 @@ export class StageEditor {
   // ============================== save/test ====================================
 
   private async save(): Promise<void> {
+    if (this.autosaveTimer) { clearTimeout(this.autosaveTimer); this.autosaveTimer = null; }
+    await this.saveInternal(false);
+  }
+
+  private async saveInternal(quiet: boolean): Promise<void> {
     this.state.stage.updatedAt = Date.now();
     this.state.stage.checksum = placementsChecksum(this.state.stage.placements, this.state.stage.railPaths);
-    const thumb = this.captureThumbnail();
+    // thumbnail capture spins up an offscreen GL render — autosave only does
+    // it when the stage has none yet; manual SAVE always refreshes it.
+    const thumb = quiet && this.state.stage.thumbnail ? null : this.captureThumbnail();
     if (thumb) this.state.stage.thumbnail = thumb;
     const saved = await StageStore.save(this.state.stage);
-    if (!saved) { this.hooks.toast('SAVE FAILED — SIZE OR PART LIMIT'); return; }
+    if (!saved) {
+      if (!quiet) this.hooks.toast('SAVE FAILED — SIZE OR PART LIMIT');
+      return;
+    }
     this.state.stage = saved;
     this.state.dirty = false;
-    this.hooks.toast(`SAVED "${saved.name}" REV ${saved.revision}`);
-    this.refreshValidation();
+    this.el.count.textContent = `${this.partCount()}/${MAX_STAGE_PARTS} PARTS`;
+    if (!quiet) {
+      this.hooks.toast(`SAVED "${saved.name}" REV ${saved.revision}`);
+      this.refreshValidation();
+    }
   }
 
   private testPlay(): void {
@@ -2239,7 +2262,12 @@ export class StageEditor {
       if (placing) { this.ghostRotY = (this.ghostRotY - dt * 1.2) % (Math.PI * 2); this.moveGhost(this.lastGhostPoint, 0); }
       else { this.rotateSelected(-dt * 1.2, false); nudged = true; }
     }
-    if (move.lengthSq() > 0) { move.normalize().multiplyScalar(sp2); this.moveSelected(move, this.keys.has('shift')); nudged = true; }
+    if (move.lengthSq() > 0) {
+      move.normalize().multiplyScalar(sp2);
+      // arrow-key nudge is a precision tool — free by default, Shift snaps to grid
+      this.moveSelected(move, this.keys.has('shift') ? 0.5 : 0);
+      nudged = true;
+    }
     // one undo point per key-hold, not per frame
     if (nudged && !this._nudgeDown) this.pushUndo();
     this._nudgeDown = nudged;
@@ -2266,11 +2294,34 @@ export class StageEditor {
     this.state.dirty = true;
     this.state.stage.updatedAt = Date.now();
     this.el.count.textContent = `${this.partCount()}/${MAX_STAGE_PARTS} PARTS · DIRTY`;
+    this.scheduleAutosave();
+  }
+
+  /** Debounced autosave — persists to IndexedDB ~3s after the last edit so a
+   *  crash/close never loses work. Manual SAVE still forces thumbnail+toast. */
+  private scheduleAutosave(): void {
+    if (this.autosaveTimer) clearTimeout(this.autosaveTimer);
+    this.autosaveTimer = setTimeout(() => { void this.autosave(); }, 3000);
+  }
+
+  private async autosave(): Promise<void> {
+    if (!this.state.dirty) return;
+    if (this.saving) { this.scheduleAutosave(); return; }
+    this.saving = true;
+    try {
+      await this.saveInternal(true);
+    } finally {
+      this.saving = false;
+    }
+    if (this.state.dirty) this.scheduleAutosave(); // edits landed mid-save
   }
 
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
+    if (this.autosaveTimer) { clearTimeout(this.autosaveTimer); this.autosaveTimer = null; }
+    // flush a final quiet save so closing the editor never loses the last edits
+    if (this.state?.dirty && !this.saving) void this.saveInternal(true);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
