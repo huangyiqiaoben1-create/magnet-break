@@ -46,6 +46,21 @@ interface EditState {
   dirty: boolean;
 }
 
+/** Blender-style modal transform (G/R/S): live-mutates placements from a
+ *  base snapshot; confirm pushes ONE undo entry, cancel restores the base. */
+interface TransformModal {
+  kind: 'move' | 'rotate' | 'scale';
+  base: EditSnapshot;
+  positions: Map<string, [number, number, number]>;
+  rots: Map<string, number>;
+  scales: Map<string, [number, number, number]>;
+  axis: 'x' | 'y' | 'z' | null;
+  grab: THREE.Vector3 | null;
+  startX: number;
+  startY: number;
+  numeric: string;
+}
+
 type EditorMode = 'select' | 'place' | 'move' | 'rotate' | 'scale' | 'rail';
 const EDITOR_MODES: { id: EditorMode; label: string; key: string }[] = [
   { id: 'select', label: 'SEL', key: 'V' },
@@ -159,12 +174,14 @@ export class StageEditor {
   private ghostMat: THREE.MeshBasicMaterial;
   private selBox: THREE.Box3Helper | null = null;
   private drag: {
-    kind: 'orbit' | 'pan' | 'move' | 'place' | 'rotate' | 'scale' | 'railpoint' | 'railpath' | 'marquee';
+    kind: 'orbit' | 'pan' | 'move' | 'place' | 'rotate' | 'scale' | 'railpoint' | 'railpath' | 'marquee' | 'gizmo';
     startX: number; startY: number; moved: boolean;
     grab?: THREE.Vector3;
     undoPushed?: boolean;
     baseRot?: Map<string, number>;
     baseScale?: Map<string, [number, number, number]>;
+    basePos?: Map<string, [number, number, number]>;
+    gizmoAxis?: 'x' | 'y' | 'z';
     railPathId?: string;
     railPointIdx?: number;
     marquee?: { x0: number; y0: number; x1: number; y1: number; el: HTMLElement };
@@ -204,6 +221,42 @@ export class StageEditor {
   /** Vertical guide + height label shown while aiming an air point. */
   private airGuide: THREE.Group | null = null;
 
+  // ---- Blender-style workflow overhaul -------------------------------------
+  /** Master snap toggle (Shift+Tab). */
+  private snapEnabled = true;
+  /** Grid step for move/place snapping. */
+  private gridSize = 0.5;
+  /** Rotation snap step in degrees (0 = FREE). */
+  private snapDeg = 15;
+  /** Orthographic projection toggle (numpad 5). */
+  private ortho = false;
+  private orthoCam: THREE.OrthographicCamera | null = null;
+  /** Active modal transform (G/R/S) — null when idle. */
+  private modal: TransformModal | null = null;
+  private modalEl: HTMLElement | null = null;
+  private modalPointer = { x: 0, y: 0 };
+  private hintEl: HTMLElement | null = null;
+  private outlinerListEl: HTMLElement | null = null;
+  private outlinerSearchEl: HTMLInputElement | null = null;
+  private snapBtnEl: HTMLElement | null = null;
+  private gridSelEl: HTMLSelectElement | null = null;
+  private angSelEl: HTMLSelectElement | null = null;
+  private viewGizmoEl: HTMLElement | null = null;
+  private gizmoDrag: { lastX: number; lastY: number } | null = null;
+  private leftPanelEl: HTMLElement | null = null;
+  private rightPanelEl: HTMLElement | null = null;
+  private panelToggles: HTMLElement | null = null;
+  private panelOpen = { left: false, right: false };
+  /** World-space translate gizmo (X/Y/Z arrows) shown over the selection. */
+  private translateGizmo: THREE.Group | null = null;
+  /** In-progress gizmo-arrow drag (axis-constrained move, commit on release). */
+  private gizmoDragState: {
+    axis: 'x' | 'y' | 'z';
+    grab: THREE.Vector3;
+    base: Map<string, [number, number, number]>;
+    undoPushed: boolean;
+  } | null = null;
+
   constructor(renderer: THREE.WebGLRenderer, canvas: HTMLCanvasElement, uiRoot: HTMLElement, hooks: StageEditorHooks) {
     this.renderer = renderer;
     this.canvas = canvas;
@@ -240,6 +293,7 @@ export class StageEditor {
         <input class="se-name" maxlength="60" style="background:rgba(10,16,32,.8);border:1px solid rgba(47,230,255,.35);color:#e8f4ff;padding:6px 10px;font-family:inherit;font-size:12px;letter-spacing:1px;width:220px;outline:none;"/>
         <div class="se-count" style="font-size:11px;color:#9fb4cc;letter-spacing:1px;"></div>
         <div style="flex:1"></div>
+        <button class="se-btn se-edit" style="${btnCss};border-color:rgba(180,107,255,.55);color:#c9a2ff;" title="Command menu (F3)">EDIT</button>
         <button class="se-btn se-lib" style="${btnCss}">LIBRARY</button>
         <button class="se-btn se-net" style="${btnCss};border-color:rgba(47,230,255,.6);color:#7fd8ff;">NETWORK</button>
         <button class="se-btn se-test" style="${btnCss};border-color:rgba(77,255,168,.6);color:#4dffa8;">TEST PLAY</button>
@@ -249,16 +303,43 @@ export class StageEditor {
       </div>
       <div class="se-left" style="position:absolute;left:0;top:52px;bottom:8px;width:230px;pointer-events:auto;background:rgba(5,9,20,.82);border-right:1px solid rgba(47,230,255,.18);display:flex;flex-direction:column;">
         <div class="se-modes" style="display:flex;gap:4px;padding:8px 8px 0;flex-wrap:wrap;"></div>
+        <div class="se-snapbar" style="display:flex;gap:4px;padding:6px 8px;align-items:center;border-bottom:1px solid rgba(47,230,255,.12);"></div>
         <div class="se-pal" style="flex:1;overflow-y:auto;padding:8px;"></div>
         <div class="se-prop" style="border-top:1px solid rgba(47,230,255,.18);padding:8px;max-height:38%;overflow-y:auto;"></div>
       </div>
       <div class="se-right" style="position:absolute;right:0;top:52px;width:250px;bottom:8px;pointer-events:auto;background:rgba(5,9,20,.82);border-left:1px solid rgba(47,230,255,.18);display:flex;flex-direction:column;">
+        <div class="se-out-head" style="display:flex;align-items:center;gap:6px;padding:8px 8px 4px;">
+          <span style="font-size:10px;letter-spacing:2px;color:#7d93ad;flex:1;">OUTLINER</span>
+          <input class="se-out-search" placeholder="filter" style="width:90px;background:rgba(10,16,32,.8);border:1px solid rgba(47,230,255,.25);color:#e8f4ff;padding:3px 6px;font-size:10px;font-family:inherit;outline:none;"/>
+        </div>
+        <div class="se-out-list" style="max-height:32%;overflow-y:auto;padding:0 4px 6px;border-bottom:1px solid rgba(47,230,255,.12);"></div>
         <div style="padding:8px;font-size:10px;letter-spacing:2px;color:#7d93ad;">VALIDATION</div>
         <div class="se-status" style="padding:0 8px 6px;font-size:11px;color:#9fb4cc;"></div>
         <div class="se-issues" style="flex:1;overflow-y:auto;padding:0 8px 8px;font-size:10px;color:#c8d8ec;"></div>
       </div>
       <div class="se-hint" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;letter-spacing:1px;color:#7d93ad;background:rgba(5,9,20,.7);padding:5px 12px;border:1px solid rgba(47,230,255,.15);pointer-events:none;">
-        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point · ALT+click/H=air point (Q/E or PgUp/PgDn height) · ENTER/RMB=done · ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · drag snap 0.5 (Shift 0.25 / Alt free) · auto-save · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
+        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point · ALT+click/H=air point (Q/E or PgUp/PgDn height) · ENTER/RMB=done · ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · MMB pan · wheel zoom · drag snap 0.5 (Shift 0.25 / Alt free) · auto-save · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test · G/R/S modal transform · A select all · H hide · F3 commands · numpad 1/3/7 views · numpad5 ortho · numpad. frame
+      </div>
+      <div class="se-modal" style="display:none;position:absolute;top:64px;left:50%;transform:translateX(-50%);font-size:11px;letter-spacing:1px;color:#e8f4ff;background:rgba(5,9,20,.85);padding:6px 14px;border:1px solid rgba(47,230,255,.5);pointer-events:none;z-index:6;"></div>
+      <div class="se-viewgizmo" style="position:absolute;right:270px;bottom:34px;width:96px;height:96px;pointer-events:auto;z-index:5;">
+        <svg width="96" height="96" viewBox="0 0 96 96" style="overflow:visible;">
+          <g class="vg-axes" style="transform-origin:48px 48px;">
+            <line class="vg-x" x1="48" y1="48" x2="78" y2="62" stroke="#ff5470" stroke-width="3"/>
+            <line class="vg-y" x1="48" y1="48" x2="48" y2="16" stroke="#33dd88" stroke-width="3"/>
+            <line class="vg-z" x1="48" y1="48" x2="22" y2="34" stroke="#4da6ff" stroke-width="3"/>
+            <text class="vg-xl" x="80" y="66" fill="#ff5470" font-size="10" font-family="monospace">X</text>
+            <text class="vg-yl" x="48" y="12" fill="#33dd88" font-size="10" font-family="monospace" text-anchor="middle">Y</text>
+            <text class="vg-zl" x="18" y="30" fill="#4da6ff" font-size="10" font-family="monospace">Z</text>
+          </g>
+        </svg>
+      </div>
+      <div class="se-cmd" style="display:none;position:absolute;top:70px;left:50%;transform:translateX(-50%);width:420px;max-width:90%;background:rgba(5,9,20,.96);border:1px solid rgba(47,230,255,.5);pointer-events:auto;z-index:8;">
+        <input class="se-cmd-in" placeholder="Type a command…" style="width:100%;box-sizing:border-box;background:transparent;border:none;border-bottom:1px solid rgba(47,230,255,.25);color:#e8f4ff;padding:9px 12px;font-family:inherit;font-size:12px;letter-spacing:1px;outline:none;"/>
+        <div class="se-cmd-list" style="max-height:300px;overflow-y:auto;padding:4px 0;"></div>
+      </div>
+      <div class="se-ptoggles" style="position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);display:none;justify-content:space-between;pointer-events:none;z-index:4;">
+        <button class="se-ptog se-ptog-l" title="Toggle asset panel" style="pointer-events:auto;width:26px;height:56px;background:rgba(5,9,20,.7);border:1px solid rgba(47,230,255,.35);border-left:none;color:#7fd8ff;font-size:12px;cursor:pointer;">‹</button>
+        <button class="se-ptog se-ptog-r" title="Toggle outliner panel" style="pointer-events:auto;width:26px;height:56px;background:rgba(5,9,20,.7);border:1px solid rgba(47,230,255,.35);border-right:none;color:#7fd8ff;font-size:12px;cursor:pointer;">›</button>
       </div>
       <div class="se-library" style="display:none;position:absolute;inset:52px 0 0 0;pointer-events:auto;background:rgba(3,6,14,.94);overflow-y:auto;padding:16px;"></div>
     `;
@@ -278,6 +359,21 @@ export class StageEditor {
     this.paletteEl = this.el.pal;
     this.propEl = this.el.prop;
     this.stageListEl = this.el.lib;
+    this.hintEl = root.querySelector('.se-hint') as HTMLElement;
+    this.modalEl = root.querySelector('.se-modal') as HTMLElement;
+    this.viewGizmoEl = root.querySelector('.se-viewgizmo') as HTMLElement;
+    this.outlinerListEl = root.querySelector('.se-out-list') as HTMLElement;
+    this.outlinerSearchEl = root.querySelector('.se-out-search') as HTMLInputElement;
+    this.outlinerSearchEl.addEventListener('input', () => this.refreshOutliner());
+    this.leftPanelEl = root.querySelector('.se-left') as HTMLElement;
+    this.rightPanelEl = root.querySelector('.se-right') as HTMLElement;
+    this.panelToggles = root.querySelector('.se-ptoggles') as HTMLElement;
+    root.querySelector('.se-ptog-l')!.addEventListener('click', () => this.togglePanel('left'));
+    root.querySelector('.se-ptog-r')!.addEventListener('click', () => this.togglePanel('right'));
+    this.applyViewportLayout();
+    this.buildSnapBar(root.querySelector('.se-snapbar') as HTMLElement);
+    this.buildViewGizmo(root.querySelector('.se-viewgizmo') as HTMLElement);
+    root.querySelector('.se-edit')!.addEventListener('click', () => this.openPalette());
     this.el.name.addEventListener('input', () => {
       this.state.stage.name = (this.el.name as HTMLInputElement).value || 'UNTITLED STAGE';
       this.markDirty();
@@ -325,6 +421,7 @@ export class StageEditor {
     if (m !== 'rail' && this.railDraft) this.cancelRailDraft();
     if (m !== 'rail' && this.airGuide) this.airGuide.visible = false;
     this.refreshModeButtons();
+    this.setHint(this.modeHint());
   }
 
   private buildPalette(): void {
@@ -571,6 +668,12 @@ export class StageEditor {
 
   private onPointerDown = (e: PointerEvent): void => {
     this.canvas.setPointerCapture(e.pointerId);
+    // modal transform: LMB confirms, RMB cancels (Blender-style)
+    if (this.modal) {
+      if (e.button === 0) this.confirmModal();
+      else if (e.button === 2) this.cancelModal();
+      return;
+    }
     const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
     if (e.button === 2 || e.button === 1) {
@@ -606,6 +709,23 @@ export class StageEditor {
           kind: 'railpoint', startX: x, startY: y, moved: false,
           railPathId: h.pathId, railPointIdx: h.idx, undoPushed: false,
           grab: gp ? new THREE.Vector3(gp[0], gp[1], gp[2]) : undefined,
+        };
+        return;
+      }
+    }
+    // translate gizmo arrows win over object picking (select/move modes)
+    if ((this.mode === 'select' || this.mode === 'move') && this.state.selected.size && !this.railDraft) {
+      const axis = this.pickGizmoAxis(e);
+      if (axis) {
+        const basePos = new Map<string, [number, number, number]>();
+        for (const id of this.expandGroupIds(this.state.selected)) {
+          const pl = this.findPlacement(id);
+          if (pl) basePos.set(id, [...pl.pos] as [number, number, number]);
+        }
+        const g0 = this.groundHit(e);
+        this.drag = {
+          kind: 'gizmo', startX: x, startY: y, moved: false,
+          grab: g0?.point.clone(), gizmoAxis: axis, basePos, undoPushed: false,
         };
         return;
       }
@@ -683,6 +803,8 @@ export class StageEditor {
     this.lastMouseX = e.clientX;
     this.lastMouseY = e.clientY;
     this.lastMouseSet = true;
+    // modal transform consumes all pointer movement until confirm/cancel
+    if (this.modal) { this.applyModal(e); return; }
     if (this.mode === 'place' && this.state.activePrefab && !this.drag) {
       const hit = this.groundHit(e);
       this.moveGhost(hit?.point ?? null, this.snapStep(e));
@@ -702,7 +824,7 @@ export class StageEditor {
       // pushing on release used to save the already-mutated state
       if (!this.drag.moved && !this.drag.undoPushed &&
         (this.drag.kind === 'move' || this.drag.kind === 'rotate' || this.drag.kind === 'scale'
-          || this.drag.kind === 'railpoint' || this.drag.kind === 'railpath')) {
+          || this.drag.kind === 'gizmo' || this.drag.kind === 'railpoint' || this.drag.kind === 'railpath')) {
         this.pushUndo();
         this.drag.undoPushed = true;
       }
@@ -729,9 +851,36 @@ export class StageEditor {
     } else if (this.drag.kind === 'place') {
       const hit = this.groundHit(e);
       if (hit) { this.moveGhost(hit.point, this.snapStep(e)); }
+    } else if (this.drag.kind === 'gizmo' && this.drag.gizmoAxis && this.drag.basePos) {
+      // axis-constrained move via the translate gizmo arrows
+      const axis = this.drag.gizmoAxis;
+      const axisVec = axis === 'x' ? new THREE.Vector3(1, 0, 0) : axis === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+      let dist = 0;
+      if (axis === 'y') {
+        dist = (this.drag.startY - y) * this.camDist * 0.004;
+      } else if (this.drag.grab) {
+        const hit = this.groundHit(e);
+        if (hit) dist = hit.point.clone().sub(this.drag.grab).dot(axisVec);
+      }
+      const step = this.snapStep(e);
+      const b = this.state.stage.bounds;
+      for (const [id, base] of this.drag.basePos) {
+        const pl = this.findPlacement(id);
+        if (!pl || pl.locked) continue;
+        const np: [number, number, number] = [...base];
+        np[axis === 'x' ? 0 : axis === 'y' ? 1 : 2] =
+          axis === 'y'
+            ? Math.min(this.state.stage.floorY + 60, Math.max(this.state.stage.floorY - 10, this.snapTo(base[1] + dist, step)))
+            : this.snapTo(base[axis === 'x' ? 0 : 2] + dist, step);
+        np[0] = Math.min(b.maxX + 6, Math.max(b.minX - 6, np[0]));
+        np[2] = Math.min(b.maxZ + 6, Math.max(b.minZ - 6, np[2]));
+        pl.pos = np;
+      }
+      this.rebuildLevel();
+      this.refreshSelection();
+      this.markDirty();
     } else if (this.drag.kind === 'rotate' && this.drag.baseRot) {
-      let a = (x - this.drag.startX) * 0.012;
-      if (e.shiftKey) a = Math.round(a / (Math.PI / 12)) * (Math.PI / 12);
+      const a = this.angleSnap((x - this.drag.startX) * 0.012, e.shiftKey);
       for (const [id, base] of this.drag.baseRot) {
         const pl = this.findPlacement(id);
         if (pl && !pl.locked) pl.rotY = base + a;
@@ -772,8 +921,8 @@ export class StageEditor {
           ((e.clientX - rect.left) / rect.width) * 2 - 1,
           -((e.clientY - rect.top) / rect.height) * 2 + 1,
         );
-        this.raycaster.setFromCamera(ndc, this.camera);
-        const n = this.camera.getWorldDirection(new THREE.Vector3());
+        this.raycaster.setFromCamera(ndc, this.activeCam());
+        const n = this.activeCam().getWorldDirection(new THREE.Vector3());
         const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, this.drag.grab);
         const hitP = new THREE.Vector3();
         if (this.raycaster.ray.intersectPlane(plane, hitP)) {
@@ -797,7 +946,7 @@ export class StageEditor {
           ((e.clientX - rect.left) / rect.width) * 2 - 1,
           -((e.clientY - rect.top) / rect.height) * 2 + 1,
         );
-        this.raycaster.setFromCamera(ndc, this.camera);
+        this.raycaster.setFromCamera(ndc, this.activeCam());
         const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.drag.grab!.y);
         const hitP = new THREE.Vector3();
         if (this.raycaster.ray.intersectPlane(plane, hitP)) {
@@ -856,7 +1005,14 @@ export class StageEditor {
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     const k = e.key.toLowerCase();
     this.keys.add(k);
+    // key-repeat would spam one-shot ops (hide → undo flood, select-all flicker)
+    if (e.repeat) return;
+    // modal transform (G/R/S) consumes ALL keys until confirm/cancel
+    if (this.modal) { this.onModalKey(e); return; }
+    // numpad view controls (e.code distinguishes them from top-row digits)
+    if (e.code.startsWith('Numpad')) { this.onNumpad(e); return; }
     const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && k === 'i') { e.preventDefault(); this.invertSelection(); return; }
     if (ctrl && k === 'z') { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); return; }
     if (ctrl && k === 'y') { e.preventDefault(); this.redo(); return; }
     if (ctrl && k === 's') { e.preventDefault(); void this.save(); return; }
@@ -888,6 +1044,25 @@ export class StageEditor {
     }
     if (e.key === 'Enter' && !ctrl && this.mode === 'rail' && this.railDraft) { e.preventDefault(); this.finishRailDraft(); return; }
     if (e.key === 'Enter' && ctrl) { e.preventDefault(); this.testPlay(); return; }
+    if (k === 'p' && !ctrl) { e.preventDefault(); this.testPlay(); return; }
+    if (e.key === 'F3') { e.preventDefault(); this.openPalette(); return; }
+    if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); this.toggleSnap(); return; }
+    // selection ops (rail-mode H is handled above and returns first)
+    if (!ctrl && k === 'a') { e.preventDefault(); e.altKey ? this.deselectAll() : this.selectAllObjects(); return; }
+    if (!ctrl && k === 'h') { e.preventDefault(); e.altKey ? this.unhideAll() : this.hideSelected(); return; }
+    if (e.shiftKey && k === 'd' && !ctrl) {
+      e.preventDefault();
+      this.duplicateSelected();
+      this.startModal('move');
+      return;
+    }
+    // Blender-style modal transforms — G/R/S with a selection starts the
+    // modal immediately; without a selection G still falls through to MOVE mode
+    if (!ctrl && !this.state.activePrefab && this.state.selected.size && !this.selectedRailPath) {
+      if (k === 'g') { e.preventDefault(); this.startModal('move'); return; }
+      if (k === 'r') { e.preventDefault(); this.startModal('rotate'); return; }
+      if (k === 's') { e.preventDefault(); this.startModal('scale'); return; }
+    }
     if (k === 'escape') {
       if (this.railDraft) { this.cancelRailDraft(); return; }
       if (this.mode === 'rail') { this.setMode('select'); return; }
@@ -933,7 +1108,7 @@ export class StageEditor {
       ((e.clientX - rect.left) / rect.width) * 2 - 1,
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(ndc, this.activeCam());
     const b = this.state.stage.bounds;
     // 1) physics raycast — lets users drop parts onto platforms/floors, not
     //    just the ground plane. Skip hits below the floor level.
@@ -1057,7 +1232,7 @@ export class StageEditor {
       ((e.clientX - rect.left) / rect.width) * 2 - 1,
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(ndc, this.activeCam());
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.airY);
     const out = new THREE.Vector3();
     if (!this.raycaster.ray.intersectPlane(plane, out)) return null;
@@ -1074,7 +1249,7 @@ export class StageEditor {
       ((e.clientX - rect.left) / rect.width) * 2 - 1,
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(ndc, this.activeCam());
     // raycast against placement proxy boxes stored in userData
     const hits = this.raycaster.intersectObjects(this.scene.children, true)
       .filter((h) => h.object.userData.sePlacementId);
@@ -1085,9 +1260,9 @@ export class StageEditor {
 
   /** Grid step from modifier keys: Alt = free, Shift = fine (0.25), default 0.5. */
   private snapStep(e?: PointerEvent | MouseEvent | KeyboardEvent): number {
-    if (e?.altKey) return 0;
-    if (e?.shiftKey) return 0.25;
-    return 0.5;
+    if (e?.altKey || !this.snapEnabled) return 0;
+    if (e?.shiftKey) return Math.max(0.05, this.gridSize / 2);
+    return this.gridSize;
   }
   private snapTo(v: number, step: number): number {
     return step > 0 ? Math.round(v / step) * step : v;
@@ -1285,7 +1460,7 @@ export class StageEditor {
     if (rw < 6 || rh < 6) return; // treated as a click — selection already cleared
     const rect = this.canvas.getBoundingClientRect();
     const inside = (v: THREE.Vector3): boolean => {
-      const ndc = v.clone().project(this.camera);
+      const ndc = v.clone().project(this.activeCam());
       if (ndc.z > 1) return false;
       const sx = (ndc.x * 0.5 + 0.5) * rect.width;   // canvas-local px
       const sy = (-ndc.y * 0.5 + 0.5) * rect.height;
@@ -1509,7 +1684,7 @@ export class StageEditor {
       ((e.clientX - rect.left) / rect.width) * 2 - 1,
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(ndc, this.activeCam());
     const hits = this.raycaster.intersectObject(this.railHandles, true);
     for (const h of hits) {
       const ud = h.object.userData;
@@ -1527,7 +1702,7 @@ export class StageEditor {
       ((e.clientX - rect.left) / rect.width) * 2 - 1,
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(ndc, this.activeCam());
     const hits = this.raycaster.intersectObjects(this.scene.children, true)
       .filter((h) => typeof h.object.userData.seRailPathId === 'string' && h.object.userData.seRailPathId !== '__draft__');
     return hits.length ? (hits[0].object.userData.seRailPathId as string) : null;
@@ -1713,7 +1888,12 @@ export class StageEditor {
   private refreshSelection(): void {
     if (this.selBox) { this.scene.remove(this.selBox); this.selBox = null; }
     this.refreshRailHandles();
-    if (!this.state.selected.size) { this.refreshProps(); return; }
+    if (!this.state.selected.size) {
+      this.refreshTranslateGizmo();
+      this.refreshProps();
+      this.refreshOutliner();
+      return;
+    }
     // union box of selected placements
     const box = new THREE.Box3();
     for (const id of this.state.selected) {
@@ -1730,7 +1910,9 @@ export class StageEditor {
       this.selBox.userData.seEnv = true;
       this.scene.add(this.selBox);
     }
+    this.refreshTranslateGizmo();
     this.refreshProps();
+    this.refreshOutliner();
   }
 
   // ============================== property panel ===============================
@@ -2461,29 +2643,1047 @@ export class StageEditor {
     }
   }
 
+  // ============================== workflow overhaul ===========================
+  // Blender-inspired layer: modal G/R/S transforms, numpad views, ortho,
+  // selection ops, outliner, arrays/align/distribute, snap settings, F3
+  // command palette, view gizmo and a world-space translate gizmo.
+
+  private setHint(html: string): void { if (this.hintEl) this.hintEl.innerHTML = html; }
+
+  private modeHint(): string {
+    switch (this.mode) {
+      case 'place': return 'PLACE: move mouse aim · CLICK drop · R rotate ghost · ESC cancel prefab';
+      case 'rail': return 'RAIL: click=point · ALT/H=air point (Q/E height) · ENTER/RMB done · ESC cancel';
+      case 'move': return 'MOVE mode: drag object · G = grab modal (X/Y/Z axis · type number)';
+      case 'rotate': return 'ROT mode: drag rotate · R = rotate modal · Q/E fine rotate';
+      case 'scale': return 'SIZE mode: drag scale · S = scale modal · [ ] step scale';
+      default: return 'SEL: click select · SHIFT+drag box · G/R/S transform · A all · H hide · F3 commands · numpad views';
+    }
+  }
+
+  // ---- snap ------------------------------------------------------------------
+
+  /** Narrow viewports (<760px): side panels become slide-over overlays behind
+   *  edge toggles so they never overlap each other or the viewport. */
+  private applyViewportLayout(): void {
+    const narrow = (this.canvas.clientWidth || window.innerWidth) < 760;
+    if (this.panelToggles) this.panelToggles.style.display = narrow ? 'flex' : 'none';
+    if (!this.leftPanelEl || !this.rightPanelEl) return;
+    if (!narrow) {
+      this.leftPanelEl.style.width = '230px';
+      this.rightPanelEl.style.width = '250px';
+      this.leftPanelEl.style.zIndex = '';
+      this.rightPanelEl.style.zIndex = '';
+      this.leftPanelEl.style.display = '';
+      this.rightPanelEl.style.display = '';
+      return;
+    }
+    const w = 'min(80vw,300px)';
+    this.leftPanelEl.style.width = w;
+    this.rightPanelEl.style.width = w;
+    this.leftPanelEl.style.zIndex = '7';
+    this.rightPanelEl.style.zIndex = '7';
+    this.leftPanelEl.style.display = this.panelOpen.left ? 'flex' : 'none';
+    this.rightPanelEl.style.display = this.panelOpen.right ? 'flex' : 'none';
+    // keep the hint bar inside tiny screens
+    if (this.hintEl) {
+      this.hintEl.style.maxWidth = narrow ? '94vw' : '';
+      this.hintEl.style.fontSize = narrow ? '8px' : '';
+      this.hintEl.style.lineHeight = narrow ? '1.5' : '';
+      this.hintEl.style.whiteSpace = narrow ? 'normal' : '';
+    }
+  }
+
+  private togglePanel(side: 'left' | 'right'): void {
+    this.panelOpen[side] = !this.panelOpen[side];
+    this.applyViewportLayout();
+  }
+
+  private buildSnapBar(el: HTMLElement): void {
+    const mkBtn = (label: string, title: string): HTMLButtonElement => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.title = title;
+      b.style.cssText = 'background:rgba(14,22,42,.85);border:1px solid rgba(90,120,160,.4);color:#7d93ad;padding:3px 7px;font-size:9px;letter-spacing:1px;font-family:inherit;cursor:pointer;';
+      return b;
+    };
+    this.snapBtnEl = mkBtn('SNAP:ON', 'Toggle snapping (Shift+Tab)');
+    this.snapBtnEl.addEventListener('click', () => this.toggleSnap());
+    const grid = document.createElement('select');
+    grid.title = 'Grid snap size';
+    grid.style.cssText = 'background:rgba(10,16,32,.8);border:1px solid rgba(90,120,160,.3);color:#9fb4cc;font-size:9px;font-family:inherit;padding:2px;';
+    for (const v of [0.1, 0.25, 0.5, 1, 2, 5, 10]) {
+      const o = document.createElement('option');
+      o.value = String(v); o.textContent = `GRID ${v}`;
+      grid.appendChild(o);
+    }
+    grid.value = String(this.gridSize);
+    grid.addEventListener('change', () => { this.gridSize = parseFloat(grid.value) || 0.5; this.refreshSnapBar(); });
+    this.gridSelEl = grid;
+    const ang = document.createElement('select');
+    ang.title = 'Rotation snap angle';
+    ang.style.cssText = grid.style.cssText;
+    for (const v of [0, 5, 15, 30, 45, 90]) {
+      const o = document.createElement('option');
+      o.value = String(v); o.textContent = `ANG ${v === 0 ? 'FREE' : v + '°'}`;
+      ang.appendChild(o);
+    }
+    ang.value = String(this.snapDeg);
+    ang.addEventListener('change', () => { this.snapDeg = parseInt(ang.value, 10) || 0; this.refreshSnapBar(); });
+    this.angSelEl = ang;
+    el.appendChild(this.snapBtnEl);
+    el.appendChild(grid);
+    el.appendChild(ang);
+    this.refreshSnapBar();
+  }
+
+  private refreshSnapBar(): void {
+    if (this.snapBtnEl) {
+      this.snapBtnEl.textContent = `SNAP:${this.snapEnabled ? 'ON' : 'OFF'}`;
+      this.snapBtnEl.style.color = this.snapEnabled ? '#4dffa8' : '#ff8d9a';
+      this.snapBtnEl.style.borderColor = this.snapEnabled ? 'rgba(77,255,168,.5)' : 'rgba(255,77,94,.4)';
+    }
+    if (this.gridSelEl) this.gridSelEl.value = String(this.gridSize);
+    if (this.angSelEl) this.angSelEl.value = String(this.snapDeg);
+  }
+
+  private toggleSnap(): void {
+    this.snapEnabled = !this.snapEnabled;
+    this.refreshSnapBar();
+    this.hooks.toast(`SNAP ${this.snapEnabled ? 'ON' : 'OFF'}`);
+  }
+
+  /** Rotation snap helper — returns `a` unchanged when snapping is off/FREE
+   *  or fine-control (Shift) is held. */
+  private angleSnap(a: number, fine: boolean): number {
+    if (!this.snapEnabled || this.snapDeg <= 0 || fine) return a;
+    const r = (this.snapDeg * Math.PI) / 180;
+    return Math.round(a / r) * r;
+  }
+
+  // ---- undo snapshots ----------------------------------------------------------
+
+  private takeSnapshot(): EditSnapshot {
+    return {
+      placements: JSON.parse(JSON.stringify(this.state.stage.placements)),
+      railPaths: JSON.parse(JSON.stringify(this.railPaths())),
+    };
+  }
+  private pushUndoBase(s: EditSnapshot): void {
+    this.state.undo.push({
+      placements: JSON.parse(JSON.stringify(s.placements)),
+      railPaths: JSON.parse(JSON.stringify(s.railPaths)),
+    });
+    if (this.state.undo.length > 60) this.state.undo.shift();
+    this.state.redo = [];
+  }
+  private restoreSnapshot(s: EditSnapshot): void {
+    this.state.stage.placements = JSON.parse(JSON.stringify(s.placements));
+    this.state.stage.railPaths = JSON.parse(JSON.stringify(s.railPaths));
+  }
+
+  // ---- modal transform (G/R/S) -------------------------------------------------
+
+  private startModal(kind: TransformModal['kind']): void {
+    if (this.modal) return;
+    if (!this.state.selected.size || this.selectedRailPath) {
+      this.hooks.toast('SELECT OBJECTS FIRST (G/R/S needs a selection)');
+      return;
+    }
+    const ids = [...this.expandGroupIds(this.state.selected)];
+    const positions = new Map<string, [number, number, number]>();
+    const rots = new Map<string, number>();
+    const scales = new Map<string, [number, number, number]>();
+    for (const id of ids) {
+      const pl = this.findPlacement(id);
+      if (!pl) continue;
+      positions.set(id, [...pl.pos] as [number, number, number]);
+      rots.set(id, pl.rotY);
+      scales.set(id, [...pl.scale] as [number, number, number]);
+    }
+    if (!positions.size) return;
+    const rect = this.canvas.getBoundingClientRect();
+    this.modalPointer = { x: this.lastMouseX - rect.left, y: this.lastMouseY - rect.top };
+    let grab: THREE.Vector3 | null = null;
+    if (kind === 'move') {
+      const ev = { clientX: this.lastMouseX, clientY: this.lastMouseY } as PointerEvent;
+      grab = (this.lastMouseSet ? this.groundHit(ev)?.point.clone() : null) ?? this.selectionCentroid();
+    }
+    this.modal = {
+      kind, base: this.takeSnapshot(), positions, rots, scales,
+      axis: null, grab,
+      startX: this.modalPointer.x, startY: this.modalPointer.y,
+      numeric: '',
+    };
+    if (this.translateGizmo) this.translateGizmo.visible = false;
+    if (this.modalEl) {
+      this.modalEl.style.display = 'block';
+      this.updateModalReadout();
+    }
+    this.setHint(this.modalHint());
+  }
+
+  private modalHint(): string {
+    const m = this.modal!;
+    const val = m.kind === 'move' ? 'MOVE' : m.kind === 'rotate' ? 'ROTATE' : 'SCALE';
+    return `${val}: mouse = transform · X/Y/Z = axis lock · type number = exact · LMB/ENTER confirm · ESC cancel · SHIFT fine`;
+  }
+
+  private selectionCentroid(): THREE.Vector3 {
+    const c = new THREE.Vector3();
+    let n = 0;
+    for (const id of this.state.selected) {
+      const pl = this.findPlacement(id);
+      if (pl) { c.add(new THREE.Vector3(pl.pos[0], pl.pos[1], pl.pos[2])); n++; }
+    }
+    return n ? c.multiplyScalar(1 / n) : new THREE.Vector3();
+  }
+
+  private updateModalReadout(): void {
+    const m = this.modal;
+    if (!m || !this.modalEl) return;
+    const axis = m.axis ? ` ${m.axis.toUpperCase()}` : '';
+    let val = '';
+    if (m.numeric) val = ` NUM:${m.numeric}`;
+    else if (m.kind === 'move') {
+      const g = m.grab;
+      if (g) {
+        const hit = this.lastGroundForModal;
+        if (hit) {
+          const dx = hit.point.x - g.x, dz = hit.point.z - g.z;
+          const dy = m.axis === 'y' ? (m.startY - this.modalPointer.y) * this.camDist * 0.004 : 0;
+          val = ` Δ(${dx.toFixed(2)},${dy.toFixed(2)},${dz.toFixed(2)})`;
+        }
+      }
+    } else if (m.kind === 'rotate') {
+      const a = this.angleSnap((this.modalPointer.x - m.startX) * 0.012, false);
+      val = ` ${(a * 180 / Math.PI).toFixed(1)}°`;
+    } else {
+      const f = 1 + (m.startY - this.modalPointer.y) * 0.008;
+      val = ` ×${f.toFixed(3)}`;
+    }
+    this.modalEl.textContent = `${m.kind.toUpperCase()}${axis}${val} — LMB/ENTER confirm · ESC cancel`;
+  }
+  private lastGroundForModal: { point: THREE.Vector3 } | null = null;
+
+  private applyModal(e: PointerEvent | MouseEvent): void {
+    const m = this.modal;
+    if (!m) return;
+    const rect = this.canvas.getBoundingClientRect();
+    this.modalPointer = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    const step = this.snapStep(e);
+    const q = (v: number): number => this.snapTo(v, step);
+    const b = this.state.stage.bounds;
+    const clampXZ = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+    if (m.numeric) { this.applyModalNumeric(); this.updateModalReadout(); return; }
+    if (m.kind === 'move') {
+      const ev = e as PointerEvent;
+      const hit = this.groundHit(ev);
+      this.lastGroundForModal = hit;
+      if (!hit || !m.grab) { this.updateModalReadout(); return; }
+      let dx = hit.point.x - m.grab.x;
+      let dz = hit.point.z - m.grab.z;
+      let dy = 0;
+      if (m.axis === 'y') {
+        dy = (m.startY - this.modalPointer.y) * this.camDist * 0.004;
+        dx = 0; dz = 0;
+      } else if (m.axis === 'x') dz = 0;
+      else if (m.axis === 'z') dx = 0;
+      for (const [id, base] of m.positions) {
+        const pl = this.findPlacement(id);
+        if (!pl || pl.locked) continue;
+        pl.pos = [
+          clampXZ(q(base[0] + dx), b.minX - 6, b.maxX + 6),
+          Math.min(this.state.stage.floorY + 60, Math.max(this.state.stage.floorY - 10, q(base[1] + dy))),
+          clampXZ(q(base[2] + dz), b.minZ - 6, b.maxZ + 6),
+        ];
+      }
+    } else if (m.kind === 'rotate') {
+      const fine = e.shiftKey;
+      const a = this.angleSnap((this.modalPointer.x - m.startX) * 0.012, fine);
+      for (const [id, base] of m.rots) {
+        const pl = this.findPlacement(id);
+        if (pl && !pl.locked) pl.rotY = Math.round((base + a) * 1000) / 1000;
+      }
+    } else {
+      const fine = e.shiftKey;
+      let f = 1 + (m.startY - this.modalPointer.y) * (fine ? 0.002 : 0.008);
+      if (this.snapEnabled && !fine) f = Math.round(f * 20) / 20;
+      f = Math.min(20, Math.max(0.05, f));
+      for (const [id, base] of m.scales) {
+        const pl = this.findPlacement(id);
+        if (pl && !pl.locked) pl.scale = base.map((s) => Math.min(20, Math.max(0.05, s * f))) as [number, number, number];
+      }
+    }
+    this.rebuildLevel();
+    this.refreshSelection();
+    this.markDirty();
+    this.updateModalReadout();
+  }
+
+  private applyModalNumeric(): void {
+    const m = this.modal;
+    if (!m) return;
+    const raw = m.numeric.trim();
+    if (!raw) return;
+    const v = parseFloat(raw);
+    if (!isFinite(v)) return;
+    if (m.kind === 'move') {
+      if (!m.axis) { this.hooks.toast('MOVE numeric needs an axis — press X/Y/Z first'); return; }
+      const off: [number, number, number] = m.axis === 'x' ? [v, 0, 0] : m.axis === 'y' ? [0, v, 0] : [0, 0, v];
+      const b = this.state.stage.bounds;
+      for (const [id, base] of m.positions) {
+        const pl = this.findPlacement(id);
+        if (!pl || pl.locked) continue;
+        pl.pos = [
+          Math.min(b.maxX + 6, Math.max(b.minX - 6, base[0] + off[0])),
+          Math.min(this.state.stage.floorY + 60, Math.max(this.state.stage.floorY - 10, base[1] + off[1])),
+          Math.min(b.maxZ + 6, Math.max(b.minZ - 6, base[2] + off[2])),
+        ];
+      }
+    } else if (m.kind === 'rotate') {
+      const a = (v * Math.PI) / 180;
+      for (const [id, base] of m.rots) {
+        const pl = this.findPlacement(id);
+        if (pl && !pl.locked) pl.rotY = Math.round((base + a) * 1000) / 1000;
+      }
+    } else {
+      const f = Math.min(20, Math.max(0.05, v));
+      for (const [id, base] of m.scales) {
+        const pl = this.findPlacement(id);
+        if (pl && !pl.locked) pl.scale = base.map((s) => Math.min(20, Math.max(0.05, s * f))) as [number, number, number];
+      }
+    }
+    this.rebuildLevel();
+    this.refreshSelection();
+    this.markDirty();
+  }
+
+  private confirmModal(): void {
+    const m = this.modal;
+    if (!m) return;
+    this.modal = null;
+    this.lastGroundForModal = null;
+    this.pushUndoBase(m.base);
+    if (this.modalEl) this.modalEl.style.display = 'none';
+    this.rebuildLevel();
+    this.refreshAll();
+    this.markDirty();
+    this.setHint(this.modeHint());
+  }
+
+  private cancelModal(): void {
+    const m = this.modal;
+    if (!m) return;
+    this.modal = null;
+    this.lastGroundForModal = null;
+    this.restoreSnapshot(m.base);
+    if (this.modalEl) this.modalEl.style.display = 'none';
+    this.rebuildLevel();
+    this.refreshAll();
+    this.setHint(this.modeHint());
+  }
+
+  private onModalKey(e: KeyboardEvent): void {
+    e.preventDefault();
+    const m = this.modal;
+    if (!m) return;
+    const dk = e.code.match(/^Numpad(\d)$/);
+    const digit = dk ? dk[1] : /^[0-9]$/.test(e.key) ? e.key : null;
+    if (digit !== null || e.key === '.' || e.key === '-' || e.key === '+') {
+      const ch = digit ?? e.key;
+      if (m.numeric.length < 10 && (ch !== '-' || !m.numeric.includes('-') || m.numeric === '')) {
+        m.numeric += ch;
+        this.applyModalNumeric();
+        this.updateModalReadout();
+      }
+      return;
+    }
+    if (e.key === 'Backspace') {
+      m.numeric = m.numeric.slice(0, -1);
+      this.applyModalNumeric();
+      this.updateModalReadout();
+      return;
+    }
+    if (e.key === 'Enter') { this.confirmModal(); return; }
+    if (e.key === 'Escape') { this.cancelModal(); return; }
+    const k = e.key.toLowerCase();
+    if (k === 'x' || k === 'y' || k === 'z') {
+      m.axis = k as 'x' | 'y' | 'z';
+      if (m.kind === 'rotate' && m.axis !== 'y') this.hooks.toast('PLACEMENTS ROTATE AROUND YAW ONLY (rotY)');
+      if (m.numeric) this.applyModalNumeric();
+      this.updateModalReadout();
+    }
+  }
+
+  // ---- numpad views / ortho -----------------------------------------------------
+
+  private activeCam(): THREE.Camera {
+    return this.ortho && this.orthoCam ? this.orthoCam : this.camera;
+  }
+
+  private toggleOrtho(): void {
+    this.ortho = !this.ortho;
+    if (this.ortho && !this.orthoCam) this.orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 3000);
+    this.hooks.toast(this.ortho ? 'ORTHOGRAPHIC' : 'PERSPECTIVE');
+    this.resize();
+  }
+
+  private setViewPreset(yaw: number, pitch: number): void {
+    this.camYaw = yaw;
+    this.camPitch = Math.min(1.45, Math.max(-1.45, pitch));
+  }
+
+  private frameAll(): void {
+    const b = this.state.stage.bounds;
+    const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
+    this.camTarget.set(cx, this.state.stage.floorY + 2, cz);
+    const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
+    this.camDist = Math.min(160, Math.max(14, span * 0.75));
+    this.camPitch = 0.9;
+  }
+
+  private onNumpad(e: KeyboardEvent): void {
+    e.preventDefault();
+    const ctrl = e.ctrlKey;
+    const P = Math.PI / 2, H = 0.9;
+    switch (e.code) {
+      case 'NumpadDecimal':
+        if (this.state.selected.size) this.focusSelected(); else this.frameAll();
+        break;
+      case 'Numpad0': this.frameAll(); break;
+      case 'Numpad1': this.setViewPreset(ctrl ? Math.PI : 0, H); break;       // front / back
+      case 'Numpad3': this.setViewPreset(ctrl ? -P : P, H); break;           // right / left
+      case 'Numpad7': this.setViewPreset(this.camYaw, ctrl ? -1.45 : 1.45); break; // top / bottom
+      case 'Numpad5': this.toggleOrtho(); break;
+      case 'Numpad2': this.camPitch = Math.min(1.45, this.camPitch + Math.PI / 12); break;
+      case 'Numpad8': this.camPitch = Math.max(-1.45, this.camPitch - Math.PI / 12); break;
+      case 'Numpad4': this.camYaw += Math.PI / 12; break;
+      case 'Numpad6': this.camYaw -= Math.PI / 12; break;
+      case 'NumpadAdd': this.camDist = Math.max(6, this.camDist * 0.9); break;
+      case 'NumpadSubtract': this.camDist = Math.min(160, this.camDist * 1.1); break;
+      case 'NumpadEnter':
+        if (this.mode === 'rail' && this.railDraft) this.finishRailDraft();
+        break;
+      default: break;
+    }
+  }
+
+  // ---- selection ops ------------------------------------------------------------
+
+  private selectablePlacementIds(): string[] {
+    return this.state.stage.placements
+      .filter((p) => !p.hidden && p.prefab !== '__group__')
+      .map((p) => p.id);
+  }
+
+  private selectAllObjects(): void {
+    this.state.selected = new Set(this.selectablePlacementIds());
+    this.selectedRailPath = null;
+    this.refreshSelection();
+    this.refreshOutliner();
+  }
+
+  private deselectAll(): void {
+    this.state.selected.clear();
+    this.selectedRailPath = null;
+    this.refreshSelection();
+    this.refreshOutliner();
+  }
+
+  private invertSelection(): void {
+    const all = new Set(this.selectablePlacementIds());
+    const next = new Set([...all].filter((id) => !this.state.selected.has(id)));
+    this.state.selected = next;
+    this.selectedRailPath = null;
+    this.refreshSelection();
+    this.refreshOutliner();
+  }
+
+  private hideSelected(): void {
+    if (!this.state.selected.size) { this.hooks.toast('NOTHING SELECTED'); return; }
+    this.pushUndo();
+    for (const id of this.expandGroupIds(this.state.selected)) {
+      const pl = this.findPlacement(id);
+      if (pl) pl.hidden = true;
+    }
+    this.state.selected.clear();
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+
+  private unhideAll(): void {
+    const any = this.state.stage.placements.some((p) => p.hidden);
+    if (!any) { this.hooks.toast('NOTHING HIDDEN'); return; }
+    this.pushUndo();
+    for (const p of this.state.stage.placements) p.hidden = false;
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+
+  // ---- outliner -------------------------------------------------------------------
+
+  private outlinerSig = '';
+  private refreshOutliner(): void {
+    const list = this.outlinerListEl;
+    if (!list) return;
+    const q = (this.outlinerSearchEl?.value ?? '').trim().toLowerCase();
+    // skip DOM rebuild when nothing the outliner displays has changed —
+    // refreshSelection fires per-mousemove during transforms
+    const sig = `${this.selectedRailPath}|${[...this.state.selected].sort().join(',')}|${this.state.stage.placements.length}|${this.state.stage.placements.map((p) => (p.hidden ? '1' : '0')).join('')}|${q}`;
+    if (sig === this.outlinerSig && list.children.length) return;
+    this.outlinerSig = sig;
+    list.innerHTML = '';
+    const mkRow = (id: string, label: string, icon: string, color: string,
+      isSel: boolean, isHidden: boolean, onEye: (() => void) | null): void => {
+      if (q && !label.toLowerCase().includes(q)) return;
+      const row = document.createElement('div');
+      row.style.cssText = `display:flex;align-items:center;gap:5px;padding:2px 6px;font-size:10px;cursor:pointer;letter-spacing:1px;${isSel ? 'background:rgba(47,230,255,.15);color:#e8f4ff;' : 'color:#9fb4cc;'}`;
+      row.innerHTML = `<span style="width:14px;text-align:center;color:${color};flex-shrink:0;">${icon}</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(label)}</span>`;
+      if (onEye) {
+        const eye = document.createElement('span');
+        eye.textContent = isHidden ? '⊘' : '👁';
+        eye.style.cssText = `flex-shrink:0;opacity:${isHidden ? 0.9 : 0.45};font-size:9px;`;
+        eye.title = isHidden ? 'Unhide' : 'Hide';
+        eye.addEventListener('click', (ev) => { ev.stopPropagation(); onEye(); });
+        row.appendChild(eye);
+      }
+      row.addEventListener('click', (ev) => {
+        if (ev.shiftKey) {
+          this.state.selected.has(id) ? this.state.selected.delete(id) : this.state.selected.add(id);
+          this.selectedRailPath = null;
+        } else {
+          this.state.selected = new Set([id]);
+          this.selectedRailPath = null;
+        }
+        this.refreshSelection();
+        this.refreshOutliner();
+      });
+      list.appendChild(row);
+    };
+    // rail paths first (synthetic rows — rail selection is a separate channel)
+    for (const rp of this.railPaths()) {
+      if (q && !`rail ${rp.points.length}`.includes(q)) continue;
+      const row = document.createElement('div');
+      row.style.cssText = `display:flex;align-items:center;gap:5px;padding:2px 6px;font-size:10px;cursor:pointer;letter-spacing:1px;${this.selectedRailPath === rp.id ? 'background:rgba(77,255,168,.15);color:#e8f4ff;' : 'color:#9fb4cc;'}`;
+      row.innerHTML = `<span style="width:14px;text-align:center;color:#4dffa8;flex-shrink:0;">⌁</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">RAIL ${rp.points.length}PT</span>`;
+      row.addEventListener('click', () => {
+        this.selectedRailPath = rp.id;
+        this.state.selected.clear();
+        this.refreshSelection();
+        this.refreshOutliner();
+      });
+      list.appendChild(row);
+    }
+    const placements = this.state.stage.placements.filter((p) => p.prefab !== '__group__');
+    placements.forEach((pl, i) => {
+      const def = PREFAB_MAP.get(pl.prefab);
+      const icon = (def?.name ?? pl.prefab).slice(0, 1).toUpperCase();
+      mkRow(pl.id, `${def?.name ?? pl.prefab} #${i + 1}`, icon, pl.hidden ? '#5f7792' : '#7fd8ff',
+        this.state.selected.has(pl.id), !!pl.hidden, () => {
+          this.pushUndo();
+          pl.hidden = !pl.hidden;
+          this.rebuildLevel(); this.refreshAll(); this.markDirty();
+        });
+    });
+    if (!list.children.length) {
+      list.innerHTML = '<div style="font-size:9px;color:#5f7792;padding:4px 6px;">EMPTY STAGE</div>';
+    }
+  }
+
+  // ---- array / align / distribute ----------------------------------------------
+
+  private selectedPlacements(): CustomStagePlacement[] {
+    return [...this.state.selected]
+      .map((id) => this.findPlacement(id))
+      .filter((p): p is CustomStagePlacement => !!p && !p.locked);
+  }
+
+  private arrayLinear(count: number, ox: number, oy: number, oz: number, rotDeg: number): void {
+    const srcs = this.selectedPlacements();
+    if (!srcs.length) { this.hooks.toast('SELECT OBJECTS FIRST'); return; }
+    count = Math.max(1, Math.min(200, Math.round(count)));
+    this.pushUndo();
+    const copies: CustomStagePlacement[] = [];
+    const rot = (rotDeg * Math.PI) / 180;
+    for (let i = 1; i < count; i++) {
+      for (const src of srcs) {
+        if (this.partCount() + copies.length >= MAX_STAGE_PARTS) break;
+        copies.push({
+          ...JSON.parse(JSON.stringify(src)), id: newPlacementId(),
+          pos: [src.pos[0] + ox * i, src.pos[1] + oy * i, src.pos[2] + oz * i],
+          rotY: src.rotY + rot * i,
+        });
+      }
+    }
+    this.state.stage.placements.push(...copies);
+    this.state.selected = new Set(copies.map((c) => c.id));
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.hooks.toast(`ARRAY: +${copies.length} PARTS`);
+  }
+
+  private arrayCircular(count: number, radius: number, cx: number | null, cz: number | null,
+    yStep: number, rotDegPerStep: number): void {
+    const srcs = this.selectedPlacements();
+    if (!srcs.length) { this.hooks.toast('SELECT OBJECTS FIRST'); return; }
+    count = Math.max(1, Math.min(200, Math.round(count)));
+    this.pushUndo();
+    // default center = selection centroid
+    if (cx === null || cz === null) {
+      const c = this.selectionCentroid();
+      cx = c.x; cz = c.z;
+    }
+    const stepRad = rotDegPerStep !== 0 ? (rotDegPerStep * Math.PI) / 180 : (Math.PI * 2) / count;
+    const copies: CustomStagePlacement[] = [];
+    for (let i = 1; i < count; i++) {
+      for (const src of srcs) {
+        if (this.partCount() + copies.length >= MAX_STAGE_PARTS) break;
+        const a = stepRad * i;
+        copies.push({
+          ...JSON.parse(JSON.stringify(src)), id: newPlacementId(),
+          pos: [cx + Math.cos(a) * radius, src.pos[1] + yStep * i, cz + Math.sin(a) * radius],
+          rotY: src.rotY + a,
+        });
+      }
+    }
+    this.state.stage.placements.push(...copies);
+    this.state.selected = new Set(copies.map((c) => c.id));
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.hooks.toast(`CIRCULAR ARRAY: +${copies.length} PARTS`);
+  }
+
+  private alignSelected(axis: 'x' | 'y' | 'z', mode: 'min' | 'center' | 'max'): void {
+    const srcs = this.selectedPlacements();
+    if (srcs.length < 2) { this.hooks.toast('SELECT 2+ OBJECTS'); return; }
+    const idx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+    const vals = srcs.map((p) => p.pos[idx]);
+    const lo = Math.min(...vals), hi = Math.max(...vals);
+    const target = mode === 'min' ? lo : mode === 'max' ? hi : (lo + hi) / 2;
+    this.pushUndo();
+    for (const p of srcs) p.pos[idx] = target;
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+
+  private distributeSelected(axis: 'x' | 'y' | 'z'): void {
+    const srcs = this.selectedPlacements();
+    if (srcs.length < 3) { this.hooks.toast('SELECT 3+ OBJECTS'); return; }
+    const idx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+    const sorted = [...srcs].sort((a, b) => a.pos[idx] - b.pos[idx]);
+    const lo = sorted[0].pos[idx], hi = sorted[sorted.length - 1].pos[idx];
+    this.pushUndo();
+    for (let i = 1; i < sorted.length - 1; i++) {
+      sorted[i].pos[idx] = lo + ((hi - lo) * i) / (sorted.length - 1);
+    }
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+
+  // ---- form dialog ---------------------------------------------------------------
+
+  private openFormDialog(title: string,
+    fields: { key: string; label: string; def: number; step?: number; allowEmpty?: boolean }[],
+    onOk: (vals: Record<string, number | null>) => void): void {
+    const ov = document.createElement('div');
+    ov.style.cssText = 'position:absolute;inset:0;background:rgba(2,4,10,.6);display:flex;align-items:center;justify-content:center;pointer-events:auto;z-index:9;';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:rgba(8,14,28,.97);border:1px solid rgba(47,230,255,.4);padding:14px;width:280px;font-family:inherit;';
+    box.innerHTML = `<div style="font-size:11px;letter-spacing:2px;color:#e8f4ff;margin-bottom:10px;">${escapeHtml(title)}</div>`;
+    const inputs: Record<string, HTMLInputElement> = {};
+    for (const f of fields) {
+      const lab = document.createElement('label');
+      lab.style.cssText = 'font-size:9px;color:#7d93ad;display:block;margin-top:6px;';
+      lab.textContent = f.label;
+      const inp = document.createElement('input');
+      inp.type = 'number';
+      inp.step = String(f.step ?? 0.5);
+      inp.value = String(f.def);
+      inp.style.cssText = numCss;
+      box.appendChild(lab); box.appendChild(inp);
+      inputs[f.key] = inp;
+    }
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;margin-top:12px;justify-content:flex-end;';
+    const ok = document.createElement('button');
+    ok.textContent = 'OK'; ok.style.cssText = `${miniBtn};color:#4dffa8;`;
+    const cancel = document.createElement('button');
+    cancel.textContent = 'CANCEL'; cancel.style.cssText = miniBtn;
+    row.appendChild(cancel); row.appendChild(ok);
+    box.appendChild(row);
+    ov.appendChild(box);
+    this.uiRoot.appendChild(ov);
+    const close = (): void => ov.remove();
+    cancel.addEventListener('click', close);
+    ov.addEventListener('pointerdown', (ev) => { if (ev.target === ov) close(); });
+    ok.addEventListener('click', () => {
+      const vals: Record<string, number | null> = {};
+      for (const f of fields) {
+        const raw = inputs[f.key].value.trim();
+        if (raw === '' && f.allowEmpty) { vals[f.key] = null; continue; }
+        const v = parseFloat(raw);
+        if (!isFinite(v)) { this.hooks.toast(`INVALID ${f.label}`); return; }
+        vals[f.key] = v;
+      }
+      close();
+      onOk(vals);
+    });
+  }
+
+  private openArrayDialog(kind: 'linear' | 'circular'): void {
+    if (kind === 'linear') {
+      this.openFormDialog('ARRAY — LINEAR', [
+        { key: 'count', label: 'COUNT (incl. original)', def: 5, step: 1 },
+        { key: 'ox', label: 'OFFSET X', def: 2 },
+        { key: 'oy', label: 'OFFSET Y', def: 0 },
+        { key: 'oz', label: 'OFFSET Z', def: 0 },
+        { key: 'rot', label: 'ROT STEP °', def: 0, step: 5 },
+      ], (v) => this.arrayLinear(v.count!, v.ox!, v.oy!, v.oz!, v.rot!));
+    } else {
+      this.openFormDialog('ARRAY — CIRCULAR', [
+        { key: 'count', label: 'COUNT (incl. original)', def: 8, step: 1 },
+        { key: 'radius', label: 'RADIUS', def: 6 },
+        { key: 'cx', label: 'CENTER X (blank = selection)', def: 0, allowEmpty: true },
+        { key: 'cz', label: 'CENTER Z (blank = selection)', def: 0, allowEmpty: true },
+        { key: 'yStep', label: 'Y STEP', def: 0 },
+        { key: 'rot', label: 'ROT STEP ° (0 = even 360°)', def: 0, step: 5 },
+      ], (v) => this.arrayCircular(v.count!, v.radius!, v.cx ?? null, v.cz ?? null, v.yStep!, v.rot!));
+    }
+  }
+
+  private openAlignDialog(): void {
+    this.openFormDialog('ALIGN', [
+      { key: 'axis', label: 'AXIS (0=X 1=Y 2=Z)', def: 0, step: 1 },
+      { key: 'mode', label: 'MODE (0=min 1=center 2=max)', def: 1, step: 1 },
+    ], (v) => {
+      const axis = (['x', 'y', 'z'] as const)[Math.max(0, Math.min(2, Math.round(v.axis!)))];
+      const mode = (['min', 'center', 'max'] as const)[Math.max(0, Math.min(2, Math.round(v.mode!)))];
+      this.alignSelected(axis, mode);
+    });
+  }
+
+  private openDistributeDialog(): void {
+    this.openFormDialog('DISTRIBUTE — EVEN SPACING', [
+      { key: 'axis', label: 'AXIS (0=X 1=Y 2=Z)', def: 0, step: 1 },
+    ], (v) => {
+      const axis = (['x', 'y', 'z'] as const)[Math.max(0, Math.min(2, Math.round(v.axis!)))];
+      this.distributeSelected(axis);
+    });
+  }
+
+  // ---- command palette (F3 / EDIT) ------------------------------------------------
+
+  private cmdOverlay: HTMLElement | null = null;
+  private cmdInput: HTMLInputElement | null = null;
+  private cmdList: HTMLElement | null = null;
+  private cmdIndex = 0;
+  private cmdCommands: { label: string; hint: string; run: () => void }[] = [];
+
+  private buildCommands(): { label: string; hint: string; run: () => void }[] {
+    const C = (label: string, hint: string, run: () => void) => ({ label, hint, run });
+    return [
+      // modes
+      C('Mode: Select (V)', 'object selection mode', () => this.setMode('select')),
+      C('Mode: Place (B)', 'ghost placement mode', () => this.setMode('place')),
+      C('Mode: Move (G)', 'drag-move mode', () => this.setMode('move')),
+      C('Mode: Rotate (T)', 'drag-rotate mode', () => this.setMode('rotate')),
+      C('Mode: Scale (Y)', 'drag-scale mode', () => this.setMode('scale')),
+      C('Mode: Rail (L)', 'rail path drawing', () => this.setMode('rail')),
+      // transform
+      C('Grab / Move (G)', 'modal move — X/Y/Z axis, numeric, LMB confirm', () => this.startModal('move')),
+      C('Rotate (R)', 'modal yaw rotate — numeric degrees', () => this.startModal('rotate')),
+      C('Scale (S)', 'modal scale — numeric factor', () => this.startModal('scale')),
+      C('Duplicate (Ctrl+D)', 'clone selection in place', () => this.duplicateSelected()),
+      C('Duplicate + Move (Shift+D)', 'clone then grab-drag', () => { this.duplicateSelected(); this.startModal('move'); }),
+      C('Delete (Del)', 'delete selection', () => this.deleteSelected()),
+      C('Undo (Ctrl+Z)', '', () => this.undo()),
+      C('Redo (Ctrl+Shift+Z)', '', () => this.redo()),
+      // selection
+      C('Select All (A)', '', () => this.selectAllObjects()),
+      C('Deselect All (Alt+A)', '', () => this.deselectAll()),
+      C('Invert Selection (Ctrl+I)', '', () => this.invertSelection()),
+      C('Hide Selected (H)', '', () => this.hideSelected()),
+      C('Unhide All (Alt+H)', '', () => this.unhideAll()),
+      C('Group (Ctrl+G)', 'make selection a movable group', () => this.groupSelected()),
+      C('Ungroup (Ctrl+Shift+G)', '', () => this.ungroupSelected()),
+      // arrays / organize
+      C('Array: Linear…', 'count + offset repeats', () => this.openArrayDialog('linear')),
+      C('Array: Circular…', 'ring of copies', () => this.openArrayDialog('circular')),
+      C('Align…', 'min/center/max on an axis', () => this.openAlignDialog()),
+      C('Distribute…', 'even spacing on an axis', () => this.openDistributeDialog()),
+      // views
+      C('View: Front (Numpad1)', '', () => this.setViewPreset(0, 0.9)),
+      C('View: Right (Numpad3)', '', () => this.setViewPreset(Math.PI / 2, 0.9)),
+      C('View: Top (Numpad7)', '', () => this.setViewPreset(this.camYaw, 1.45)),
+      C('View: Back (Ctrl+Numpad1)', '', () => this.setViewPreset(Math.PI, 0.9)),
+      C('View: Left (Ctrl+Numpad3)', '', () => this.setViewPreset(-Math.PI / 2, 0.9)),
+      C('View: Bottom (Ctrl+Numpad7)', '', () => this.setViewPreset(this.camYaw, -1.45)),
+      C('Toggle Orthographic (Numpad5)', '', () => this.toggleOrtho()),
+      C('Frame Selected (Numpad.)', '', () => this.focusSelected()),
+      C('Frame All (Numpad0)', '', () => this.frameAll()),
+      // snap
+      C('Toggle Snap (Shift+Tab)', '', () => this.toggleSnap()),
+      C('Grid Size: 0.1', '', () => { this.gridSize = 0.1; this.refreshSnapBar(); }),
+      C('Grid Size: 0.25', '', () => { this.gridSize = 0.25; this.refreshSnapBar(); }),
+      C('Grid Size: 0.5', '', () => { this.gridSize = 0.5; this.refreshSnapBar(); }),
+      C('Grid Size: 1', '', () => { this.gridSize = 1; this.refreshSnapBar(); }),
+      C('Grid Size: 2', '', () => { this.gridSize = 2; this.refreshSnapBar(); }),
+      C('Angle Snap: FREE', '', () => { this.snapDeg = 0; this.refreshSnapBar(); }),
+      C('Angle Snap: 15°', '', () => { this.snapDeg = 15; this.refreshSnapBar(); }),
+      C('Angle Snap: 45°', '', () => { this.snapDeg = 45; this.refreshSnapBar(); }),
+      C('Angle Snap: 90°', '', () => { this.snapDeg = 90; this.refreshSnapBar(); }),
+      // rail
+      C('Rail: Finish Path (Enter)', '', () => this.finishRailDraft()),
+      C('Rail: Cancel Draft (Esc)', '', () => this.cancelRailDraft()),
+      C('Rail: Reverse Selected', 'flip point order', () => { if (this.selectedRailPath) { this.reverseRailPath(); this.markDirty(); } }),
+      C('Rail: Smooth Selected', '', () => { const rp = this.selectedRailPath ? this.railPaths().find((r) => r.id === this.selectedRailPath) : null; if (rp) { this.smoothRailPath(rp); this.markDirty(); } }),
+      C('Rail: Duplicate Selected', '', () => { if (this.selectedRailPath) this.duplicateRailPath(); }),
+      C('Rail: Delete Selected', '', () => { if (this.selectedRailPath) this.deleteRailPath(); }),
+      // file / misc
+      C('Save (Ctrl+S)', '', () => void this.save()),
+      C('Test Play (Ctrl+Enter / P)', '', () => this.testPlay()),
+      C('Library', 'stage browser', () => this.toggleLibrary()),
+      C('Map Network', '', () => this.hooks.onNetwork?.()),
+      C('Copy (Ctrl+C)', '', () => this.copySelected()),
+      C('Paste (Ctrl+V)', 'drops at cursor height', () => this.pasteClipboard()),
+      C('Focus Selected', '', () => this.focusSelected()),
+      C('Nudge Help', 'arrow keys move · Q/E rotate · Shift fine', () => this.hooks.toast('ARROWS move · Q/E rotate · SHIFT = fine snap')),
+    ];
+  }
+
+  private openPalette(): void {
+    if (!this.cmdOverlay) {
+      const ov = document.createElement('div');
+      ov.className = 'se-cmd-host';
+      ov.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:7;';
+      ov.innerHTML = `
+        <div class="se-cmd" style="display:block;position:absolute;top:70px;left:50%;transform:translateX(-50%);width:420px;max-width:92%;background:rgba(5,9,20,.97);border:1px solid rgba(47,230,255,.5);pointer-events:auto;">
+          <input class="se-cmd-in" placeholder="Type a command… (F3)" style="width:100%;box-sizing:border-box;background:transparent;border:none;border-bottom:1px solid rgba(47,230,255,.25);color:#e8f4ff;padding:9px 12px;font-family:inherit;font-size:12px;letter-spacing:1px;outline:none;"/>
+          <div class="se-cmd-list" style="max-height:320px;overflow-y:auto;padding:4px 0;"></div>
+        </div>`;
+      this.uiRoot.appendChild(ov);
+      this.cmdOverlay = ov;
+      this.cmdInput = ov.querySelector('.se-cmd-in') as HTMLInputElement;
+      this.cmdList = ov.querySelector('.se-cmd-list') as HTMLElement;
+      this.cmdInput.addEventListener('input', () => this.renderPalette());
+      this.cmdInput.addEventListener('keydown', (ev) => {
+        ev.stopPropagation();
+        const items = this.cmdList?.querySelectorAll<HTMLElement>('.se-cmd-item') ?? [];
+        if (ev.key === 'ArrowDown') { this.cmdIndex = Math.min(items.length - 1, this.cmdIndex + 1); this.renderPalette(); ev.preventDefault(); }
+        else if (ev.key === 'ArrowUp') { this.cmdIndex = Math.max(0, this.cmdIndex - 1); this.renderPalette(); ev.preventDefault(); }
+        else if (ev.key === 'Enter') { const el = items[this.cmdIndex]; if (el) (el as HTMLElement).click(); }
+        else if (ev.key === 'Escape') this.closePalette();
+      });
+      ov.addEventListener('pointerdown', (ev) => { if (ev.target === ov) this.closePalette(); });
+    }
+    this.cmdCommands = this.buildCommands();
+    this.cmdIndex = 0;
+    this.cmdInput!.value = '';
+    this.renderPalette();
+    this.cmdInput!.focus();
+  }
+
+  private closePalette(): void {
+    if (this.cmdOverlay) this.cmdOverlay.style.display = 'none';
+  }
+
+  private renderPalette(): void {
+    const list = this.cmdList;
+    if (!list) return;
+    const q = (this.cmdInput?.value ?? '').trim().toLowerCase();
+    const items = this.cmdCommands.filter((c) => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
+    this.cmdIndex = Math.min(this.cmdIndex, Math.max(0, items.length - 1));
+    list.innerHTML = '';
+    items.slice(0, 40).forEach((c, i) => {
+      const row = document.createElement('div');
+      row.className = 'se-cmd-item';
+      row.style.cssText = `padding:6px 12px;cursor:pointer;font-size:11px;letter-spacing:1px;${i === this.cmdIndex ? 'background:rgba(47,230,255,.15);color:#e8f4ff;' : 'color:#9fb4cc;'}`;
+      row.innerHTML = `<span style="flex:1;">${escapeHtml(c.label)}</span><span style="font-size:9px;color:#5f7792;">${escapeHtml(c.hint)}</span>`;
+      row.addEventListener('mouseenter', () => { this.cmdIndex = i; this.renderPalette(); });
+      row.addEventListener('click', () => { this.closePalette(); c.run(); });
+      list.appendChild(row);
+    });
+    if (!items.length) list.innerHTML = '<div style="padding:8px 12px;font-size:10px;color:#5f7792;">NO MATCH</div>';
+  }
+
+  // ---- view gizmo -------------------------------------------------------------------
+
+  private buildViewGizmo(el: HTMLElement): void {
+    let drag: { x: number; y: number; moved: boolean } | null = null;
+    el.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      drag = { x: ev.clientX, y: ev.clientY, moved: false };
+      el.setPointerCapture(ev.pointerId);
+    });
+    el.addEventListener('pointermove', (ev) => {
+      if (!drag) return;
+      const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+      if (drag.moved) {
+        this.camYaw -= dx * 0.012;
+        this.camPitch = Math.min(1.45, Math.max(-1.45, this.camPitch + dy * 0.012));
+        drag.x = ev.clientX; drag.y = ev.clientY;
+      }
+    });
+    el.addEventListener('pointerup', (ev) => {
+      if (drag && !drag.moved) {
+        // click → snap to nearest axis view
+        const r = el.getBoundingClientRect();
+        const px = (ev.clientX - r.left) * (96 / r.width);
+        const py = (ev.clientY - r.top) * (96 / r.height);
+        const ends = this.gizmoAxisScreen();
+        let best: { d: number; yaw: number; pitch: number } | null = null;
+        for (const ax of ends) {
+          const d = distToSeg(px, py, 48, 48, ax.x, ax.y);
+          if (d < 14 && (!best || d < best.d)) best = { d, yaw: ax.yaw, pitch: ax.pitch };
+        }
+        if (best) this.setViewPreset(best.yaw, best.pitch);
+      }
+      drag = null;
+    });
+  }
+
+  /** Screen-space endpoints (96×96 space) of the 3 world axes for the view gizmo. */
+  private gizmoAxisScreen(): { x: number; y: number; yaw: number; pitch: number; front: boolean }[] {
+    const cam = this.activeCam();
+    cam.updateMatrixWorld();
+    const out: { x: number; y: number; yaw: number; pitch: number; front: boolean }[] = [];
+    const axes: { v: THREE.Vector3; yaw: number; pitch: number }[] = [
+      { v: new THREE.Vector3(1, 0, 0), yaw: Math.PI / 2, pitch: 0.9 },    // +X → right view
+      { v: new THREE.Vector3(0, 1, 0), yaw: this.camYaw, pitch: 1.45 },   // +Y → top view
+      { v: new THREE.Vector3(0, 0, 1), yaw: 0, pitch: 0.9 },              // +Z → front view
+    ];
+    for (const ax of axes) {
+      const c = ax.v.clone().applyQuaternion(cam.quaternion); // camera space
+      const front = -c.z > 0.08;
+      const len = front ? 30 : 16;
+      const d = Math.hypot(c.x, c.y) || 1;
+      const ex = 48 + (c.x / d) * len;
+      const ey = 48 - (c.y / d) * len;
+      out.push({ x: ex, y: ey, yaw: ax.yaw, pitch: ax.pitch, front });
+    }
+    return out;
+  }
+
+  private updateViewGizmo(): void {
+    const el = this.viewGizmoEl;
+    if (!el) return;
+    const ends = this.gizmoAxisScreen();
+    const lines = el.querySelectorAll<SVGLineElement>('.vg-axes line');
+    const labels = el.querySelectorAll<SVGTextElement>('.vg-axes text');
+    ends.forEach((ax, i) => {
+      const ln = lines[i];
+      if (ln) {
+        ln.setAttribute('x2', String(ax.x.toFixed(1)));
+        ln.setAttribute('y2', String(ax.y.toFixed(1)));
+        ln.style.opacity = ax.front ? '1' : '0.3';
+      }
+      const lb = labels[i];
+      if (lb) {
+        lb.setAttribute('x', String((ax.x + (ax.x > 48 ? 5 : ax.x < 48 ? -14 : 0)).toFixed(1)));
+        lb.setAttribute('y', String((ax.y + (ax.y < 48 ? -5 : 9)).toFixed(1)));
+        lb.style.opacity = ax.front ? '1' : '0.3';
+      }
+    });
+  }
+
+  // ---- translate gizmo (world-space X/Y/Z arrows) ------------------------------------
+
+  private ensureTranslateGizmo(): THREE.Group {
+    if (this.translateGizmo) return this.translateGizmo;
+    const g = new THREE.Group();
+    const colors: Record<string, number> = { x: 0xff5470, y: 0x33dd88, z: 0x4da6ff };
+    const dirs: Record<string, THREE.Vector3> = {
+      x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1),
+    };
+    for (const key of ['x', 'y', 'z'] as const) {
+      const dir = dirs[key];
+      const shaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.03, 0.03, 1.0, 8),
+        new THREE.MeshBasicMaterial({ color: colors[key], depthTest: true, transparent: true, opacity: 0.9 }),
+      );
+      shaft.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      shaft.position.copy(dir).multiplyScalar(0.55);
+      const head = new THREE.Mesh(
+        new THREE.ConeGeometry(0.085, 0.28, 10),
+        shaft.material as THREE.Material,
+      );
+      head.quaternion.copy(shaft.quaternion);
+      head.position.copy(dir).multiplyScalar(1.15);
+      for (const m of [shaft, head]) {
+        m.userData.seGizmoAxis = key;
+        m.userData.seEnv = true; // rebuilt/cleaned with scene env? NO — keep out of seEnv
+        delete m.userData.seEnv;
+        g.add(m);
+      }
+    }
+    g.visible = false;
+    g.userData.isGizmo = true;
+    this.scene.add(g);
+    this.translateGizmo = g;
+    return g;
+  }
+
+  private refreshTranslateGizmo(): void {
+    const g = this.ensureTranslateGizmo();
+    const show = this.state.selected.size > 0 && !this.selectedRailPath && !this.modal
+      && this.mode !== 'rail' && this.mode !== 'place';
+    if (!show) { g.visible = false; return; }
+    if (this.selBox) {
+      const c = new THREE.Vector3();
+      this.selBox.box.getCenter(c);
+      g.position.copy(c);
+    } else {
+      g.position.copy(this.selectionCentroid());
+    }
+    g.visible = true;
+  }
+
+  private pickGizmoAxis(e: PointerEvent): 'x' | 'y' | 'z' | null {
+    if (!this.translateGizmo?.visible) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.activeCam());
+    const hits = this.raycaster.intersectObjects(this.translateGizmo.children, true);
+    const h = hits.find((x) => x.object.userData.seGizmoAxis);
+    return h ? (h.object.userData.seGizmoAxis as 'x' | 'y' | 'z') : null;
+  }
+
   // ============================== frame ========================================
 
   resize(): void {
     const w = this.canvas.clientWidth || window.innerWidth;
     const h = this.canvas.clientHeight || window.innerHeight;
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.applyViewportLayout();
+    const cam = this.activeCam();
+    if (cam instanceof THREE.PerspectiveCamera) cam.aspect = w / h;
+    (cam as THREE.PerspectiveCamera).updateProjectionMatrix();
   }
 
   update(dt: number): void {
     if (this.disposed || !this.state) return;
-    // camera
+    // camera — position whichever projection is active
     const cp = Math.cos(this.camPitch), sp = Math.sin(this.camPitch);
-    this.camera.position.set(
+    const cam = this.activeCam();
+    cam.position.set(
       this.camTarget.x + Math.sin(this.camYaw) * cp * this.camDist,
       this.camTarget.y + sp * this.camDist,
       this.camTarget.z + Math.cos(this.camYaw) * cp * this.camDist,
     );
-    this.camera.lookAt(this.camTarget);
+    cam.lookAt(this.camTarget);
+    if (cam instanceof THREE.OrthographicCamera) {
+      // ortho frustum scales with zoom distance so wheel-zoom still works
+      const w = this.canvas.clientWidth || 1;
+      const h = this.canvas.clientHeight || 1;
+      const halfH = this.camDist * Math.tan(THREE.MathUtils.degToRad(27.5));
+      cam.left = -halfH * (w / h); cam.right = halfH * (w / h);
+      cam.top = halfH; cam.bottom = -halfH;
+      cam.updateProjectionMatrix();
+    }
+    this.updateViewGizmo();
     // sky dome follows the camera like the in-game sky does
     this.skyTime += dt;
     if (this.sky) {
-      this.sky.mesh.position.copy(this.camera.position);
+      this.sky.mesh.position.copy(cam.position);
       this.sky.material.uniforms.uTime.value = this.skyTime;
     }
     this.lighting?.update(dt, this.skyTime);
@@ -2493,37 +3693,42 @@ export class StageEditor {
     const fwd = new THREE.Vector3(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
     const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
     // WASD: pan the camera target across the ground plane (Shift = fast)
-    const camSpd = (this.keys.has('shift') ? 34 : 11) * dt;
-    if (this.keys.has('w')) this.camTarget.addScaledVector(fwd, camSpd);
-    if (this.keys.has('s')) this.camTarget.addScaledVector(fwd, -camSpd);
-    if (this.keys.has('a')) this.camTarget.addScaledVector(right, -camSpd);
-    if (this.keys.has('d')) this.camTarget.addScaledVector(right, camSpd);
-    const move = new THREE.Vector3();
-    if (this.keys.has('arrowup')) move.add(fwd);
-    if (this.keys.has('arrowdown')) move.sub(fwd);
-    if (this.keys.has('arrowleft')) move.sub(right);
-    if (this.keys.has('arrowright')) move.add(right);
-    const placing = this.mode === 'place' && this.state.activePrefab;
-    // in RAIL mode Q/E drive the air-build height (keydown handler) — don't rotate
-    const railMode = this.mode === 'rail';
-    if (this.keys.has('q') && !railMode) {
-      if (placing) { this.ghostRotY = (this.ghostRotY + dt * 1.2) % (Math.PI * 2); this.moveGhost(this.lastGhostPoint, 0); }
-      else { this.rotateSelected(dt * 1.2, false); nudged = true; }
+    // suppressed during modal transforms so held keys don't fight the drag
+    if (!this.modal) {
+      const camSpd = (this.keys.has('shift') ? 34 : 11) * dt;
+      if (this.keys.has('w')) this.camTarget.addScaledVector(fwd, camSpd);
+      if (this.keys.has('s')) this.camTarget.addScaledVector(fwd, -camSpd);
+      if (this.keys.has('a')) this.camTarget.addScaledVector(right, -camSpd);
+      if (this.keys.has('d')) this.camTarget.addScaledVector(right, camSpd);
+      const move = new THREE.Vector3();
+      if (this.keys.has('arrowup')) move.add(fwd);
+      if (this.keys.has('arrowdown')) move.sub(fwd);
+      if (this.keys.has('arrowleft')) move.sub(right);
+      if (this.keys.has('arrowright')) move.add(right);
+      const placing = this.mode === 'place' && this.state.activePrefab;
+      // in RAIL mode Q/E drive the air-build height (keydown handler) — don't rotate
+      const railMode = this.mode === 'rail';
+      if (this.keys.has('q') && !railMode) {
+        if (placing) { this.ghostRotY = (this.ghostRotY + dt * 1.2) % (Math.PI * 2); this.moveGhost(this.lastGhostPoint, 0); }
+        else { this.rotateSelected(dt * 1.2, false); nudged = true; }
+      }
+      if (this.keys.has('e') && !railMode) {
+        if (placing) { this.ghostRotY = (this.ghostRotY - dt * 1.2) % (Math.PI * 2); this.moveGhost(this.lastGhostPoint, 0); }
+        else { this.rotateSelected(-dt * 1.2, false); nudged = true; }
+      }
+      if (move.lengthSq() > 0) {
+        move.normalize().multiplyScalar(sp2);
+        // arrow-key nudge is a precision tool — free by default, Shift snaps to grid
+        this.moveSelected(move, this.keys.has('shift') ? 0.5 : 0);
+        nudged = true;
+      }
+      // one undo point per key-hold, not per frame
+      if (nudged && !this._nudgeDown) this.pushUndo();
+      this._nudgeDown = nudged;
+      if (nudged) this.markDirty();
+    } else {
+      this._nudgeDown = false;
     }
-    if (this.keys.has('e') && !railMode) {
-      if (placing) { this.ghostRotY = (this.ghostRotY - dt * 1.2) % (Math.PI * 2); this.moveGhost(this.lastGhostPoint, 0); }
-      else { this.rotateSelected(-dt * 1.2, false); nudged = true; }
-    }
-    if (move.lengthSq() > 0) {
-      move.normalize().multiplyScalar(sp2);
-      // arrow-key nudge is a precision tool — free by default, Shift snaps to grid
-      this.moveSelected(move, this.keys.has('shift') ? 0.5 : 0);
-      nudged = true;
-    }
-    // one undo point per key-hold, not per frame
-    if (nudged && !this._nudgeDown) this.pushUndo();
-    this._nudgeDown = nudged;
-    if (nudged) this.markDirty();
     // ghost pulse
     // ghost rotation is driven by ghostRotY (R key), not auto-spin
     // validation refresh (cheap, throttled by rebuild cadence)
@@ -2532,13 +3737,14 @@ export class StageEditor {
 
   render(): void {
     if (this.disposed || !this.state) return;
-    this.renderer.render(this.scene, this.camera);
+    this.renderer.render(this.scene, this.activeCam());
   }
 
   refreshAll(): void {
     this.el.count.textContent = `${this.partCount()}/${MAX_STAGE_PARTS} PARTS · REV ${this.state.stage.revision}`;
     this.refreshValidation();
     this.refreshSelection();
+    this.refreshOutliner();
     this.rebuildLevel();
   }
 
@@ -2587,6 +3793,14 @@ export class StageEditor {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     this.uiRoot.querySelector('.stage-editor')?.remove();
+    this.cmdOverlay?.remove();
+    this.cmdOverlay = null;
+    if (this.translateGizmo) {
+      this.scene.remove(this.translateGizmo);
+      this.translateGizmo.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); (m.material as THREE.Material)?.dispose?.(); });
+      this.translateGizmo = null;
+    }
+    this.orthoCam = null;
     this.cancelRailDraft();
     if (this.railHandles) {
       this.scene.remove(this.railHandles);
@@ -2657,3 +3871,10 @@ const btnCss = 'background:rgba(14,22,42,.85);border:1px solid rgba(90,120,160,.
 const miniBtn = 'background:rgba(14,22,42,.85);border:1px solid rgba(90,120,160,.4);color:#c8d8ec;padding:3px 8px;font-size:9px;letter-spacing:1px;font-family:inherit;cursor:pointer;';
 const numCss = 'width:100%;background:rgba(10,16,32,.8);border:1px solid rgba(90,120,160,.3);color:#e8f4ff;padding:4px 6px;font-size:10px;font-family:inherit;margin:2px 0 6px;box-sizing:border-box;';
 const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+/** Distance from point (px,py) to segment (x1,y1)-(x2,y2). */
+const distToSeg = (px: number, py: number, x1: number, y1: number, x2: number, y2: number): number => {
+  const dx = x2 - x1, dy = y2 - y1;
+  const l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / l2)) : 0;
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+};
