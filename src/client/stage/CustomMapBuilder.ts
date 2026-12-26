@@ -14,8 +14,6 @@ import type {
 } from '../../shared/types';
 import type { MapTheme } from '../maps/MapBuilder';
 import { MapBuilder } from '../maps/MapBuilder';
-import { buildRevivalLayout } from '../../shared/revival';
-import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import { prefabById, type ColliderPart, type GameplayContribution } from './prefabs';
 import type { CustomStageDefinition } from '../../shared/stage';
 
@@ -282,8 +280,8 @@ export function buildCustomStage(
     const z = stage.bounds.minZ + ((i * 61) % 100) / 100 * (stage.bounds.maxZ - stage.bounds.minZ);
     result.dropPoints!.push({ pos: [x, stage.floorY + 1, z], a: [x, stage.floorY + 40, z], b: [x, stage.floorY + 1, z] });
   }
-  result.revival = buildRevivalLayout('custom', result.bounds);
-
+  // NOTE: no revival layout — custom stages respawn players directly at
+  // their spawn_* placements instead of the 3-rail energy-drop sequence.
   return {
     result,
     builder: b,
