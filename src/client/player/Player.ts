@@ -87,6 +87,11 @@ export class Player {
   railTime = 0;
   railDir = new THREE.Vector3();
   railCooldown = 0;
+  /** Continuous rail path ride: index into MovementDeps.railPaths (-1 = off),
+   *  arc distance along the path, and travel direction (+1/-1). */
+  railPathIdx = -1;
+  railPathS = 0;
+  railPathDir = 1;
   /** MAG-SWING: active anchor point while tethered (null = not swinging). */
   swingAnchor: THREE.Vector3 | null = null;
   /** Current rope length while swinging. */
@@ -380,6 +385,7 @@ export class Player {
     this.velocity.set(0, 0, 0);
     this.sliding = false;
     this.railRide = false;
+    this.railPathIdx = -1;
     this.wallCling = false;
     this.swingAnchor = null;
     this.wallRunTime = 0;
@@ -415,6 +421,7 @@ export class Player {
     this.airJumpUsed = false;
     this.sliding = false;
     this.railRide = false;
+    this.railPathIdx = -1;
     this.wallCling = false;
     this.swingAnchor = null;
     this.wallRunTime = 0;

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { Player } from './Player';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
-import type { RailSpec } from '../../shared/types';
+import type { RailSpec, RailPathRuntime } from '../../shared/types';
+import { railPathNearestS, railPathPointAt } from '../../shared/railPath';
 import { MAGNET, PLAYER } from '../../shared/constants';
 import type { Effects } from '../rendering/Effects';
 import type { AudioManager } from '../audio/AudioManager';
@@ -22,6 +23,8 @@ export interface MoveIntent {
 export interface MovementDeps {
   physics: PhysicsWorld;
   rails: RailSpec[];
+  /** Continuous spline rail courses (custom stage rail path builder). */
+  railPaths?: RailPathRuntime[];
   magDashTarget: THREE.Vector3 | null;
   /** MAG-SWING anchor points (story course anchors). Empty = feature off. */
   swingAnchors?: THREE.Vector3[];
@@ -183,6 +186,36 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
   const wishLen = _wish.length();
   if (wishLen > 1) _wish.divideScalar(wishLen);
 
+  // ---- continuous rail path riding (spline rails from the stage creator)
+  if (p.railPathIdx >= 0) {
+    const rt = deps.railPaths?.[p.railPathIdx];
+    const speed = rt?.speed ?? 22;
+    p.railPathS += speed * p.railPathDir * dt;
+    const done = !rt || p.railPathS <= 0 || p.railPathS >= rt.length;
+    const { pos, tan } = rt
+      ? railPathPointAt(rt, THREE.MathUtils.clamp(p.railPathS, 0, rt.length))
+      : { pos: null, tan: [0, 0, 1] as [number, number, number] };
+    if (done || intent.jumpPressed || intent.dashPressed) {
+      p.railPathIdx = -1;
+      p.railCooldown = 0.6;
+      p.velocity.set(tan[0] * speed * p.railPathDir, Math.max(2.5, tan[1] * speed), tan[2] * speed * p.railPathDir);
+      if (intent.jumpPressed || intent.dashPressed) p.velocity.y += 4.5;
+      if (pos) p.position.set(pos[0], pos[1] - 1.0, pos[2]);
+      p.grounded = false;
+      p.syncToPhysics();
+      deps.effects.burst(p.position.clone().add(new THREE.Vector3(0, 1, 0)), 0x2fe6ff, {
+        count: 12, speed: 5, size: 0.13, life: 0.4,
+      });
+      deps.audio.dash();
+      return;
+    }
+    if (pos) p.position.set(pos[0], pos[1] - 1.0, pos[2]);
+    p.velocity.set(tan[0] * speed * p.railPathDir, tan[1] * speed * p.railPathDir, tan[2] * speed * p.railPathDir);
+    p.grounded = false;
+    p.syncToPhysics();
+    return;
+  }
+
   // ---- rail riding
   if (p.railRide) {
     p.railTime -= dt;
@@ -204,7 +237,7 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
     return;
   }
 
-  if (!p.grounded && p.railCooldown <= 0 && p.velocity.y < 3 && deps.rails.length) {
+  if (!p.grounded && p.railCooldown <= 0 && p.velocity.y < 3 && (deps.rails.length || (deps.railPaths?.length ?? 0) > 0)) {
     const chest = _origin.copy(p.position).add(new THREE.Vector3(0, 1.0, 0));
     for (const rail of deps.rails) {
       const a = new THREE.Vector3(rail.a[0], rail.a[1], rail.a[2]);
@@ -222,6 +255,27 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
         p.velocity.copy(dir).multiplyScalar(PLAYER.railRideSpeed);
         p.airJumpUsed = false;
         deps.effects.burst(_closest.clone(), 0x2fe6ff, { count: 14, speed: 5, size: 0.14, life: 0.4 });
+        deps.audio.dash();
+        return;
+      }
+    }
+    // continuous rail paths: snap onto the spline when the chest passes near it
+    if (deps.railPaths?.length) {
+      for (let pi = 0; pi < deps.railPaths.length; pi++) {
+        const rt = deps.railPaths[pi];
+        const near = railPathNearestS(rt, [chest.x, chest.y, chest.z], 1.6);
+        if (!near) continue;
+        const { pos, tan } = railPathPointAt(rt, near.s);
+        const vdot = tan[0] * p.velocity.x + tan[1] * p.velocity.y + tan[2] * p.velocity.z;
+        // momentum picks the direction; near-stationary boarders follow `reverse`
+        const dir = Math.abs(vdot) >= 2 ? (vdot < 0 ? -1 : 1) : (rt.reverse ? -1 : 1);
+        p.railPathIdx = pi;
+        p.railPathS = near.s;
+        p.railPathDir = dir;
+        p.position.set(pos[0], pos[1] - 1.0, pos[2]);
+        p.velocity.set(tan[0] * rt.speed * dir, tan[1] * rt.speed * dir, tan[2] * rt.speed * dir);
+        p.airJumpUsed = false;
+        deps.effects.burst(_closest.set(pos[0], pos[1], pos[2]), 0x2fe6ff, { count: 14, speed: 5, size: 0.14, life: 0.4 });
         deps.audio.dash();
         return;
       }

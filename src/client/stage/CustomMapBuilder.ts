@@ -17,6 +17,8 @@ import { MapBuilder } from '../maps/MapBuilder';
 import { prefabById, type ColliderPart, type GameplayContribution } from './prefabs';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { CustomStageDefinition } from '../../shared/stage';
+import { sampleRailPath } from '../../shared/railPath';
+import { createRailPathVisual } from './RailPathVisuals';
 
 export interface CustomBuildOutput {
   result: MapBuildResult;
@@ -251,6 +253,21 @@ export function buildCustomStage(
       }
     }
   }
+
+  // ---- continuous rail paths (RAIL PATH BUILDER) ----
+  // One RailPathDef → one sampled runtime curve + one visual group. The same
+  // sampled points drive visuals and ride logic (see shared/railPath.ts).
+  const railPaths: NonNullable<MapBuildResult['railPaths']> = [];
+  for (const rp of stage.railPaths ?? []) {
+    const rt = sampleRailPath(rp);
+    if (!rt) continue;
+    railPaths.push(rt);
+    try {
+      const vis = createRailPathVisual(rt, mats, rp.id, rp.color);
+      b.root.add(vis);
+    } catch { /* a broken path must not kill the stage */ }
+  }
+  if (railPaths.length) result.railPaths = railPaths;
 
   // ---- defaults so every mode has something to work with ----
   const hasTeamSpawns = result.spawns.some((s) => s.team === 0) && result.spawns.some((s) => s.team === 1);

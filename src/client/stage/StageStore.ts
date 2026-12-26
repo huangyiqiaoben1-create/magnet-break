@@ -126,7 +126,7 @@ export class StageStore {
 
   /** Create or update a stage. Stamps revision/checksum/updatedAt. */
   static async save(stage: CustomStageDefinition): Promise<CustomStageDefinition | null> {
-    if (stage.placements.length > MAX_STAGE_PARTS) return null;
+    if (stage.placements.length + (stage.railPaths?.length ?? 0) > MAX_STAGE_PARTS) return null;
     const isNew = !stage.id || !(await StageStore.get(stage.id));
     const next: CustomStageDefinition = {
       ...stage,
@@ -134,7 +134,7 @@ export class StageStore {
       schemaVersion: STAGE_SCHEMA_VERSION,
       revision: isNew ? 1 : stage.revision + 1,
       updatedAt: Date.now(),
-      checksum: placementsChecksum(stage.placements),
+      checksum: placementsChecksum(stage.placements, stage.railPaths),
     };
     if (stageByteSize(next) > MAX_STAGE_BYTES) return null;
     const row = await tx<CustomStageDefinition>('readwrite', (s) => s.put(next) as unknown as IDBRequest<CustomStageDefinition>);
@@ -165,8 +165,12 @@ export class StageStore {
       updatedAt: Date.now(),
       revision: 1,
       placements: src.placements.map((p) => ({ ...p, id: `${p.id}_c${Date.now().toString(36)}` })),
+      railPaths: (src.railPaths ?? []).map((r) => ({
+        ...JSON.parse(JSON.stringify(r)),
+        id: `${r.id}_c${Date.now().toString(36)}`,
+      })),
     };
-    copy.checksum = placementsChecksum(copy.placements);
+    copy.checksum = placementsChecksum(copy.placements, copy.railPaths);
     return StageStore.save(copy);
   }
 

@@ -9,8 +9,10 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import type { CustomStageDefinition, CustomStagePlacement, StageValidationResult, StageValidationIssue } from '../../shared/stage';
-import { MAX_STAGE_PARTS, newPlacementId, newStageId, placementsChecksum, STAGE_CATEGORIES, STAGE_SCHEMA_VERSION } from '../../shared/stage';
+import type { CustomStageDefinition, CustomStagePlacement, RailPathDef, StageValidationResult, StageValidationIssue } from '../../shared/stage';
+import { MAX_RAIL_PATHS, MAX_RAIL_POINTS, MAX_STAGE_PARTS, newPlacementId, newStageId, placementsChecksum, STAGE_CATEGORIES, STAGE_SCHEMA_VERSION } from '../../shared/stage';
+import { sampleRailPath } from '../../shared/railPath';
+import { createRailPathVisual } from './RailPathVisuals';
 import { PREFABS, PREFAB_MAP, prefabsByCategory, sanitizeParams, type PrefabDef } from './prefabs';
 import { buildCustomStage, setPendingCustomStage } from './CustomMapBuilder';
 import { StageStore } from './StageStore';
@@ -28,22 +30,28 @@ export interface StageEditorHooks {
   toast(msg: string): void;
 }
 
+interface EditSnapshot {
+  placements: CustomStagePlacement[];
+  railPaths: RailPathDef[];
+}
+
 interface EditState {
   stage: CustomStageDefinition;
   selected: Set<string>;
   activePrefab: string | null;
-  undo: CustomStagePlacement[][];
-  redo: CustomStagePlacement[][];
+  undo: EditSnapshot[];
+  redo: EditSnapshot[];
   dirty: boolean;
 }
 
-type EditorMode = 'select' | 'place' | 'move' | 'rotate' | 'scale';
+type EditorMode = 'select' | 'place' | 'move' | 'rotate' | 'scale' | 'rail';
 const EDITOR_MODES: { id: EditorMode; label: string; key: string }[] = [
   { id: 'select', label: 'SEL', key: 'V' },
   { id: 'place', label: 'PLACE', key: 'B' },
   { id: 'move', label: 'MOVE', key: 'G' },
   { id: 'rotate', label: 'ROT', key: 'T' },
   { id: 'scale', label: 'SIZE', key: 'Y' },
+  { id: 'rail', label: 'RAIL', key: 'L' },
 ];
 
 const GHOST_OK = 0x4dffa8;
@@ -142,12 +150,15 @@ export class StageEditor {
   private ghostMat: THREE.MeshBasicMaterial;
   private selBox: THREE.Box3Helper | null = null;
   private drag: {
-    kind: 'orbit' | 'pan' | 'move' | 'place' | 'rotate' | 'scale';
+    kind: 'orbit' | 'pan' | 'move' | 'place' | 'rotate' | 'scale' | 'railpoint' | 'railpath' | 'marquee';
     startX: number; startY: number; moved: boolean;
     grab?: THREE.Vector3;
     undoPushed?: boolean;
     baseRot?: Map<string, number>;
     baseScale?: Map<string, [number, number, number]>;
+    railPathId?: string;
+    railPointIdx?: number;
+    marquee?: { x0: number; y0: number; x1: number; y1: number; el: HTMLElement };
   } | null = null;
   private keys = new Set<string>();
   private raf = 0;
@@ -162,6 +173,17 @@ export class StageEditor {
   private view: 'editor' | 'library' = 'editor';
   private mode: EditorMode = 'select';
   private modeBtns: HTMLButtonElement[] = [];
+  /** Currently selected rail path id (mutually exclusive with placement selection). */
+  private selectedRailPath: string | null = null;
+  /** In-progress rail path being drawn (RAIL mode). */
+  private railDraft: {
+    points: THREE.Vector3[];
+    cursor: THREE.Vector3 | null;
+    editingId: string | null;
+    preview: THREE.Group | null;
+  } | null = null;
+  private _railEditBackup: RailPathDef | null = null;
+  private railHandles: THREE.Group | null = null;
 
   constructor(renderer: THREE.WebGLRenderer, canvas: HTMLCanvasElement, uiRoot: HTMLElement, hooks: StageEditorHooks) {
     this.renderer = renderer;
@@ -216,7 +238,7 @@ export class StageEditor {
         <div class="se-issues" style="flex:1;overflow-y:auto;padding:0 8px 8px;font-size:10px;color:#c8d8ec;"></div>
       </div>
       <div class="se-hint" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;letter-spacing:1px;color:#7d93ad;background:rgba(5,9,20,.7);padding:5px 12px;border:1px solid rgba(47,230,255,.15);pointer-events:none;">
-        1-5 / V-B-G-T-Y mode · WASD pan cam (Shift fast) · PLACE: click drop · R/Q/E rotate ghost · SEL: click select/drag move · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · Shift/Alt snap · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
+        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point, ENTER/RMB=done, ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · Shift/Alt snap · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
       </div>
       <div class="se-library" style="display:none;position:absolute;inset:52px 0 0 0;pointer-events:auto;background:rgba(3,6,14,.94);overflow-y:auto;padding:16px;"></div>
     `;
@@ -279,6 +301,7 @@ export class StageEditor {
       this.mode = m;
       if (this.state.activePrefab) this.clearPrefab();
     }
+    if (m !== 'rail' && this.railDraft) this.cancelRailDraft();
     this.refreshModeButtons();
   }
 
@@ -369,6 +392,9 @@ export class StageEditor {
       redo: [],
       dirty: false,
     };
+    this.state.stage.railPaths = this.state.stage.railPaths ?? [];
+    this.selectedRailPath = null;
+    this.cancelRailDraft();
     this.state.stage.modes = this.state.stage.modes.length ? this.state.stage.modes : ['tdm', 'tdm4', 'tdm8', 'tdm12', 'tdm16'];
     (this.el.name as HTMLInputElement).value = this.state.stage.name;
     this.view = 'editor';
@@ -382,7 +408,7 @@ export class StageEditor {
       id: newStageId(), schemaVersion: STAGE_SCHEMA_VERSION,
       name: 'UNTITLED STAGE', description: '', author: 'YOU',
       createdAt: Date.now(), updatedAt: Date.now(), revision: 1,
-      bounds: { minX: -24, maxX: 24, minZ: -24, maxZ: 24 }, floorY: 0,
+      bounds: { minX: -44, maxX: 44, minZ: -44, maxZ: 44 }, floorY: 0,
       accent: 0x2fe6ff, modes: [], placements: [],
     };
   }
@@ -515,29 +541,56 @@ export class StageEditor {
     const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
     if (e.button === 2 || e.button === 1) {
+      // RAIL mode: right-click finishes the path being drawn
+      if (e.button === 2 && this.mode === 'rail' && this.railDraft) {
+        this.finishRailDraft();
+        return;
+      }
       this.drag = { kind: e.button === 1 ? 'pan' : 'orbit', startX: x, startY: y, moved: false };
       return;
     }
     if (e.button !== 0) return;
+    // RAIL mode: click drops a control point (first click = start point)
+    if (this.mode === 'rail') {
+      const hit = this.groundHit(e);
+      if (hit) this.railAddPoint(hit.point, e);
+      return;
+    }
     // PLACE mode: arm a placement drag — the part drops on release so a
     // click places exactly once (pointerdown+pointerup used to double-place).
     if (this.mode === 'place' && this.state.activePrefab) {
       this.drag = { kind: 'place', startX: x, startY: y, moved: false };
       return;
     }
+    // rail control-point handles win over everything else
+    if (this.mode === 'select') {
+      const h = this.pickRailPoint(e);
+      if (h) {
+        this.drag = { kind: 'railpoint', startX: x, startY: y, moved: false, railPathId: h.pathId, railPointIdx: h.idx, undoPushed: false };
+        return;
+      }
+    }
     // pick object under cursor (all non-place modes)
     const hitObj = this.pickObject(e);
-    if (hitObj) {
-      if (e.shiftKey) {
-        this.state.selected.has(hitObj) ? this.state.selected.delete(hitObj) : this.state.selected.add(hitObj);
-      } else if (!this.state.selected.has(hitObj)) {
-        this.state.selected = new Set([hitObj]);
+    let hitRailPath: string | null = null;
+    if (!hitObj && this.mode === 'select') hitRailPath = this.pickRailPath(e);
+    if (hitObj || hitRailPath) {
+      this.selectedRailPath = hitRailPath;
+      if (hitObj) {
+        if (e.shiftKey) {
+          this.state.selected.has(hitObj) ? this.state.selected.delete(hitObj) : this.state.selected.add(hitObj);
+        } else if (!this.state.selected.has(hitObj)) {
+          this.state.selected = new Set([hitObj]);
+        }
+      } else {
+        this.state.selected.clear();
       }
       this.refreshSelection();
     } else if (!e.shiftKey && this.mode === 'select') {
       // transform modes keep the selection on empty-space clicks so an
       // in-progress adjustment doesn't lose its target
       this.state.selected.clear();
+      this.selectedRailPath = null;
       this.refreshSelection();
     }
     const g = this.groundHit(e);
@@ -547,13 +600,13 @@ export class StageEditor {
     }
     if (this.mode === 'rotate' && this.state.selected.size) {
       const baseRot = new Map<string, number>();
-      for (const id of this.state.selected) baseRot.set(id, this.findPlacement(id)?.rotY ?? 0);
+      for (const id of this.expandGroupIds(this.state.selected)) baseRot.set(id, this.findPlacement(id)?.rotY ?? 0);
       this.drag = { kind: 'rotate', startX: x, startY: y, moved: false, baseRot, undoPushed: false };
       return;
     }
     if (this.mode === 'scale' && this.state.selected.size) {
       const baseScale = new Map<string, [number, number, number]>();
-      for (const id of this.state.selected) {
+      for (const id of this.expandGroupIds(this.state.selected)) {
         const p = this.findPlacement(id);
         baseScale.set(id, p ? ([...p.scale] as [number, number, number]) : [1, 1, 1]);
       }
@@ -563,6 +616,22 @@ export class StageEditor {
     // select mode: a drag that starts on an object moves it
     if (this.mode === 'select' && hitObj && g) {
       this.drag = { kind: 'move', startX: x, startY: y, moved: false, grab: g.point.clone(), undoPushed: false };
+      return;
+    }
+    if (hitRailPath && this.selectedRailPath === hitRailPath && this.mode === 'select') {
+      // dragging an already-selected rail path moves the whole course
+      const g0 = this.groundHit(e);
+      if (g0) {
+        this.drag = { kind: 'railpath', startX: x, startY: y, moved: false, grab: g0.point.clone(), undoPushed: false, railPathId: hitRailPath };
+        return;
+      }
+    }
+    // select mode + Shift on empty space = marquee (box) selection
+    if (this.mode === 'select' && e.shiftKey && !hitObj && !hitRailPath) {
+      const el = document.createElement('div');
+      el.style.cssText = 'position:absolute;border:1px solid rgba(47,230,255,.8);background:rgba(47,230,255,.08);pointer-events:none;z-index:5;';
+      this.uiRoot.appendChild(el);
+      this.drag = { kind: 'marquee', startX: x, startY: y, moved: false, marquee: { x0: x, y0: y, x1: x, y1: y, el } };
       return;
     }
     this.drag = { kind: 'orbit', startX: x, startY: y, moved: false };
@@ -575,13 +644,19 @@ export class StageEditor {
       const hit = this.groundHit(e);
       this.moveGhost(hit?.point ?? null, this.snapStep(e));
     }
+    if (this.mode === 'rail' && this.railDraft && !this.drag) {
+      const hit = this.groundHit(e);
+      this.railDraft.cursor = hit ? hit.point.clone() : null;
+      this.refreshRailPreview();
+    }
     if (!this.drag) return;
     const dx = x - this.drag.startX, dy = y - this.drag.startY;
     if (Math.abs(dx) + Math.abs(dy) > 3) {
       // snapshot undo BEFORE the first mutation of a transform drag —
       // pushing on release used to save the already-mutated state
       if (!this.drag.moved && !this.drag.undoPushed &&
-        (this.drag.kind === 'move' || this.drag.kind === 'rotate' || this.drag.kind === 'scale')) {
+        (this.drag.kind === 'move' || this.drag.kind === 'rotate' || this.drag.kind === 'scale'
+          || this.drag.kind === 'railpoint' || this.drag.kind === 'railpath')) {
         this.pushUndo();
         this.drag.undoPushed = true;
       }
@@ -623,6 +698,39 @@ export class StageEditor {
         if (pl && !pl.locked) pl.scale = base.map((s) => Math.min(20, Math.max(0.05, s * f))) as [number, number, number];
       }
       this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+    } else if (this.drag.kind === 'railpoint') {
+      const hit = this.groundHit(e);
+      if (hit && this.drag.railPathId !== undefined && this.drag.railPointIdx !== undefined) {
+        const rp = this.state.stage.railPaths?.find((r) => r.id === this.drag!.railPathId);
+        if (rp && this.drag.railPointIdx < rp.points.length) {
+          const step = this.snapStep(e);
+          rp.points[this.drag.railPointIdx] = [this.snapTo(hit.point.x, step), hit.point.y, this.snapTo(hit.point.z, step)];
+          this.refreshRailPathVisual(this.drag.railPathId);
+          this.refreshRailHandles();
+          this.markDirty();
+        }
+      }
+    } else if (this.drag.kind === 'railpath' && this.drag.grab) {
+      const hit = this.groundHit(e);
+      if (hit) {
+        const delta = hit.point.clone().sub(this.drag.grab);
+        delta.y = 0;
+        const rp = this.state.stage.railPaths?.find((r) => r.id === this.drag!.railPathId);
+        if (rp && delta.lengthSq() > 1e-6) {
+          for (const pt of rp.points) { pt[0] += delta.x; pt[2] += delta.z; }
+          this.refreshRailPathVisual(rp.id);
+          this.refreshRailHandles();
+          this.markDirty();
+        }
+        this.drag.grab = hit.point.clone();
+      }
+    } else if (this.drag.kind === 'marquee' && this.drag.marquee) {
+      const m = this.drag.marquee;
+      m.x1 = x; m.y1 = y;
+      const rx = Math.min(m.x0, m.x1), ry = Math.min(m.y0, m.y1);
+      const rw = Math.abs(m.x1 - m.x0), rh = Math.abs(m.y1 - m.y0);
+      m.el.style.left = `${rx}px`; m.el.style.top = `${ry}px`;
+      m.el.style.width = `${rw}px`; m.el.style.height = `${rh}px`;
     }
   };
 
@@ -631,6 +739,13 @@ export class StageEditor {
       const hit = this.groundHit(e);
       if (hit) this.placeAt(hit.point, e);
     }
+    if (this.drag?.kind === 'marquee' && this.drag.marquee) {
+      this.applyMarquee(this.drag.marquee);
+    }
+    if (this.drag?.kind === 'railpoint' || this.drag?.kind === 'railpath') {
+      if (this.drag.moved) { this.refreshRailHandles(); this.refreshProps(); }
+    }
+    if (this.drag?.marquee) this.drag.marquee.el.remove();
     this.drag = null;
   };
 
@@ -649,15 +764,24 @@ export class StageEditor {
     if (ctrl && k === 'y') { e.preventDefault(); this.redo(); return; }
     if (ctrl && k === 's') { e.preventDefault(); void this.save(); return; }
     if (ctrl && k === 'd') { e.preventDefault(); this.duplicateSelected(); return; }
-    if (ctrl && k === 'g') { e.preventDefault(); this.groupSelected(); return; }
+    if (ctrl && k === 'g') { e.preventDefault(); e.shiftKey ? this.ungroupSelected() : this.groupSelected(); return; }
     if (ctrl && k === 'c') { e.preventDefault(); this.copySelected(); return; }
     if (ctrl && k === 'v') { e.preventDefault(); this.pasteClipboard(); return; }
+    if (e.key === 'Enter' && !ctrl && this.mode === 'rail' && this.railDraft) { e.preventDefault(); this.finishRailDraft(); return; }
     if (e.key === 'Enter' && ctrl) { e.preventDefault(); this.testPlay(); return; }
-    if (k === 'escape') { this.clearPrefab(); this.state.selected.clear(); this.refreshSelection(); return; }
-    if (e.key === 'Delete' || e.key === 'Backspace') { this.deleteSelected(); return; }
-    // mode switches: V/B/G/T/Y or 1-5
+    if (k === 'escape') {
+      if (this.railDraft) { this.cancelRailDraft(); return; }
+      if (this.mode === 'rail') { this.setMode('select'); return; }
+      this.clearPrefab(); this.state.selected.clear(); this.selectedRailPath = null; this.refreshSelection(); return;
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (this.selectedRailPath) this.deleteRailPath(); else this.deleteSelected();
+      return;
+    }
+    // mode switches: V/B/G/T/Y/L or 1-6
+    const digitIdx = ['1', '2', '3', '4', '5', '6'].indexOf(k);
     const modeKey = EDITOR_MODES.find((m) => m.key.toLowerCase() === k)
-      ?? EDITOR_MODES[['1', '2', '3', '4', '5'].indexOf(k) >= 0 ? ['1', '2', '3', '4', '5'].indexOf(k) : -1];
+      ?? (digitIdx >= 0 ? EDITOR_MODES[digitIdx] : undefined);
     if (modeKey) { this.setMode(modeKey.id); return; }
     if (k === 'r') {
       if (this.mode === 'place' && this.state.activePrefab) {
@@ -739,10 +863,15 @@ export class StageEditor {
     return step > 0 ? Math.round(v / step) * step : v;
   }
 
+  /** Total build units: placements + rail paths (one path ≈ one part). */
+  private partCount(): number {
+    return this.state.stage.placements.length + (this.state.stage.railPaths?.length ?? 0);
+  }
+
   private placeAt(point: THREE.Vector3, e?: PointerEvent | MouseEvent): void {
     const def = this.state.activePrefab ? PREFAB_MAP.get(this.state.activePrefab) : null;
     if (!def) return;
-    if (this.state.stage.placements.length >= MAX_STAGE_PARTS) {
+    if (this.partCount() >= MAX_STAGE_PARTS) {
       this.hooks.toast(`PART LIMIT ${MAX_STAGE_PARTS} REACHED`);
       return;
     }
@@ -769,7 +898,7 @@ export class StageEditor {
     const d = snapGrid ? new THREE.Vector3(snap(delta.x), 0, snap(delta.z)) : delta.clone();
     d.y = 0;
     if (d.lengthSq() < 1e-6) return;
-    for (const id of this.state.selected) {
+    for (const id of this.expandGroupIds(this.state.selected)) {
       const pl = this.findPlacement(id);
       if (pl && !pl.locked) {
         pl.pos[0] = snap(pl.pos[0] + d.x);
@@ -783,7 +912,7 @@ export class StageEditor {
 
   private rotateSelected(a: number, recordUndo = true): void {
     if (recordUndo) this.pushUndo();
-    for (const id of this.state.selected) {
+    for (const id of this.expandGroupIds(this.state.selected)) {
       const pl = this.findPlacement(id);
       if (pl && !pl.locked) pl.rotY = Math.round((pl.rotY + a) * 1000) / 1000;
     }
@@ -792,7 +921,7 @@ export class StageEditor {
 
   private scaleSelected(f: number): void {
     this.pushUndo();
-    for (const id of this.state.selected) {
+    for (const id of this.expandGroupIds(this.state.selected)) {
       const pl = this.findPlacement(id);
       if (pl && !pl.locked) {
         pl.scale = pl.scale.map((s) => Math.min(20, Math.max(0.05, Math.round(s * f * 100) / 100))) as [number, number, number];
@@ -804,7 +933,8 @@ export class StageEditor {
   private deleteSelected(): void {
     if (!this.state.selected.size) return;
     this.pushUndo();
-    this.state.stage.placements = this.state.stage.placements.filter((p) => !this.state.selected.has(p.id));
+    const kill = this.expandGroupIds(this.state.selected);
+    this.state.stage.placements = this.state.stage.placements.filter((p) => !kill.has(p.id));
     this.state.selected.clear();
     this.rebuildLevel(); this.refreshAll(); this.markDirty();
   }
@@ -818,7 +948,7 @@ export class StageEditor {
       if (!src) continue;
       copies.push({ ...JSON.parse(JSON.stringify(src)), id: newPlacementId(), pos: [src.pos[0] + 1, src.pos[1], src.pos[2] + 1] as [number, number, number] });
     }
-    if (this.state.stage.placements.length + copies.length > MAX_STAGE_PARTS) {
+    if (this.partCount() + copies.length > MAX_STAGE_PARTS) {
       this.hooks.toast(`PART LIMIT ${MAX_STAGE_PARTS} REACHED`);
       this.state.undo.pop();
       return;
@@ -835,12 +965,43 @@ export class StageEditor {
   private pasteClipboard(): void {
     const clip = (this as unknown as { _clip?: CustomStagePlacement[] })._clip;
     if (!clip?.length) return;
-    if (this.state.stage.placements.length + clip.length > MAX_STAGE_PARTS) { this.hooks.toast(`PART LIMIT ${MAX_STAGE_PARTS} REACHED`); return; }
+    if (this.partCount() + clip.length > MAX_STAGE_PARTS) { this.hooks.toast(`PART LIMIT ${MAX_STAGE_PARTS} REACHED`); return; }
     this.pushUndo();
     const copies = clip.map((p) => ({ ...JSON.parse(JSON.stringify(p)), id: newPlacementId(), pos: [p.pos[0] + 1.5, p.pos[1], p.pos[2] + 1.5] as [number, number, number] }));
     this.state.stage.placements.push(...copies);
     this.state.selected = new Set(copies.map((c) => c.id));
     this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+
+  /** Expand a selection through group links: members of selected groups and
+   *  siblings of selected members are pulled in so a group moves as a unit. */
+  private expandGroupIds(ids: Iterable<string>): Set<string> {
+    const out = new Set<string>();
+    const groupOf = new Map<string, string>(); // member id -> group node id
+    for (const pl of this.state.stage.placements) {
+      if (pl.prefab === '__group__' && pl.params?.members) {
+        for (const mid of String(pl.params.members).split(',')) {
+          if (mid) groupOf.set(mid, pl.id);
+        }
+      }
+    }
+    const queue = [...ids];
+    while (queue.length) {
+      const id = queue.pop()!;
+      if (out.has(id)) continue;
+      out.add(id);
+      const pl = this.findPlacement(id);
+      if (pl?.prefab === '__group__' && pl.params?.members) {
+        for (const mid of String(pl.params.members).split(',')) if (mid && !out.has(mid)) queue.push(mid);
+      }
+      const gid = groupOf.get(id);
+      if (gid && !out.has(gid)) {
+        out.add(gid);
+        const g = this.findPlacement(gid);
+        if (g?.params?.members) for (const mid of String(g.params.members).split(',')) if (mid && !out.has(mid)) queue.push(mid);
+      }
+    }
+    return out;
   }
 
   private groupSelected(): void {
@@ -856,7 +1017,45 @@ export class StageEditor {
       params: { members: ids.join(',') },
     });
     this.markDirty();
-    this.hooks.toast('GROUP CREATED (members move with anchor)');
+    this.hooks.toast('GROUP CREATED — MOVES AS ONE UNIT');
+  }
+
+  private ungroupSelected(): void {
+    const ids = this.expandGroupIds(this.state.selected);
+    const groupNodes = this.state.stage.placements.filter((p) => p.prefab === '__group__' && ids.has(p.id));
+    if (!groupNodes.length) { this.hooks.toast('NOTHING GROUPED'); return; }
+    this.pushUndo();
+    const remove = new Set(groupNodes.map((g) => g.id));
+    this.state.stage.placements = this.state.stage.placements.filter((p) => !remove.has(p.id));
+    this.state.selected.clear();
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.hooks.toast('GROUP REMOVED');
+  }
+
+  /** Shift+drag marquee: select every placement / rail path inside the rect. */
+  private applyMarquee(m: { x0: number; y0: number; x1: number; y1: number }): void {
+    const rx = Math.min(m.x0, m.x1), ry = Math.min(m.y0, m.y1);
+    const rw = Math.abs(m.x1 - m.x0), rh = Math.abs(m.y1 - m.y0);
+    if (rw < 6 || rh < 6) return; // treated as a click — selection already cleared
+    const rect = this.canvas.getBoundingClientRect();
+    const inside = (v: THREE.Vector3): boolean => {
+      const ndc = v.clone().project(this.camera);
+      if (ndc.z > 1) return false;
+      const sx = (ndc.x * 0.5 + 0.5) * rect.width;   // canvas-local px
+      const sy = (-ndc.y * 0.5 + 0.5) * rect.height;
+      return sx >= rx && sx <= rx + rw && sy >= ry && sy <= ry + rh;
+    };
+    const sel = new Set<string>();
+    for (const pl of this.state.stage.placements) {
+      if (pl.hidden || pl.prefab === '__group__') continue;
+      const def = PREFAB_MAP.get(pl.prefab);
+      const s = def?.size ?? [1, 1, 1];
+      if (inside(new THREE.Vector3(pl.pos[0], pl.pos[1] + s[1] / 2, pl.pos[2]))) sel.add(pl.id);
+    }
+    this.state.selected = sel;
+    this.selectedRailPath = null;
+    this.refreshSelection();
+    this.refreshProps();
   }
 
   private startMoveMode(): void {
@@ -869,27 +1068,289 @@ export class StageEditor {
     if (pl) this.camTarget.set(pl.pos[0], pl.pos[1] + 1, pl.pos[2]);
   }
 
+  // ============================== rail path builder ============================
+
+  private railPaths(): RailPathDef[] {
+    return (this.state.stage.railPaths ??= []);
+  }
+
+  /** Click in RAIL mode: first click starts a path, later clicks add points. */
+  private railAddPoint(point: THREE.Vector3, e?: PointerEvent | MouseEvent): void {
+    const step = this.snapStep(e);
+    const p = new THREE.Vector3(this.snapTo(point.x, step), point.y, this.snapTo(point.z, step));
+    if (!this.railDraft) {
+      if (this.railPaths().length >= MAX_RAIL_PATHS) { this.hooks.toast(`RAIL PATH LIMIT ${MAX_RAIL_PATHS} REACHED`); return; }
+      this.railDraft = { points: [p], cursor: null, editingId: null, preview: null };
+      this.hooks.toast('RAIL: CLICK TO ADD POINTS · ENTER/RMB DONE · ESC CANCEL');
+      return;
+    }
+    if (this.railDraft.points.length >= MAX_RAIL_POINTS) { this.hooks.toast(`RAIL POINT LIMIT ${MAX_RAIL_POINTS}`); return; }
+    this.railDraft.points.push(p);
+    this.refreshRailPreview();
+  }
+
+  /** Rebuild the live preview tube for the in-progress path (points + cursor). */
+  private refreshRailPreview(): void {
+    const d = this.railDraft;
+    if (!d) return;
+    if (d.preview) {
+      this.scene.remove(d.preview);
+      d.preview.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); });
+      d.preview = null;
+    }
+    const all = d.cursor ? [...d.points, d.cursor] : [...d.points];
+    if (all.length < 2) {
+      // single point: show a start marker
+      const marker = new THREE.Mesh(
+        new THREE.SphereGeometry(0.35, 12, 8),
+        new THREE.MeshBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.8, toneMapped: false }),
+      );
+      marker.position.copy(all[0]);
+      d.preview = new THREE.Group();
+      d.preview.add(marker);
+      this.scene.add(d.preview);
+      return;
+    }
+    const rt = sampleRailPath({ id: 'draft', points: all.map((v) => [v.x, v.y, v.z] as [number, number, number]) });
+    if (!rt) return;
+    d.preview = createRailPathVisual(rt, this.mats, '__draft__', 0x4dffa8);
+    // ghost the preview: swap every mesh to the shared ghost material so the
+    // draft never tints the shared MaterialLib accent material
+    d.preview.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) m.material = this.ghostMat;
+    });
+    this.scene.add(d.preview);
+  }
+
+  /** Commit the draft as a RailPathDef (or discard when cancel=true). */
+  private finishRailDraft(cancel = false): void {
+    const d = this.railDraft;
+    if (!d) return;
+    if (d.preview) { this.scene.remove(d.preview); d.preview = null; }
+    const pts = d.points.map((v) => [Math.round(v.x * 100) / 100, Math.round(v.y * 100) / 100, Math.round(v.z * 100) / 100] as [number, number, number]);
+    this.railDraft = null;
+    if (pts.length < 2) {
+      // too few points → restore the original path when this was an edit
+      if (d.editingId && this._railEditBackup) {
+        this.railPaths().push(this._railEditBackup);
+        this._railEditBackup = null;
+        this.rebuildLevel();
+        this.refreshAll();
+        this.markDirty();
+      }
+      this.hooks.toast('RAIL NEEDS AT LEAST 2 POINTS');
+      return;
+    }
+    // a fresh path pushes its own undo; an edited path already pushed one
+    // when editRailPath() removed the original
+    if (!d.editingId) this.pushUndo();
+    const def: RailPathDef = { id: d.editingId ?? newPlacementId(), points: pts };
+    this._railEditBackup = null;
+    this.railPaths().push(def);
+    this.selectedRailPath = def.id;
+    this.state.selected.clear();
+    this.rebuildLevel();
+    this.refreshAll();
+    this.markDirty();
+    this.hooks.toast(`RAIL PATH SAVED (${pts.length} PTS)`);
+  }
+
+  private cancelRailDraft(): void {
+    if (this.railDraft?.preview) {
+      this.scene.remove(this.railDraft.preview);
+      this.railDraft.preview.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); });
+    }
+    // cancelling an edit restores the original path
+    if (this.railDraft?.editingId && this._railEditBackup) {
+      this.railPaths().push(this._railEditBackup);
+      this._railEditBackup = null;
+      this.rebuildLevel();
+      this.refreshAll();
+      this.markDirty();
+    }
+    this.railDraft = null;
+  }
+
+  /** Start editing an existing path's control points (reuses the draft flow). */
+  private editRailPath(id: string): void {
+    const rp = this.railPaths().find((r) => r.id === id);
+    if (!rp) return;
+    this.pushUndo();
+    this.setMode('rail');
+    this._railEditBackup = JSON.parse(JSON.stringify(rp));
+    this.railDraft = {
+      points: rp.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])),
+      cursor: null,
+      editingId: id,
+      preview: null,
+    };
+    // remove the committed path while editing; finishRailDraft re-adds it
+    this.state.stage.railPaths = this.railPaths().filter((r) => r.id !== id);
+    this.selectedRailPath = null;
+    this.rebuildLevel();
+    this.refreshAll();
+    this.hooks.toast('EDITING RAIL — CLICK POINTS · ENTER/RMB DONE · ESC CANCEL');
+  }
+
+  /** Raycast for rail control-point handles (only present while a path is selected). */
+  private pickRailPoint(e: PointerEvent): { pathId: string; idx: number } | null {
+    if (!this.railHandles) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hits = this.raycaster.intersectObject(this.railHandles, true);
+    for (const h of hits) {
+      const ud = h.object.userData;
+      if (typeof ud.seRailPointIdx === 'number' && typeof ud.seRailPathId === 'string') {
+        return { pathId: ud.seRailPathId, idx: ud.seRailPointIdx };
+      }
+    }
+    return null;
+  }
+
+  /** Raycast for committed rail path tubes. */
+  private pickRailPath(e: PointerEvent): string | null {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hits = this.raycaster.intersectObjects(this.scene.children, true)
+      .filter((h) => typeof h.object.userData.seRailPathId === 'string' && h.object.userData.seRailPathId !== '__draft__');
+    return hits.length ? (hits[0].object.userData.seRailPathId as string) : null;
+  }
+
+  /** Replace just one path's visual group inside levelRoot (live edit feedback). */
+  private refreshRailPathVisual(pathId: string): void {
+    const rp = this.railPaths().find((r) => r.id === pathId);
+    if (!rp) return;
+    // remove stale meshes for this path
+    const kill: THREE.Object3D[] = [];
+    this.levelRoot.traverse((o) => {
+      if (o.userData.seRailPathId === pathId) kill.push(o);
+    });
+    for (const o of kill) {
+      o.parent?.remove(o);
+      o.traverse((c) => { const m = c as THREE.Mesh; m.geometry?.dispose?.(); });
+    }
+    const rt = sampleRailPath(rp);
+    if (!rt) return;
+    const vis = createRailPathVisual(rt, this.mats, pathId, rp.color);
+    this.levelRoot.add(vis);
+  }
+
+  /** Control-point handle spheres shown while a rail path is selected. */
+  private refreshRailHandles(): void {
+    if (this.railHandles) {
+      this.scene.remove(this.railHandles);
+      this.railHandles.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); });
+      this.railHandles = null;
+    }
+    if (!this.selectedRailPath) return;
+    const rp = this.railPaths().find((r) => r.id === this.selectedRailPath);
+    if (!rp) return;
+    const g = new THREE.Group();
+    const geo = new THREE.SphereGeometry(0.45, 10, 8);
+    const mat = new THREE.MeshBasicMaterial({ color: GHOST_SEL, transparent: true, opacity: 0.9, depthTest: false });
+    rp.points.forEach((p, i) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(p[0], p[1], p[2]);
+      m.userData.seRailPathId = rp.id;
+      m.userData.seRailPointIdx = i;
+      m.renderOrder = 999;
+      g.add(m);
+    });
+    this.railHandles = g;
+    this.scene.add(g);
+  }
+
+  private deleteRailPath(): void {
+    if (!this.selectedRailPath) return;
+    this.pushUndo();
+    this.state.stage.railPaths = this.railPaths().filter((r) => r.id !== this.selectedRailPath);
+    this.selectedRailPath = null;
+    this.rebuildLevel();
+    this.refreshAll();
+    this.markDirty();
+  }
+
+  private duplicateRailPath(): void {
+    const rp = this.railPaths().find((r) => r.id === this.selectedRailPath);
+    if (!rp) return;
+    if (this.railPaths().length >= MAX_RAIL_PATHS) { this.hooks.toast(`RAIL PATH LIMIT ${MAX_RAIL_PATHS} REACHED`); return; }
+    this.pushUndo();
+    const copy: RailPathDef = JSON.parse(JSON.stringify(rp));
+    copy.id = newPlacementId();
+    copy.points = copy.points.map((p) => [p[0] + 2, p[1], p[2] + 2] as [number, number, number]);
+    this.railPaths().push(copy);
+    this.selectedRailPath = copy.id;
+    this.rebuildLevel();
+    this.refreshAll();
+    this.markDirty();
+  }
+
+  private reverseRailPath(): void {
+    const rp = this.railPaths().find((r) => r.id === this.selectedRailPath);
+    if (!rp) return;
+    this.pushUndo();
+    rp.points.reverse();
+    rp.reverse = !rp.reverse;
+    this.rebuildLevel();
+    this.refreshAll();
+    this.markDirty();
+  }
+
+  private resetRailPath(): void {
+    const rp = this.railPaths().find((r) => r.id === this.selectedRailPath);
+    if (!rp) return;
+    this.pushUndo();
+    // straighten: keep endpoints, drop intermediates to a 2-point line
+    if (rp.points.length > 2) rp.points = [rp.points[0], rp.points[rp.points.length - 1]];
+    rp.tension = 1;
+    this.rebuildLevel();
+    this.refreshAll();
+    this.markDirty();
+  }
+
   // ============================== undo/redo ====================================
 
   private pushUndo(): void {
-    this.state.undo.push(JSON.parse(JSON.stringify(this.state.stage.placements)));
+    this.state.undo.push({
+      placements: JSON.parse(JSON.stringify(this.state.stage.placements)),
+      railPaths: JSON.parse(JSON.stringify(this.railPaths())),
+    });
     if (this.state.undo.length > 60) this.state.undo.shift();
     this.state.redo = [];
   }
   private undo(): void {
     const prev = this.state.undo.pop();
     if (!prev) return;
-    this.state.redo.push(JSON.parse(JSON.stringify(this.state.stage.placements)));
-    this.state.stage.placements = prev;
+    this.state.redo.push({
+      placements: JSON.parse(JSON.stringify(this.state.stage.placements)),
+      railPaths: JSON.parse(JSON.stringify(this.railPaths())),
+    });
+    this.state.stage.placements = prev.placements;
+    this.state.stage.railPaths = prev.railPaths;
     this.state.selected.clear();
+    this.selectedRailPath = null;
     this.rebuildLevel(); this.refreshAll(); this.markDirty();
   }
   private redo(): void {
     const next = this.state.redo.pop();
     if (!next) return;
-    this.state.undo.push(JSON.parse(JSON.stringify(this.state.stage.placements)));
-    this.state.stage.placements = next;
+    this.state.undo.push({
+      placements: JSON.parse(JSON.stringify(this.state.stage.placements)),
+      railPaths: JSON.parse(JSON.stringify(this.railPaths())),
+    });
+    this.state.stage.placements = next.placements;
+    this.state.stage.railPaths = next.railPaths;
     this.state.selected.clear();
+    this.selectedRailPath = null;
     this.rebuildLevel(); this.refreshAll(); this.markDirty();
   }
 
@@ -908,6 +1369,7 @@ export class StageEditor {
 
   private refreshSelection(): void {
     if (this.selBox) { this.scene.remove(this.selBox); this.selBox = null; }
+    this.refreshRailHandles();
     if (!this.state.selected.size) { this.refreshProps(); return; }
     // union box of selected placements
     const box = new THREE.Box3();
@@ -932,6 +1394,12 @@ export class StageEditor {
 
   private refreshProps(): void {
     this.propEl.innerHTML = '';
+    // rail path selected → path property panel
+    if (this.selectedRailPath) {
+      const rp = this.railPaths().find((r) => r.id === this.selectedRailPath);
+      if (rp) { this.buildRailPathProps(rp); return; }
+      this.selectedRailPath = null;
+    }
     if (!this.state.selected.size) {
       // no selection → show stage environment controls instead of a dead end
       const wrap = document.createElement('div');
@@ -939,6 +1407,8 @@ export class StageEditor {
         <div style="font-size:9px;color:#5f7792;letter-spacing:1px;margin-bottom:6px;">ENVIRONMENT</div>
         <div class="env-rows"></div>
         <div class="env-picker" style="display:none;margin-top:6px;"></div>
+        <div style="font-size:9px;color:#5f7792;letter-spacing:1px;margin:10px 0 4px;">BUILD BOUNDS</div>
+        <div class="bounds-rows" style="display:grid;grid-template-columns:1fr 1fr;gap:4px;"></div>
         <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">CLICK OBJECT OR PICK PALETTE ITEM</div>`;
       const rows = wrap.querySelector('.env-rows') as HTMLElement;
       for (const f of ENV_FIELDS) {
@@ -955,6 +1425,7 @@ export class StageEditor {
       this.propEl.appendChild(wrap);
       this.envPickerEl = wrap.querySelector('.env-picker') as HTMLElement;
       this.refreshEnvRows();
+      this.buildBoundsRows(wrap.querySelector('.bounds-rows') as HTMLElement);
       if (this.envOpenField) this.showEnvPicker(this.envOpenField);
       return;
     }
@@ -1003,6 +1474,66 @@ export class StageEditor {
     });
   }
 
+  // ---- rail path property panel ---------------------------------------------
+
+  private buildRailPathProps(rp: RailPathDef): void {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = `
+      <div style="font-size:10px;letter-spacing:1px;color:#4dffa8;margin-bottom:6px;">RAIL PATH · ${rp.points.length} PTS</div>
+      <div class="pp-row" style="display:flex;gap:4px;margin-bottom:4px;flex-wrap:wrap;">
+        <button data-a="edit" style="${miniBtn};color:#4dffa8;">EDIT PTS</button>
+        <button data-a="dup" style="${miniBtn}">DUP</button>
+        <button data-a="rev" style="${miniBtn}">REVERSE</button>
+        <button data-a="smooth" style="${miniBtn}">STRAIGHTEN</button>
+        <button data-a="del" style="${miniBtn};color:#ff8d9a;">DEL</button>
+      </div>
+      <label style="font-size:9px;color:#7d93ad;">NAME</label>
+      <input data-rp="name" type="text" maxlength="40" value="${rp.name ?? ''}" placeholder="RAIL PATH" style="${numCss}"/>
+      <label style="font-size:9px;color:#7d93ad;">SPEED</label>
+      <input data-rp="speed" type="number" step="1" min="6" max="80" value="${rp.speed ?? ''}" placeholder="22" style="${numCss}"/>
+      <label style="font-size:9px;color:#7d93ad;">TENSION (CURVE)</label>
+      <input data-rp="tension" type="number" step="0.1" min="0.2" max="2.5" value="${rp.tension ?? 1}" style="${numCss}"/>
+      <label style="font-size:9px;color:#7d93ad;">COLOR (HEX)</label>
+      <input data-rp="color" type="text" maxlength="7" value="${rp.color !== undefined ? '#' + rp.color.toString(16).padStart(6, '0') : ''}" placeholder="#2fe6ff" style="${numCss}"/>
+      <div style="display:flex;gap:12px;margin-top:4px;">
+        <label style="font-size:9px;color:#7d93ad;display:flex;gap:4px;align-items:center;"><input data-rp="closed" type="checkbox" ${rp.closed ? 'checked' : ''}/> LOOP</label>
+        <label style="font-size:9px;color:#7d93ad;display:flex;gap:4px;align-items:center;"><input data-rp="reverse" type="checkbox" ${rp.reverse ? 'checked' : ''}/> REVERSE</label>
+      </div>
+      <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">DRAG POINT HANDLES TO RESHAPE · DRAG TUBE TO MOVE · ESC BACK</div>`;
+    this.propEl.appendChild(wrap);
+    wrap.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+      const a = (b as HTMLElement).dataset.a;
+      if (a === 'edit') this.editRailPath(rp.id);
+      else if (a === 'dup') this.duplicateRailPath();
+      else if (a === 'rev') this.reverseRailPath();
+      else if (a === 'smooth') this.resetRailPath();
+      else if (a === 'del') this.deleteRailPath();
+    }));
+    wrap.querySelectorAll('input').forEach((inp) => {
+      inp.addEventListener('change', () => this.applyRailProp(inp as HTMLInputElement, rp));
+    });
+  }
+
+  private applyRailProp(inp: HTMLInputElement, rp: RailPathDef): void {
+    const f = inp.dataset.rp;
+    if (!f) return;
+    this.pushUndo();
+    if (f === 'name') rp.name = inp.value.slice(0, 40) || undefined;
+    else if (f === 'speed') {
+      const v = Number(inp.value);
+      if (Number.isFinite(v)) rp.speed = Math.min(80, Math.max(6, v)); else delete rp.speed;
+    } else if (f === 'tension') {
+      const v = Number(inp.value);
+      rp.tension = Number.isFinite(v) ? Math.min(2.5, Math.max(0.2, v)) : 1;
+    } else if (f === 'color') {
+      const v = inp.value.trim().replace('#', '');
+      const n = parseInt(v, 16);
+      if (!Number.isNaN(n) && n >= 0 && n <= 0xffffff) rp.color = n; else delete rp.color;
+    } else if (f === 'closed') rp.closed = (inp as HTMLInputElement).checked || undefined;
+    else if (f === 'reverse') rp.reverse = (inp as HTMLInputElement).checked || undefined;
+    this.rebuildLevel(); this.refreshRailHandles(); this.markDirty();
+  }
+
   private applyProp(inp: HTMLInputElement): void {
     const f = inp.dataset.f, pk = inp.dataset.p;
     this.pushUndo();
@@ -1031,6 +1562,42 @@ export class StageEditor {
       }
     }
     this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+  }
+
+  /** BUILD BOUNDS inputs — widen the buildable area (max span 400). */
+  private buildBoundsRows(el: HTMLElement): void {
+    const b = this.state.stage.bounds;
+    const fields: [keyof typeof b, string][] = [
+      ['minX', 'MIN X'], ['maxX', 'MAX X'], ['minZ', 'MIN Z'], ['maxZ', 'MAX Z'],
+    ];
+    for (const [k, label] of fields) {
+      const row = document.createElement('label');
+      row.style.cssText = 'font-size:8px;color:#5f7792;letter-spacing:1px;';
+      row.innerHTML = `${label}<input data-b="${k}" type="number" step="4" value="${b[k]}" style="${numCss};margin:2px 0 0;"/>`;
+      el.appendChild(row);
+    }
+    el.querySelectorAll('input').forEach((inp) => {
+      inp.addEventListener('change', () => this.applyBounds(inp as HTMLInputElement));
+    });
+  }
+
+  private applyBounds(inp: HTMLInputElement): void {
+    const k = inp.dataset.b as 'minX' | 'maxX' | 'minZ' | 'maxZ' | undefined;
+    if (!k) return;
+    const v = Math.round(Number(inp.value));
+    if (!Number.isFinite(v)) { this.refreshProps(); return; }
+    this.pushUndo();
+    const b = this.state.stage.bounds;
+    // clamp into a sane arena and keep min < max with <=400 span
+    const fixed = { ...b, [k]: THREE.MathUtils.clamp(v, -200, 200) };
+    if (fixed.maxX - fixed.minX > 400) fixed[k] = k === 'minX' ? fixed.maxX - 400 : fixed.minX + 400;
+    if (fixed.maxZ - fixed.minZ > 400) fixed[k] = k === 'minZ' ? fixed.maxZ - 400 : fixed.minZ + 400;
+    if (fixed.maxX <= fixed.minX) fixed[k] = k === 'minX' ? fixed.maxX - 8 : fixed.minX + 8;
+    if (fixed.maxZ <= fixed.minZ) fixed[k] = k === 'minZ' ? fixed.maxZ - 8 : fixed.minZ + 8;
+    this.state.stage.bounds = fixed;
+    this.rebuildLevel();
+    this.refreshProps();
+    this.markDirty();
   }
 
   // ---- environment HSV picker ----------------------------------------------
@@ -1243,7 +1810,7 @@ export class StageEditor {
     // validity tint: inside bounds?
     const b = this.state.stage.bounds;
     const ok = point.x > b.minX - 4 && point.x < b.maxX + 4 && point.z > b.minZ - 4 && point.z < b.maxZ + 4
-      && this.state.stage.placements.length < MAX_STAGE_PARTS;
+      && this.partCount() < MAX_STAGE_PARTS;
     this.ghost.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.material && (mesh.material as THREE.MeshBasicMaterial).isMeshBasicMaterial) {
@@ -1309,9 +1876,29 @@ export class StageEditor {
   private validate(): StageValidationResult {
     const issues: StageValidationIssue[] = [];
     const st = this.state.stage;
-    const n = st.placements.length;
-    if (n === 0) issues.push({ level: 'error', code: 'empty', message: 'STAGE HAS NO OBJECTS', at: [0, 1, 0] });
+    const n = st.placements.length + (st.railPaths?.length ?? 0);
+    if (st.placements.length === 0 && !(st.railPaths?.length)) issues.push({ level: 'error', code: 'empty', message: 'STAGE HAS NO OBJECTS', at: [0, 1, 0] });
     if (n > MAX_STAGE_PARTS) issues.push({ level: 'error', code: 'over_limit', message: `TOO MANY PARTS (${n}/${MAX_STAGE_PARTS})` });
+    // rail path sanity: needs 2+ points, shouldn't hug the floor or fly absurdly high
+    for (const rp of st.railPaths ?? []) {
+      if (rp.points.length < 2) {
+        issues.push({ level: 'error', code: 'rail_too_short', message: `RAIL PATH NEEDS 2+ POINTS`, placementId: rp.id, at: rp.points[0] });
+        continue;
+      }
+      const ys = rp.points.map((p) => p[1]);
+      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      if (maxY < st.floorY - 1) {
+        issues.push({ level: 'warning', code: 'rail_under_floor', message: 'RAIL PATH IS BELOW THE FLOOR', placementId: rp.id, at: rp.points[0] });
+      }
+      if (maxY - minY > 60) {
+        issues.push({ level: 'warning', code: 'rail_too_steep', message: 'RAIL PATH HEIGHT RANGE > 60 — CHECK CURVE', placementId: rp.id, at: rp.points[0] });
+      }
+      const xs = rp.points.map((p) => p[0]), zs = rp.points.map((p) => p[2]);
+      if (Math.min(...xs) < st.bounds.minX - 8 || Math.max(...xs) > st.bounds.maxX + 8
+        || Math.min(...zs) < st.bounds.minZ - 8 || Math.max(...zs) > st.bounds.maxZ + 8) {
+        issues.push({ level: 'info', code: 'rail_near_edge', message: 'RAIL PATH EXTENDS PAST BUILD BOUNDS', placementId: rp.id, at: rp.points[0] });
+      }
+    }
     const spawnsC = st.placements.filter((p) => p.prefab === 'spawn_cyan').length;
     const spawnsA = st.placements.filter((p) => p.prefab === 'spawn_amber').length;
     const spawnsF = st.placements.filter((p) => p.prefab === 'spawn_ffa').length;
@@ -1377,7 +1964,17 @@ export class StageEditor {
     this.issueListEl.querySelectorAll('[data-pid]').forEach((el) => {
       el.addEventListener('click', () => {
         const pid = (el as HTMLElement).dataset.pid;
-        if (pid) { this.state.selected = new Set([pid]); this.focusSelected(); this.refreshSelection(); }
+        if (!pid) return;
+        if (this.railPaths().some((r) => r.id === pid)) {
+          this.selectedRailPath = pid;
+          this.state.selected.clear();
+          this.refreshSelection();
+        } else {
+          this.state.selected = new Set([pid]);
+          this.selectedRailPath = null;
+          this.focusSelected();
+          this.refreshSelection();
+        }
       });
     });
   }
@@ -1386,7 +1983,7 @@ export class StageEditor {
 
   private async save(): Promise<void> {
     this.state.stage.updatedAt = Date.now();
-    this.state.stage.checksum = placementsChecksum(this.state.stage.placements);
+    this.state.stage.checksum = placementsChecksum(this.state.stage.placements, this.state.stage.railPaths);
     const thumb = this.captureThumbnail();
     if (thumb) this.state.stage.thumbnail = thumb;
     const saved = await StageStore.save(this.state.stage);
@@ -1519,7 +2116,7 @@ export class StageEditor {
   }
 
   refreshAll(): void {
-    this.el.count.textContent = `${this.state.stage.placements.length}/${MAX_STAGE_PARTS} PARTS · REV ${this.state.stage.revision}`;
+    this.el.count.textContent = `${this.partCount()}/${MAX_STAGE_PARTS} PARTS · REV ${this.state.stage.revision}`;
     this.refreshValidation();
     this.refreshSelection();
     this.rebuildLevel();
@@ -1528,7 +2125,7 @@ export class StageEditor {
   private markDirty(): void {
     this.state.dirty = true;
     this.state.stage.updatedAt = Date.now();
-    this.el.count.textContent = `${this.state.stage.placements.length}/${MAX_STAGE_PARTS} PARTS · DIRTY`;
+    this.el.count.textContent = `${this.partCount()}/${MAX_STAGE_PARTS} PARTS · DIRTY`;
   }
 
   dispose(): void {
@@ -1541,6 +2138,12 @@ export class StageEditor {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     this.uiRoot.querySelector('.stage-editor')?.remove();
+    this.cancelRailDraft();
+    if (this.railHandles) {
+      this.scene.remove(this.railHandles);
+      this.railHandles.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); });
+      this.railHandles = null;
+    }
     this.state?.stage.placements.forEach(() => {});
     if (this.sky) {
       this.scene.remove(this.sky.mesh);

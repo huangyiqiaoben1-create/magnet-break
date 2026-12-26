@@ -131,6 +131,24 @@ export interface RailSpec {
   b: [number, number, number];
 }
 
+/** Sampled runtime form of a continuous rail path (Catmull-Rom spline through
+ *  the stage's control points). `pts`/`tan` are arc-length resampled so the
+ *  visual mesh and the ride logic share one identical path. */
+export interface RailPathRuntime {
+  /** Sample points along the rail line (world units), ~0.8 m spacing. */
+  pts: [number, number, number][];
+  /** Unit tangents at each sample (direction of travel at s = cum[i]). */
+  tan: [number, number, number][];
+  /** Cumulative arc length at each sample. */
+  cum: number[];
+  /** Total path length. */
+  length: number;
+  /** Ride speed (world units / second). */
+  speed: number;
+  /** Preferred travel direction flag (cosmetic / boarding hint). */
+  reverse: boolean;
+}
+
 export interface GoalSpec {
   /** Team that DEFENDS this goal. The other team scores here. */
   team: Team;
@@ -175,6 +193,8 @@ export interface MapBuildResult {
   goals: GoalSpec[];
   coreSpawn: [number, number, number] | null;
   rails: RailSpec[];
+  /** Continuous spline rail courses (STAGE CREATOR rail path builder). */
+  railPaths?: RailPathRuntime[];
   anchors: ConnectPoint[];
   magnetSpecs: MagObjectSpec[];
   killY: number;

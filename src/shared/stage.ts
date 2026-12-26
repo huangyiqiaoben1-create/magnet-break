@@ -11,6 +11,10 @@ import type { MapHazard, Team } from './types';
 
 /** Hard cap on user-placed objects per stage (spec SECTION 08). */
 export const MAX_STAGE_PARTS = 250;
+/** Hard cap on continuous rail paths — each path counts as ~one part. */
+export const MAX_RAIL_PATHS = 16;
+/** Hard cap on control points per rail path. */
+export const MAX_RAIL_POINTS = 64;
 /** Schema version for forward compatibility. */
 export const STAGE_SCHEMA_VERSION = 1;
 /** Serialized stage must stay well under the 256 KiB online message cap. */
@@ -57,6 +61,29 @@ export interface CustomStagePlacement {
   hidden?: boolean;
 }
 
+/** One control point of a rail path (world-space position of the rail line). */
+export type RailPathPoint = [number, number, number];
+
+/** A continuous spline rail course. Stored as control-point data only — the
+ *  sampled runtime curve + visuals are rebuilt identically everywhere. */
+export interface RailPathDef {
+  id: string;
+  /** User-facing label (optional). */
+  name?: string;
+  /** Ordered control points (>= 2). The rail line passes through each. */
+  points: RailPathPoint[];
+  /** Catmull-Rom tension: 1 = classic smooth, lower = tighter, >1 = looser. */
+  tension?: number;
+  /** Loop the path back to the start. */
+  closed?: boolean;
+  /** Ride speed in world units / second (default ~ PLAYER.railRideSpeed). */
+  speed?: number;
+  /** Ride the path end-to-start by default. */
+  reverse?: boolean;
+  /** Rail line colour override (hex int). */
+  color?: number;
+}
+
 export type StageStatus = 'draft' | 'validated' | 'failed';
 
 export interface StageValidationIssue {
@@ -99,6 +126,9 @@ export interface CustomStageDefinition {
   /** Modes this stage supports (subset of OnlineModeId/ModeId). */
   modes: string[];
   placements: CustomStagePlacement[];
+  /** Continuous spline rail courses (RAIL PATH BUILDER). Optional — old
+   *  stages simply have none. */
+  railPaths?: RailPathDef[];
   validation?: StageValidationResult;
   /** JPEG data-url thumbnail (generated on save). */
   thumbnail?: string;
@@ -126,7 +156,7 @@ export function fnv1a(text: string): string {
 }
 
 /** Canonical placements serialization (stable key order) for checksum. */
-export function placementsChecksum(placements: CustomStagePlacement[]): string {
+export function placementsChecksum(placements: CustomStagePlacement[], railPaths?: RailPathDef[]): string {
   const canon = placements.map((p) => ({
     id: p.id,
     prefab: p.prefab,
@@ -137,7 +167,17 @@ export function placementsChecksum(placements: CustomStagePlacement[]): string {
     params: p.params ?? null,
   }));
   canon.sort((a, b) => a.id.localeCompare(b.id));
-  return fnv1a(JSON.stringify(canon));
+  const paths = (railPaths ?? []).map((r) => ({
+    id: r.id,
+    points: r.points.map((p) => p.map((v) => Math.round(v * 100) / 100)),
+    tension: r.tension ?? null,
+    closed: r.closed ?? null,
+    speed: r.speed ?? null,
+    reverse: r.reverse ?? null,
+    color: r.color ?? null,
+  }));
+  paths.sort((a, b) => a.id.localeCompare(b.id));
+  return fnv1a(JSON.stringify({ p: canon, r: paths }));
 }
 
 // ---- validation ----------------------------------------------------------------
@@ -189,6 +229,39 @@ export function sanitizePlacements(raw: unknown): CustomStagePlacement[] | null 
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 
+/** Sanitize rail path data from storage/network. Returns [] on garbage. */
+export function sanitizeRailPaths(raw: unknown): RailPathDef[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RailPathDef[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= MAX_RAIL_PATHS) break;
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.id !== 'string' || !r.id || r.id.length > 80 || seen.has(r.id)) continue;
+    if (!Array.isArray(r.points)) continue;
+    const points: RailPathPoint[] = [];
+    for (const pt of r.points) {
+      if (points.length >= MAX_RAIL_POINTS) break;
+      if (!Array.isArray(pt) || pt.length !== 3) continue;
+      const v = pt as unknown[];
+      if (!v.every(isNum)) continue;
+      points.push([clamp(v[0] as number, -500, 500), clamp(v[1] as number, -80, 120), clamp(v[2] as number, -500, 500)]);
+    }
+    if (points.length < 2) continue;
+    seen.add(r.id);
+    const def: RailPathDef = { id: r.id, points };
+    if (typeof r.name === 'string' && r.name) def.name = r.name.slice(0, 40);
+    if (isNum(r.tension)) def.tension = clamp(r.tension, 0.2, 2.5);
+    if (r.closed === true) def.closed = true;
+    if (isNum(r.speed)) def.speed = clamp(r.speed, 6, 80);
+    if (r.reverse === true) def.reverse = true;
+    if (isNum(r.color) && r.color >= 0 && r.color <= 0xffffff) def.color = Math.floor(r.color);
+    out.push(def);
+  }
+  return out;
+}
+
 /** Parse + validate a raw stage blob (from IndexedDB or network). */
 export function parseStage(raw: unknown): CustomStageDefinition | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -221,6 +294,7 @@ export function parseStage(raw: unknown): CustomStageDefinition | null {
     accent: isNum(s.accent) ? s.accent : 0x2fe6ff,
     modes,
     placements,
+    railPaths: sanitizeRailPaths(s.railPaths),
   };
   if (isNum(s.skyTop)) stage.skyTop = s.skyTop;
   if (isNum(s.skyBottom)) stage.skyBottom = s.skyBottom;

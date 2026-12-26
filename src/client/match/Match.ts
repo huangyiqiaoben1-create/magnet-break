@@ -671,6 +671,7 @@ export class Match {
     this.moveDeps = {
       physics: this.physics,
       rails: mr.rails,
+      railPaths: mr.railPaths,
       magDashTarget: null,
       swingAnchors: this.storyCourse?.anchorPoints,
       effects: this.effects,
@@ -1789,6 +1790,7 @@ export class Match {
     p.airJumpUsed = false;
     p.sliding = false;
     p.railRide = false;
+    p.railPathIdx = -1;
     p.wallCling = false;
     p.swingAnchor = null;
     p.wallRunTime = 0;
