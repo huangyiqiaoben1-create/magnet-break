@@ -2357,11 +2357,13 @@ export class StageEditor {
     this.pushUndo();
     if (f === 'name') rp.name = inp.value.slice(0, 40) || undefined;
     else if (f === 'speed') {
-      const v = Number(inp.value);
-      if (Number.isFinite(v)) rp.speed = Math.min(80, Math.max(6, v)); else delete rp.speed;
+      const raw = inp.value.trim();
+      const v = this.parseNum(raw, NaN);
+      if (raw !== '' && Number.isFinite(v)) rp.speed = Math.min(80, Math.max(6, v)); else delete rp.speed;
     } else if (f === 'tension') {
-      const v = Number(inp.value);
-      rp.tension = Number.isFinite(v) ? Math.min(2.5, Math.max(0.2, v)) : 1;
+      const raw = inp.value.trim();
+      const v = this.parseNum(raw, NaN);
+      rp.tension = raw !== '' && Number.isFinite(v) ? Math.min(2.5, Math.max(0.2, v)) : 1;
     } else if (f === 'color') {
       const v = inp.value.trim().replace('#', '');
       const n = parseInt(v, 16);
@@ -2370,8 +2372,9 @@ export class StageEditor {
     else if (f === 'reverse') rp.reverse = (inp as HTMLInputElement).checked || undefined;
     else if (f === 'railType') rp.railType = inp.value || undefined;
     else if (f === 'bank') {
-      const v = Number(inp.value);
-      rp.bank = Number.isFinite(v) ? Math.min(60, Math.max(0, v)) : 34;
+      const raw = inp.value.trim();
+      const v = this.parseNum(raw, NaN);
+      rp.bank = raw !== '' && Number.isFinite(v) ? Math.min(60, Math.max(0, v)) : 34;
     } else if (f === 'revival') {
       const v = Number(inp.value);
       if (v >= 0 && v <= 5) {
@@ -2474,7 +2477,8 @@ export class StageEditor {
   private applyBounds(inp: HTMLInputElement): void {
     const k = inp.dataset.b as 'minX' | 'maxX' | 'minZ' | 'maxZ' | undefined;
     if (!k) return;
-    const v = Math.round(Number(inp.value));
+    const raw = inp.value.trim();
+    const v = raw === '' ? NaN : Math.round(Number(raw));
     if (!Number.isFinite(v)) { this.refreshProps(); return; }
     this.pushUndo();
     const b = this.state.stage.bounds;
