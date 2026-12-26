@@ -453,7 +453,21 @@ function buildHaven(scene: THREE.Scene, physics: PhysicsWorld): THREE.Vector3 {
     roof.position.y = 4.9; roof.castShadow = true;
     const door = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2, 0.3), lam(0x2c2018));
     door.position.set(0, 1.1, 3.5);
-    hut.add(base, roof, door);
+    // warm windows flanking the door + step + eave trim
+    const winMat = new THREE.MeshBasicMaterial({ color: 0xffc873, toneMapped: false });
+    for (const sx of [-1, 1]) {
+      const win = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.5), winMat);
+      win.position.set(sx * 1.05, 1.9, 3.34);
+      hut.add(win);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.62, 0.06), woodDark);
+      frame.position.set(sx * 1.05, 1.9, 3.3);
+      hut.add(frame);
+    }
+    const step = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.18, 0.9), stone);
+    step.position.set(0, 0.09, 4.0);
+    const eave = new THREE.Mesh(new THREE.CylinderGeometry(4.35, 4.35, 0.16, 8), woodDark);
+    eave.position.y = 3.55;
+    hut.add(base, roof, door, step, eave);
     g.add(hut);
     physics.addStaticCylinder(cx + hx, y + 1.2 + 1.7, cz + hz, 1.8, 3.4);
   }
@@ -465,6 +479,16 @@ function buildHaven(scene: THREE.Scene, physics: PhysicsWorld): THREE.Vector3 {
   spireBase.position.y = 1.5;
   const halo = new THREE.Mesh(new THREE.TorusGeometry(2.2, 0.18, 8, 24), spireMat);
   halo.position.y = 24; halo.rotation.x = Math.PI / 2;
+  // resonance rings climbing the spire + rune circle on the plaza
+  for (const [ry, rr] of [[7, 1.5], [14, 1.15], [20, 0.9]] as const) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(rr, 0.07, 6, 20), spireMat);
+    ring.position.y = ry; ring.rotation.x = Math.PI / 2;
+    g.add(ring);
+  }
+  const runeMat = new THREE.MeshBasicMaterial({ color: 0x54c8ff, transparent: true, opacity: 0.55, toneMapped: false, side: THREE.DoubleSide });
+  const rune = new THREE.Mesh(new THREE.RingGeometry(3.1, 3.5, 40), runeMat);
+  rune.rotation.x = -Math.PI / 2; rune.position.y = 1.25;
+  g.add(rune);
   g.add(spire, spireBase, halo);
   physics.addStaticCylinder(cx, y + 1.5 + 1.5, cz, 1.5, 4.6);
   // dock reaching into Heartmere
@@ -485,7 +509,18 @@ function buildCrownroot(scene: THREE.Scene, physics: PhysicsWorld): void {
   crown.position.set(x, y + 78, z); crown.scale.y = 0.55; crown.castShadow = true;
   const crown2 = new THREE.Mesh(new THREE.IcosahedronGeometry(20, 1), canopyMat2);
   crown2.position.set(x + 18, y + 66, z + 10); crown2.castShadow = true;
-  scene.add(trunk, crown, crown2);
+  // magic ring at the trunk base + glow orbs woven into the crown
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x8fe8b0, transparent: true, opacity: 0.6, toneMapped: false, side: THREE.DoubleSide });
+  const magicRing = new THREE.Mesh(new THREE.TorusGeometry(13, 0.22, 6, 40), ringMat);
+  magicRing.position.set(x, y + 2.2, z); magicRing.rotation.x = Math.PI / 2;
+  const orbMat = new THREE.MeshBasicMaterial({ color: 0xc8ffd8, toneMapped: false });
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(1.4, 8, 6), orbMat);
+    orb.position.set(x + Math.cos(a) * 20, y + 74 + (i % 2) * 8, z + Math.sin(a) * 20);
+    scene.add(orb);
+  }
+  scene.add(trunk, crown, crown2, magicRing);
   physics.addStaticCylinder(x, y + 30, z, 30, 9);
   // roots
   for (let i = 0; i < 6; i++) {
@@ -507,6 +542,20 @@ function buildVolcano(scene: THREE.Scene, physics: PhysicsWorld): void {
   // carve visual crater by scaling top — keep simple cone + lava disc
   const lava = new THREE.Mesh(new THREE.CylinderGeometry(52, 40, 6, 20), glow);
   lava.position.set(x, y + 218, z);
+  // crater rim spires + lava crack ring at the vent base
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + 0.4;
+    const sp = new THREE.Mesh(new THREE.ConeGeometry(9 + (i % 3) * 3, 26 + (i % 2) * 14, 6), rock);
+    sp.position.set(x + Math.cos(a) * 120, y + 96, z + Math.sin(a) * 120);
+    sp.rotation.z = Math.cos(a) * 0.32;
+    sp.rotation.x = -Math.sin(a) * 0.32;
+    sp.castShadow = true;
+    scene.add(sp);
+  }
+  const crackMat = new THREE.MeshBasicMaterial({ color: 0xff7a26, transparent: true, opacity: 0.7, toneMapped: false });
+  const crack = new THREE.Mesh(new THREE.RingGeometry(46, 50, 28), crackMat);
+  crack.rotation.x = -Math.PI / 2; crack.position.set(x, y + 216.2, z);
+  scene.add(crack);
   const ventGlow = new THREE.PointLight(0xff6a22, 60, 260, 1.8);
   ventGlow.position.set(x, y + 225, z);
   scene.add(cone, lava, ventGlow);

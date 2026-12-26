@@ -37,8 +37,9 @@ export const dkBolt = (
   shaft.position.y = -r * 1.4;
   const slot = mesh(new THREE.BoxGeometry(r * 2.4, r * 0.28, r * 0.3), slotMat, 0, r * 0.48, 0);
   g.add(head, shaft, slot);
+  // cylinder axis is +Y by default: 'y' needs no rotation, 'z' tips forward
   if (axis === 'x') g.rotation.z = Math.PI / 2;
-  else if (axis === 'y') g.rotation.x = Math.PI / 2;
+  else if (axis === 'z') g.rotation.x = Math.PI / 2;
   g.position.set(x, y, z);
   return g;
 };

@@ -8,7 +8,7 @@ import { buildRevivalLayout } from '../../shared/revival';
 import { CITY_SPOTS } from '../../shared/city';
 import { resolveArsenalWeapon } from '../../shared/arsenal';
 import { buildWeaponModel } from '../weapons/WeaponModels';
-import { dkAntenna, dkVent } from '../rendering/DetailKit';
+import { dkAntenna, dkBolt, dkVent } from '../rendering/DetailKit';
 import { buildCustomStage, getPendingCustomStage } from '../stage/CustomMapBuilder';
 import { parseStage } from '../../shared/stage';
 
@@ -1778,10 +1778,16 @@ const deco = (b: MapBuilder, geo: THREE.BufferGeometry, mat: THREE.Material, x: 
   (parent ?? b.root).add(mesh);
   return mesh;
 };
-/** Farm planter: soil box + leaf block. y = supporting surface. */
+/** Farm planter: soil box + leaf block + timber rim. y = supporting surface. */
 const planter = (b: MapBuilder, x: number, y: number, z: number, leaf: THREE.Material, soil: THREE.Material): void => {
   b.box(1.15, 0.32, 2.3, x, y + 0.16, z, soil, { collide: false, cast: false });
   b.box(0.95, 0.42, 2.0, x, y + 0.5, z, leaf, { collide: false, cast: false });
+  // timber rim frame around the soil bed
+  const rim = b.mats.darkMetal;
+  b.box(1.22, 0.09, 0.09, x, y + 0.34, z - 1.13, rim, { collide: false, cast: false, rounded: 0.02 });
+  b.box(1.22, 0.09, 0.09, x, y + 0.34, z + 1.13, rim, { collide: false, cast: false, rounded: 0.02 });
+  b.box(0.09, 0.09, 2.3, x - 0.58, y + 0.34, z, rim, { collide: false, cast: false, rounded: 0.02 });
+  b.box(0.09, 0.09, 2.3, x + 0.58, y + 0.34, z, rim, { collide: false, cast: false, rounded: 0.02 });
 };
 /** Small glowing sphere on a thin post. Returns the lantern group for sway animation. */
 const lanternPost = (b: MapBuilder, x: number, y: number, z: number, glow: THREE.Material, h = 1.6): THREE.Group => {
@@ -1791,9 +1797,29 @@ const lanternPost = (b: MapBuilder, x: number, y: number, z: number, glow: THREE
   post.position.y = h / 2;
   post.castShadow = true;
   g.add(post);
+  // base flange + collar rings up the post
+  const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.09, 10), b.mats.darkMetal);
+  flange.position.y = 0.05;
+  flange.castShadow = true;
+  g.add(flange);
+  for (const cy of [h * 0.38, h * 0.72]) {
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 8), b.mats.steel);
+    collar.position.y = cy;
+    g.add(collar);
+  }
   const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), glow);
   bulb.position.y = h + 0.15;
   g.add(bulb);
+  // cage rings around the bulb + finial bead
+  for (const [ry, rr] of [[h + 0.15, 0.26], [h + 0.3, 0.18]] as const) {
+    const cage = new THREE.Mesh(new THREE.TorusGeometry(rr, 0.018, 6, 14), b.mats.steel);
+    cage.position.y = ry;
+    cage.rotation.x = Math.PI / 2;
+    g.add(cage);
+  }
+  const finial = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), b.mats.steel);
+  finial.position.y = h + 0.42;
+  g.add(finial);
   b.root.add(g);
   return g;
 };
@@ -2068,10 +2094,22 @@ const coverWalls = (
     if (opts.avoid?.(x, z)) continue;
     const h = hMin + rand() * (hMax - hMin);
     const len = 5 + rand() * 8;
+    const wd = 0.9 + rand() * 0.7;
+    const ry = rand() * Math.PI;
     const mat = rand() < 0.55 ? b.mats.panelDark : rand() < 0.8 ? b.mats.panel : b.mats.hazard;
-    b.box(len, h, 0.9 + rand() * 0.7, x, by + h / 2, z, mat, { rotY: rand() * Math.PI, rounded: 0.06 });
+    b.box(len, h, wd, x, by + h / 2, z, mat, { rotY: ry, rounded: 0.06 });
+    // DetailKit: top cap rail + bolt heads following the wall's yaw
+    const capY = by + h + 0.015;
+    b.box(len * 0.94, 0.07, wd * 0.55, x, capY - 0.02, z, b.mats.darkMetal, { rotY: ry, collide: false, cast: false, rounded: 0.02 });
+    for (const t of [-0.3, 0, 0.3]) {
+      const lx = t * len * 0.8;
+      const bolt = dkBolt(b.mats.steel, b.mats.darkMetal, 0.02, x + Math.cos(ry) * lx, capY + 0.02, z * b.zStretch - Math.sin(ry) * lx, 'y');
+      bolt.rotation.y = ry;
+      bolt.traverse((o) => { o.userData.mbStatic = true; });
+      b.root.add(bolt);
+    }
     if (rand() < 0.4) {
-      b.box(len * 0.45, h * 0.55, 0.9, x + len * 0.4, by + h * 0.28, z + 1.6, mat, { rotY: rand() * Math.PI, rounded: 0.05 });
+      b.box(len * 0.45, h * 0.55, wd, x + len * 0.4, by + h * 0.28, z + 1.6, mat, { rotY: rand() * Math.PI, rounded: 0.05 });
     }
   }
 };

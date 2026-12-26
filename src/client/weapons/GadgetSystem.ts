@@ -198,10 +198,25 @@ export class GadgetSystem {
     lamp.position.y = 0.26;
     lamp.name = 'lamp';
     group.add(lamp);
-    const legs = new THREE.Mesh(this.boxGeo, bodyMat);
-    legs.scale.set(0.5, 0.05, 0.5);
-    legs.position.y = 0.03;
-    group.add(legs);
+    // three splayed legs instead of a solid slab
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const leg = new THREE.Mesh(this.boxGeo, bodyMat);
+      leg.scale.set(0.05, 0.04, 0.3);
+      leg.position.set(Math.cos(a) * 0.16, 0.05, Math.sin(a) * 0.16);
+      leg.rotation.y = -a + Math.PI / 2;
+      group.add(leg);
+    }
+    // lamp cage + top cap
+    const cage = new THREE.Mesh(this.torusGeo, bodyMat);
+    cage.scale.setScalar(0.32);
+    cage.position.y = 0.26;
+    cage.rotation.x = Math.PI / 2;
+    group.add(cage);
+    const cap = new THREE.Mesh(this.cylGeo, bodyMat);
+    cap.scale.set(0.2, 0.05, 0.2);
+    cap.position.y = 0.32;
+    group.add(cap);
     const down = this.ctx.physics.raycast(point.clone().add(new THREE.Vector3(0, 1.5, 0)), new THREE.Vector3(0, -1, 0), 6);
     const ground = down ? down.point.clone() : point.clone();
     group.position.copy(ground);
@@ -263,6 +278,22 @@ export class GadgetSystem {
     pole.scale.set(0.16, 1.5, 0.16);
     pole.position.y = 0.75;
     group.add(pole);
+    // base flange + collar rings + antenna whip above the tip
+    const flange = new THREE.Mesh(this.cylGeo, poleMat);
+    flange.scale.set(0.5, 0.08, 0.5);
+    flange.position.y = 0.04;
+    group.add(flange);
+    for (const cy of [0.5, 1.1]) {
+      const collar = new THREE.Mesh(this.torusGeo, poleMat);
+      collar.scale.setScalar(0.24);
+      collar.position.y = cy;
+      collar.rotation.x = Math.PI / 2;
+      group.add(collar);
+    }
+    const whip = new THREE.Mesh(this.cylGeo, poleMat);
+    whip.scale.set(0.05, 0.5, 0.05);
+    whip.position.y = 1.85;
+    group.add(whip);
     const tipMat = new THREE.MeshBasicMaterial({ color: 0xbfeaff, toneMapped: false });
     const tip = new THREE.Mesh(this.sphereGeo, tipMat);
     tip.scale.setScalar(0.14);
