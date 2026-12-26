@@ -247,7 +247,7 @@ export class StageEditor {
         <div class="se-issues" style="flex:1;overflow-y:auto;padding:0 8px 8px;font-size:10px;color:#c8d8ec;"></div>
       </div>
       <div class="se-hint" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;letter-spacing:1px;color:#7d93ad;background:rgba(5,9,20,.7);padding:5px 12px;border:1px solid rgba(47,230,255,.15);pointer-events:none;">
-        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point · ALT+click=air point (PgUp/PgDn height) · ENTER/RMB=done · ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · drag snap 0.5 (Shift 0.25 / Alt free) · auto-save · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
+        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point · ALT+click=air point (Q/E or PgUp/PgDn height) · ENTER/RMB=done · ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · drag snap 0.5 (Shift 0.25 / Alt free) · auto-save · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
       </div>
       <div class="se-library" style="display:none;position:absolute;inset:52px 0 0 0;pointer-events:auto;background:rgba(3,6,14,.94);overflow-y:auto;padding:16px;"></div>
     `;
@@ -806,13 +806,12 @@ export class StageEditor {
     if (ctrl && k === 'g') { e.preventDefault(); e.shiftKey ? this.ungroupSelected() : this.groupSelected(); return; }
     if (ctrl && k === 'c') { e.preventDefault(); this.copySelected(); return; }
     if (ctrl && k === 'v') { e.preventDefault(); this.pasteClipboard(); return; }
-    // RAIL mode: PageUp/PageDown set the air-build height for Alt+click points
-    if ((e.key === 'PageUp' || e.key === 'PageDown') && this.mode === 'rail') {
+    // RAIL mode: PageUp/PageDown (or Q/E) set the air-build height for Alt+click points
+    if (this.mode === 'rail' && (e.key === 'PageUp' || e.key === 'PageDown' || k === 'q' || k === 'e')) {
       e.preventDefault();
-      if (this.airY === null) this.airY = this.state.stage.floorY + 3;
-      const d = (e.key === 'PageUp' ? 1 : -1) * (e.shiftKey ? 2 : 0.5);
-      this.airY = Math.min(this.state.stage.floorY + 60, Math.max(this.state.stage.floorY - 10, this.airY + d));
-      this.hooks.toast(`AIR HEIGHT Y=${this.airY.toFixed(1)} — ALT+CLICK TO PLACE POINTS`);
+      const up = e.key === 'PageUp' || k === 'e';
+      const down = e.key === 'PageDown' || k === 'q';
+      if (up !== down) this.adjustAirY(up ? 1 : -1, e.shiftKey);
       return;
     }
     if (e.key === 'Enter' && !ctrl && this.mode === 'rail' && this.railDraft) { e.preventDefault(); this.finishRailDraft(); return; }
@@ -884,6 +883,14 @@ export class StageEditor {
     out.z = Math.min(b.maxZ + 6, Math.max(b.minZ - 6, out.z));
     out.y = this.state.stage.floorY;
     return { point: out, dist: 0, snapped: false };
+  }
+
+  /** Adjust the air-build height used by Alt+click rail points. dir=+1 up. */
+  private adjustAirY(dir: 1 | -1, fine: boolean): void {
+    if (this.airY === null) this.airY = this.state.stage.floorY + 3;
+    const d = dir * (fine ? 2 : 0.5);
+    this.airY = Math.min(this.state.stage.floorY + 60, Math.max(this.state.stage.floorY - 10, this.airY + d));
+    this.hooks.toast(`AIR HEIGHT Y=${this.airY.toFixed(1)} — ALT+CLICK TO PLACE POINTS`);
   }
 
   /** Ray ∩ horizontal plane at the air-build height — Alt+click placement. */
@@ -2254,11 +2261,13 @@ export class StageEditor {
     if (this.keys.has('arrowleft')) move.sub(right);
     if (this.keys.has('arrowright')) move.add(right);
     const placing = this.mode === 'place' && this.state.activePrefab;
-    if (this.keys.has('q')) {
+    // in RAIL mode Q/E drive the air-build height (keydown handler) — don't rotate
+    const railMode = this.mode === 'rail';
+    if (this.keys.has('q') && !railMode) {
       if (placing) { this.ghostRotY = (this.ghostRotY + dt * 1.2) % (Math.PI * 2); this.moveGhost(this.lastGhostPoint, 0); }
       else { this.rotateSelected(dt * 1.2, false); nudged = true; }
     }
-    if (this.keys.has('e')) {
+    if (this.keys.has('e') && !railMode) {
       if (placing) { this.ghostRotY = (this.ghostRotY - dt * 1.2) % (Math.PI * 2); this.moveGhost(this.lastGhostPoint, 0); }
       else { this.rotateSelected(-dt * 1.2, false); nudged = true; }
     }
