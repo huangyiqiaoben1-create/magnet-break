@@ -38,6 +38,9 @@ export interface NetCallbacks {
   onPractice?(msg: NetPracticeMsg, from: string): void;
   /** BATTLE ROYALE: a guest dropped into a running match (host spawns their avatar). */
   onSeatJoin?(seat: NetSeatInfo): void;
+  /** Lobby-only relay payloads the client doesn't specifically handle
+   *  (mode/stage vote: `mvote` / `mvotePick`). */
+  onRelay?(data: Record<string, unknown>, from: string): void;
 }
 
 export class NetClient {
@@ -335,6 +338,8 @@ export class NetClient {
         } else if (data.t === 'seatJoin') {
           const seat = data.seat as NetSeatInfo | undefined;
           if (seat && typeof seat.peerId === 'string') this.cb.onSeatJoin?.(seat);
+        } else {
+          this.cb.onRelay?.(data, from);
         }
         return;
       }
@@ -441,5 +446,10 @@ export class NetClient {
   /** Broadcast lobby practice-range state (host toggles, everyone follows). */
   sendPracticeState(msg: NetPracticeMsg): void {
     this.sendRaw({ t: 'relay', to: '*', data: msg });
+  }
+
+  /** Generic lobby relay (mode/stage vote picks & phase broadcasts). */
+  relayTo(to: 'host' | 'guests' | '*' | string, data: unknown): void {
+    this.sendRaw({ t: 'relay', to, data });
   }
 }

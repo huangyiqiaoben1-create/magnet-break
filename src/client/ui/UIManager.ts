@@ -481,6 +481,11 @@ export class UIManager {
     else this.show('online');
   }
 
+  /** Forward an unhandled lobby relay payload (mode/stage vote) to the lobby view. */
+  handleOnlineRelay(data: Record<string, unknown>, from: string): void {
+    this.onlineLobby?.handleVoteRelay(data, from);
+  }
+
   /** Pre-fill a room code from an invite URL (?room=XXXX). */
   setInviteCode(code: string): void {
     this.onlineState.joinCodeDraft = sanitizeRoomCode(code);

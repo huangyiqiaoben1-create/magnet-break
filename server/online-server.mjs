@@ -884,6 +884,7 @@ function handleMessage(peer, msg) {
           maxPlayers: isBR ? clampMaxPlayers(cfg.maxPlayers) : undefined,
           cpu: isBR ? brCpu({ config: { maxPlayers: clampMaxPlayers(cfg.maxPlayers), cpu: cfg.cpu } }) : undefined,
           brTeams: isBR && cfg.brTeams === true ? true : undefined,
+          vote: cfg.vote === true ? true : undefined,
         },
         members: [],
         error: null,
@@ -1062,6 +1063,7 @@ function handleMessage(peer, msg) {
         room.config.brTeams = undefined;
         room.lobbyEndsAt = null;
       }
+      if (typeof cfg.vote === 'boolean') room.config.vote = cfg.vote;
       assignTeams(room);
       broadcastRoom(room);
       return;

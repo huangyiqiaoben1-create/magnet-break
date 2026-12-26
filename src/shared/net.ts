@@ -94,6 +94,10 @@ export interface OnlineConfig {
   brTeams?: boolean;
   /** STAGE CREATOR: embedded custom stage (map === 'custom'). Host-only. */
   stage?: import('./stage').CustomStageDefinition;
+  /** PLAYERS VOTE: when true, START launches a room-wide mode→stage vote
+   *  (host orchestrates via relay; 5 s per phase) instead of using the
+   *  host-picked config.mode/config.map directly. */
+  vote?: boolean;
 }
 
 export interface OnlineMemberView {
@@ -159,6 +163,42 @@ export interface NetSeatInfo {
 export interface OnlineStartMsg {
   config: OnlineConfig & { timeLimit: number; scoreLimit: number; teamSize: number };
   seats: NetSeatInfo[];
+}
+
+// ---- lobby mode/stage vote (PLAYERS VOTE config) ---------------------------
+// Host-orchestrated over the generic `relay` channel — the room server does
+// not need to understand these payloads.
+
+/** One selectable option in a vote phase. `key` is opaque to the UI: mode id,
+ *  `map:<mapId>` or `stage:<stageId>`. */
+export interface NetVoteOption {
+  key: string;
+  label: string;
+  sub?: string;
+  /** Optional card art (CSS gradient) + corner tag for stage options. */
+  art?: string;
+  tag?: string;
+}
+
+/** Host → room: current vote phase + live tally. */
+export interface NetVoteMsg {
+  t: 'mvote';
+  phase: 'mode' | 'stage' | 'result' | 'stageResult' | 'abort';
+  /** Vote options (mode/stage phases only). */
+  options?: NetVoteOption[];
+  /** Tally: option key → vote count (includes the host's own vote). */
+  votes?: Record<string, number>;
+  /** Winner key + display label (result phases). */
+  winner?: string;
+  winnerLabel?: string;
+  /** Milliseconds the phase lasts (relative — safe across clock skew). */
+  dur?: number;
+}
+
+/** Any member → host: cast/change a vote for the active phase. */
+export interface NetVotePickMsg {
+  t: 'mvotePick';
+  pick: string;
 }
 
 /** Guest → host input frame. */

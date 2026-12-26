@@ -12,12 +12,15 @@ import {
   ONLINE_COOP_MODES,
   ONLINE_MODE_ORDER,
   sanitizeRoomCode,
+  type NetVoteMsg,
+  type NetVoteOption,
   type OnlineChatMsg,
   type OnlineConfig,
   type OnlineModeId,
   type OnlinePublicRoom,
   type OnlineRoomView,
 } from '../../shared/net';
+import type { CustomStageDefinition } from '../../shared/stage';
 import { ABILITIES, MAP_ORDER, MAPS, MODES, WEAPONS } from '../../shared/gameData';
 import { DIFFICULTY_INFO } from '../../shared/constants';
 import { StageStore } from '../stage/StageStore';
@@ -132,6 +135,13 @@ interface RoomRefs {
   chatActive: boolean;
   /** STAGE CREATOR: custom-stage cards inside the arena grid, keyed by stage id. */
   customStageBtns: Map<string, HTMLButtonElement>;
+  /** PLAYERS VOTE toggle (host) + host pick wizard (vote OFF) + read-only summary. */
+  voteBtn: HTMLButtonElement;
+  pickWrap: HTMLElement;
+  pickTabs: Record<'mode' | 'arena', HTMLButtonElement>;
+  pickBody: HTMLElement;
+  pickSummary: HTMLDivElement;
+  voteHint: HTMLDivElement;
 }
 
 export class OnlineLobbyView {
@@ -157,6 +167,28 @@ export class OnlineLobbyView {
   private roomTab: 'room' | 'chat' | 'setup' = 'room';
   /** Last non-city arena map, restored when leaving CITYCORE mode in a room. */
   private lastArenaMap: MapId = 'skyline';
+  /** Vote OFF: host pick wizard step (MODE → ARENA, in that order). */
+  private pickStep: 'mode' | 'arena' = 'mode';
+  /** Host-side vote session (null for guests / when idle). */
+  private vote: {
+    phase: 'mode' | 'stage' | 'result' | 'stageResult';
+    votes: Map<string, string>;
+    lastMsg: NetVoteMsg;
+    winMode: OnlineModeId | null;
+    winStageKey: string | null;
+    stageOptions: { key: string; label: string; sub?: string; art?: string; tag?: string }[] | null;
+    timer: number | null;
+  } | null = null;
+  /** Rendered vote overlay state (shared by host & guests). */
+  private voteUI: {
+    overlay: HTMLElement;
+    body: HTMLElement;
+    msg: NetVoteMsg | null;
+    phase: string;
+    endsAt: number;
+    tick: number | null;
+    myPick: string | null;
+  } | null = null;
 
   constructor(ctx: PanelCtx, state: OnlineLobbyState) {
     this.ctx = ctx;
@@ -204,10 +236,25 @@ export class OnlineLobbyView {
   dispose(): void {
     if (this.room?.brTimer != null) window.clearTimeout(this.room.brTimer);
     if (this.room) this.saveChatScroll(this.room);
+    this.clearVoteSession();
+    this.clearVoteUI();
     this.entry = null;
     this.room = null;
     this.view = 'none';
     this.root.remove();
+  }
+
+  /** Host: drop timers/state for an in-flight vote (room left or view rebuilt). */
+  private clearVoteSession(): void {
+    if (this.vote?.timer != null) window.clearTimeout(this.vote.timer);
+    this.vote = null;
+  }
+
+  /** Remove the vote overlay + its countdown ticker (any client). */
+  private clearVoteUI(): void {
+    if (this.voteUI?.tick != null) window.clearInterval(this.voteUI.tick);
+    this.voteUI?.overlay.remove();
+    this.voteUI = null;
   }
 
   private clearRoomSession(code: string): void {
@@ -320,6 +367,9 @@ export class OnlineLobbyView {
 
   private switchTo(view: 'entry' | 'room', room: OnlineRoomView | null): void {
     if (this.room) this.saveChatScroll(this.room);
+    this.clearVoteSession();
+    this.clearVoteUI();
+    this.pickStep = 'mode';
     this.entry = null;
     this.room = null;
     this.view = view;
@@ -1083,18 +1133,82 @@ export class OnlineLobbyView {
 
     const autoStart = el('div', { class: 'ol-autostart', hidden: true }, '') as HTMLDivElement;
 
+    // PLAYERS VOTE: when ON, START runs a room-wide mode→stage vote (5 s each,
+    // big winner banner between phases) instead of using the host's picks.
+    const voteBtn = makeOpt('PLAYERS VOTE: OFF', () => {
+      const r = net.room;
+      if (!r) return;
+      pushCfg({ vote: r.config.vote !== true });
+    });
+    voteBtn.classList.add('ol-vote-toggle');
+
+    // MODE & STAGE selection:
+    //  - vote ON            → hidden entirely (players vote after START)
+    //  - vote OFF + host    → sequential pick wizard: STEP 1 MODE → STEP 2 ARENA
+    //  - vote OFF + guest   → read-only summary of the host's current picks
+    const pickSummary = el('div', { class: 'ol-pick-summary' }, '') as HTMLDivElement;
+    const pickStepLabel = el('div', { class: 'ol-mini-label' }, 'STEP 1 / 2 — MODE') as HTMLDivElement;
+    const pickTabs = {
+      mode: el(
+        'button',
+        {
+          class: 'chip ui-interactive ol-pick-tab active',
+          type: 'button',
+          onclick: () => {
+            a.audio.uiClick();
+            this.pickStep = 'mode';
+            renderPickStep();
+          },
+        },
+        '① MODE',
+      ) as HTMLButtonElement,
+      arena: el(
+        'button',
+        {
+          class: 'chip ui-interactive ol-pick-tab',
+          type: 'button',
+          onclick: () => {
+            a.audio.uiClick();
+            this.pickStep = 'arena';
+            renderPickStep();
+          },
+        },
+        '② ARENA',
+      ) as HTMLButtonElement,
+    };
+    const pickBody = el('div', { class: 'ol-pick-body' });
+    const renderPickStep = (): void => {
+      pickBody.replaceChildren(this.pickStep === 'mode' ? modeGrid : mapGrid);
+      pickTabs.mode.classList.toggle('active', this.pickStep === 'mode');
+      pickTabs.arena.classList.toggle('active', this.pickStep === 'arena');
+      pickStepLabel.textContent = this.pickStep === 'mode' ? 'STEP 1 / 2 — MODE' : 'STEP 2 / 2 — ARENA';
+    };
+    renderPickStep();
+    const pickWrap = el(
+      'div',
+      { class: 'ol-pick-wrap' },
+      el('div', { class: 'ol-pick-bar' }, pickStepLabel, pickTabs.mode, pickTabs.arena),
+      pickBody,
+      el('div', { class: 'ol-hint' }, '投票OFF: ①MODE → ②ARENA の順にホストが選択します。クリックは即ルーム全体に反映。'),
+    ) as HTMLElement;
+    const voteHint = el(
+      'div',
+      { class: 'ol-hint' },
+      'PLAYERS VOTE: ON — START後に全員で ①モード投票(5秒) → 結果表示 → ②ステージ投票(5秒・カスタムステージ含む) → 結果表示 → 自動開始。',
+    ) as HTMLDivElement;
+
     const configCard = el(
       'div',
       { class: 'ol-card' },
       el('div', { class: 'section-label' }, isHost ? 'MATCH SETTINGS (HOST)' : 'MATCH SETTINGS (READ ONLY)'),
-      el('div', { class: 'ol-mini-label' }, 'MODE'),
-      modeGrid,
-      el('div', { class: 'ol-mini-label' }, 'ARENA'),
-      mapGrid,
       el('div', { class: 'ol-mini-label' }, 'BOT DIFFICULTY'),
       diffRow,
       sizeRow,
-      el('div', { class: 'ol-toggles' }, publicBtn, fillBotsBtn, brTeamsBtn),
+      cpuRow,
+      el('div', { class: 'ol-toggles' }, publicBtn, fillBotsBtn, brTeamsBtn, voteBtn),
+      pickWrap,
+      pickSummary,
+      voteHint,
     );
 
     // ---- practice range
@@ -1151,8 +1265,12 @@ export class OnlineLobbyView {
           if (!r) return;
           a.audio.uiClick();
           if (net.isHost) {
-            if (actionBtn.disabled) return;
-            net.startMatch();
+            if (actionBtn.disabled || this.vote) return;
+            if (r.config.vote === true && r.config.mode !== 'battleroyale') {
+              this.beginVote();
+            } else {
+              net.startMatch();
+            }
           } else {
             const myself = r.members.find((m) => m.id === net.peerId);
             net.setReady(!myself?.ready);
@@ -1235,6 +1353,12 @@ export class OnlineLobbyView {
       tabBtns,
       chatActive: false,
       customStageBtns,
+      voteBtn,
+      pickWrap,
+      pickTabs,
+      pickBody,
+      pickSummary,
+      voteHint,
     };
   }
 
@@ -1471,6 +1595,23 @@ export class OnlineLobbyView {
     refs.fillBotsBtn.classList.toggle('active', fill);
     refs.fillBotsBtn.disabled = !isHost;
 
+    // PLAYERS VOTE toggle + MODE/ARENA pick UI visibility
+    const voting = room.config.vote === true;
+    refs.voteBtn.textContent = voting ? 'PLAYERS VOTE: ON' : 'PLAYERS VOTE: OFF';
+    refs.voteBtn.classList.toggle('active', voting);
+    refs.voteBtn.disabled = !isHost || isBR; // BR keeps its fixed arena + auto-start timer
+    refs.voteBtn.title = isBR ? 'BATTLE ROYALE では投票を使えません' : '';
+    refs.pickWrap.hidden = voting || !isHost;
+    refs.pickSummary.hidden = voting || isHost;
+    refs.voteHint.hidden = !voting;
+    if (!voting && !isHost) {
+      const mapName =
+        room.config.map === 'custom'
+          ? (room.config.stage?.name ?? 'CUSTOM STAGE').toUpperCase()
+          : (MAPS[room.config.map as MapId]?.name ?? String(room.config.map).toUpperCase());
+      refs.pickSummary.textContent = `MODE ${MODES[room.config.mode]?.name ?? room.config.mode.toUpperCase()} · ARENA ${mapName}`;
+    }
+
     // practice
     if (isHost) {
       refs.practiceBtn.hidden = isBR;
@@ -1495,7 +1636,9 @@ export class OnlineLobbyView {
       refs.actionBtn.disabled = !!room.error || waiting;
       refs.actionHint.textContent = isBR
         ? 'START で即開始。押さなくてもロビー終了時に自動開始します。'
-        : 'ホストのブラウザが物理演算を実行し、ゲストへスナップショットを配信します。';
+        : voting
+          ? 'START → 全員でモード→ステージを投票します（各5秒・時間制限なしの再投票は不可）。'
+          : 'ホストのブラウザが物理演算を実行し、ゲストへスナップショットを配信します。';
     } else {
       refs.actionBtn.className = `btn ui-interactive btn-xl btn-wide ${me?.ready ? 'btn-secondary' : 'btn-primary'}`;
       refs.actionBtn.textContent = me?.ready ? 'READY ✓ (CANCEL)' : 'READY UP';
@@ -1624,5 +1767,363 @@ export class OnlineLobbyView {
       el('b', {}, c.from),
       el('span', { class: 'oc-text' }, c.text),
     ) as HTMLDivElement;
+  }
+
+  // =========================================================================
+  // PLAYERS VOTE — host-orchestrated mode → stage vote over room relay
+  //
+  // The host broadcasts `mvote` phase messages (options + live tally) to
+  // guests; every member clicks an option which relays `mvotePick` back to
+  // the host. 5 s per phase, then a big winner banner, then the match starts.
+  // =========================================================================
+
+  /** Host entry point: START ONLINE MATCH with PLAYERS VOTE enabled. */
+  private beginVote(): void {
+    const net = this.ctx.actions.net;
+    const room = net.room;
+    if (!room || !net.isHost || room.state !== 'lobby' || this.vote) return;
+    this.vote = {
+      phase: 'mode',
+      votes: new Map(),
+      lastMsg: { t: 'mvote', phase: 'mode', options: [], votes: {} },
+      winMode: null,
+      winStageKey: null,
+      stageOptions: null,
+      timer: null,
+    };
+    // Prefetch the host's custom stages so the stage phase can list them.
+    void StageStore.listMeta().then((metas) => {
+      const v = this.vote;
+      if (!v) return;
+      const opts: NonNullable<typeof v.stageOptions> = MAP_ORDER.map((mp) => {
+        const mm = MAPS[mp];
+        return { key: `map:${mp}`, label: mm.name, sub: `${mm.jp} · ${mm.tag}`, art: mm.gradient, tag: mm.tag };
+      });
+      for (const meta of metas) {
+        opts.push({
+          key: `stage:${meta.id}`,
+          label: meta.name.toUpperCase(),
+          sub: `BY ${meta.author} · ${meta.placementCount} PARTS`,
+          art: 'linear-gradient(135deg,#141428,#ffc94d 55%,#2fe6ff)',
+          tag: 'CUSTOM',
+        });
+      }
+      v.stageOptions = opts;
+    });
+    this.startVotePhase('mode');
+  }
+
+  private modeVoteOptions(): NetVoteOption[] {
+    return ONLINE_MODE_ORDER.map((m) => {
+      const md = MODES[m];
+      return { key: m, label: md.name, sub: `${md.jp} · ${md.label}` };
+    });
+  }
+
+  private startVotePhase(phase: 'mode' | 'stage'): void {
+    const net = this.ctx.actions.net;
+    const v = this.vote;
+    if (!v || !net.isHost) return;
+    if (v.timer != null) window.clearTimeout(v.timer);
+    v.phase = phase;
+    v.votes = new Map();
+    const dur = 5000;
+    const options =
+      phase === 'mode'
+        ? this.modeVoteOptions()
+        : (v.stageOptions ??
+          MAP_ORDER.map((mp) => {
+            const mm = MAPS[mp];
+            return { key: `map:${mp}`, label: mm.name, sub: `${mm.jp} · ${mm.tag}`, art: mm.gradient, tag: mm.tag };
+          }));
+    v.lastMsg = { t: 'mvote', phase, options, votes: {}, dur };
+    this.broadcastVote(v.lastMsg);
+    this.applyVoteMsg(v.lastMsg);
+    v.timer = window.setTimeout(() => this.finishVotePhase(phase), dur);
+  }
+
+  private broadcastVote(msg: NetVoteMsg): void {
+    this.ctx.actions.net.relayTo('guests', msg);
+  }
+
+  /** Re-broadcast the current phase with refreshed tallies (after each pick). */
+  private broadcastVoteState(): void {
+    const net = this.ctx.actions.net;
+    const v = this.vote;
+    const room = net.room;
+    if (!v || !room) return;
+    const memberIds = new Set(room.members.map((m) => m.id));
+    const counts: Record<string, number> = {};
+    for (const [pid, pick] of v.votes) {
+      if (!memberIds.has(pid)) continue;
+      counts[pick] = (counts[pick] ?? 0) + 1;
+    }
+    v.lastMsg = { ...v.lastMsg, votes: counts };
+    this.broadcastVote(v.lastMsg);
+    if (this.voteUI) {
+      this.voteUI.msg = v.lastMsg;
+      this.renderVoteUI();
+    }
+  }
+
+  /** Relay entry point — wired from Game via UIManager.handleOnlineRelay. */
+  handleVoteRelay(data: Record<string, unknown>, from: string): void {
+    const net = this.ctx.actions.net;
+    const room = net.room;
+    if (data.t === 'mvote') {
+      if (!room || room.state !== 'lobby') {
+        this.clearVoteUI();
+        return;
+      }
+      this.applyVoteMsg(data as unknown as NetVoteMsg);
+      return;
+    }
+    if (data.t === 'mvotePick' && net.isHost && this.vote && this.vote.phase !== 'result' && this.vote.phase !== 'stageResult') {
+      const pick = (data as { pick?: unknown }).pick;
+      if (typeof pick === 'string' && pick) {
+        this.vote.votes.set(from, pick);
+        this.broadcastVoteState();
+      }
+    }
+  }
+
+  private applyVoteMsg(msg: NetVoteMsg): void {
+    const ui = this.ensureVoteOverlay();
+    const phaseChanged = ui.phase !== msg.phase;
+    ui.msg = msg;
+    ui.phase = msg.phase;
+    if (phaseChanged) {
+      ui.myPick = null;
+      const dur = msg.dur ?? (msg.phase === 'result' || msg.phase === 'stageResult' ? 0 : 5000);
+      ui.endsAt = dur > 0 ? Date.now() + dur : 0;
+      if (ui.tick != null) window.clearInterval(ui.tick);
+      ui.tick = dur > 0 ? window.setInterval(() => this.renderVoteUI(), 100) : null;
+    }
+    this.renderVoteUI();
+  }
+
+  private ensureVoteOverlay(): NonNullable<OnlineLobbyView['voteUI']> {
+    if (this.voteUI) return this.voteUI;
+    const body = el('div', { class: 'ol-vote-body' });
+    const overlay = el('div', { class: 'ol-vote-overlay' }, body);
+    this.root.appendChild(overlay);
+    this.voteUI = { overlay, body, msg: null, phase: '', endsAt: 0, tick: null, myPick: null };
+    return this.voteUI;
+  }
+
+  private castVote(key: string): void {
+    const net = this.ctx.actions.net;
+    const ui = this.voteUI;
+    if (!ui?.msg || (ui.msg.phase !== 'mode' && ui.msg.phase !== 'stage')) return;
+    this.ctx.actions.audio.uiClick();
+    ui.myPick = key;
+    if (net.isHost && this.vote) {
+      if (net.peerId) this.vote.votes.set(net.peerId, key);
+      this.broadcastVoteState();
+    } else {
+      net.relayTo('host', { t: 'mvotePick', pick: key });
+      this.renderVoteUI();
+    }
+  }
+
+  private renderVoteUI(): void {
+    const ui = this.voteUI;
+    if (!ui || !ui.msg) return;
+    const msg = ui.msg;
+    const a = this.ctx.actions;
+    ui.body.replaceChildren();
+
+    if (msg.phase === 'result' || msg.phase === 'stageResult') {
+      ui.body.appendChild(
+        el(
+          'div',
+          { class: 'ol-vote-result' },
+          el('div', { class: 'ovr-kicker' }, msg.phase === 'result' ? 'MODE DECIDED' : 'STAGE DECIDED'),
+          el('div', { class: 'ovr-name' }, (msg.winnerLabel ?? msg.winner ?? '').toUpperCase()),
+          el('div', { class: 'ovr-sub' }, msg.phase === 'result' ? 'STAGE VOTE NEXT…' : 'MATCH STARTING…'),
+        ),
+      );
+      return;
+    }
+
+    const isMode = msg.phase === 'mode';
+    const votes = msg.votes ?? {};
+    const options = msg.options ?? [];
+    const left = Math.max(0, ui.endsAt - Date.now());
+    const secs = (left / 1000).toFixed(1);
+
+    const countEl = el('div', { class: 'ovr-count' }, `${secs}s`);
+    const barEl = el('div', { class: 'ovr-bar' }, el('div', { class: 'ovr-bar-fill' })) as HTMLDivElement;
+    const fill = barEl.firstElementChild as HTMLElement | null;
+    if (fill) fill.style.width = `${Math.max(0, Math.min(100, (left / (msg.dur ?? 5000)) * 100))}%`;
+
+    const grid = el('div', { class: isMode ? 'mode-grid ovr-grid' : 'map-grid ovr-grid' });
+    for (const opt of options) {
+      const tally = votes[opt.key] ?? 0;
+      const tallyChip = el('span', { class: 'chip ovr-votes' }, `${tally} VOTE${tally === 1 ? '' : 'S'}`);
+      let card: HTMLButtonElement;
+      if (isMode) {
+        const md = MODES[opt.key as OnlineModeId];
+        card = el(
+          'button',
+          {
+            class: `mode-card ui-interactive${ui.myPick === opt.key ? ' voted' : ''}`,
+            type: 'button',
+            onclick: () => this.castVote(opt.key),
+            onmouseenter: () => a.audio.uiHover(),
+          },
+          el('div', { class: 'mode-ico', html: MODE_ART[opt.key as keyof typeof MODE_ART] ?? '' }),
+          el(
+            'div',
+            { class: 'mode-body' },
+            el('div', { class: 'mode-name' }, opt.label),
+            el('div', { class: 'mode-jp' }, md?.jp ?? ''),
+            el('div', { class: 'mode-desc' }, md?.desc ?? opt.sub ?? ''),
+            el('div', { class: 'mode-meta' }, el('span', { class: 'chip' }, md?.label ?? ''), tallyChip),
+          ),
+        ) as HTMLButtonElement;
+      } else {
+        card = el(
+          'button',
+          {
+            class: `map-card ui-interactive${ui.myPick === opt.key ? ' voted' : ''}`,
+            type: 'button',
+            style: opt.art ? `--art:${opt.art}` : '',
+            onclick: () => this.castVote(opt.key),
+            onmouseenter: () => a.audio.uiHover(),
+          },
+          el('div', { class: 'map-preview' }, el('span', { class: 'map-tag' }, opt.tag ?? 'STAGE')),
+          el(
+            'div',
+            { class: 'map-body' },
+            el('div', { class: 'map-name' }, opt.label),
+            el('div', { class: 'map-jp' }, opt.sub ?? ''),
+            el('div', { class: 'mode-meta' }, tallyChip),
+          ),
+        ) as HTMLButtonElement;
+      }
+      grid.appendChild(card);
+    }
+
+    ui.body.appendChild(
+      el(
+        'div',
+        { class: 'ol-vote-panel' },
+        el('div', { class: 'ovr-head' },
+          el('div', { class: 'ovr-kicker' }, isMode ? 'VOTE 1/2 — SELECT MODE' : 'VOTE 2/2 — SELECT STAGE'),
+          countEl,
+        ),
+        barEl,
+        el('div', { class: 'ovr-hint' }, 'CLICK TO VOTE — 5 SECONDS · RE-VOTE ALLOWED'),
+        grid,
+      ),
+    );
+  }
+
+  /** Resolve the winning option key: plurality, ties broken randomly. */
+  private voteWinner(votes: Map<string, string>, validKeys: Set<string>): string | null {
+    const counts = new Map<string, number>();
+    for (const pick of votes.values()) {
+      if (!validKeys.has(pick)) continue;
+      counts.set(pick, (counts.get(pick) ?? 0) + 1);
+    }
+    if (!counts.size) return null;
+    let best = 0;
+    for (const n of counts.values()) best = Math.max(best, n);
+    const leaders = [...counts.entries()].filter(([, n]) => n === best).map(([k]) => k);
+    return leaders[Math.floor(Math.random() * leaders.length)] ?? leaders[0] ?? null;
+  }
+
+  private finishVotePhase(phase: 'mode' | 'stage'): void {
+    const net = this.ctx.actions.net;
+    const room = net.room;
+    const v = this.vote;
+    if (!v || !net.isHost || !room || room.state !== 'lobby') return;
+    if (v.timer != null) {
+      window.clearTimeout(v.timer);
+      v.timer = null;
+    }
+    const memberIds = new Set(room.members.map((m) => m.id));
+    const validVotes = new Map<string, string>();
+    for (const [pid, pick] of v.votes) if (memberIds.has(pid)) validVotes.set(pid, pick);
+
+    if (phase === 'mode') {
+      const validKeys = new Set(ONLINE_MODE_ORDER);
+      const winner = this.voteWinner(validVotes, validKeys) ?? room.config.mode;
+      v.winMode = winner as OnlineModeId;
+      const fixedMap = winner === 'city' ? 'citycore' : winner === 'battleroyale' ? 'battleroyale' : null;
+      this.showVoteResult('result', MODES[winner as OnlineModeId]?.name ?? winner.toUpperCase(), () => {
+        if (fixedMap) {
+          // Fixed-arena modes skip the stage vote — announce the arena briefly.
+          v.winStageKey = `map:${fixedMap}`;
+          this.showVoteResult('stageResult', MAPS[fixedMap as MapId]?.name ?? fixedMap.toUpperCase(), () => {
+            void this.launchVotedMatch();
+          });
+        } else {
+          this.startVotePhase('stage');
+        }
+      });
+      return;
+    }
+
+    // stage phase
+    const options = v.stageOptions ?? [];
+    const validKeys = new Set(options.map((o) => o.key));
+    const winnerKey = this.voteWinner(validVotes, validKeys);
+    const opt = options.find((o) => o.key === winnerKey) ?? null;
+    const label = winnerKey?.startsWith('map:')
+      ? (MAPS[winnerKey.slice(4) as MapId]?.name ?? winnerKey)
+      : (opt?.label ?? 'CUSTOM STAGE');
+    v.winStageKey = winnerKey;
+    this.showVoteResult('stageResult', label.toUpperCase(), () => {
+      void this.launchVotedMatch();
+    });
+  }
+
+  /** Broadcast + render a result banner, then run `after` once it has shown. */
+  private showVoteResult(phase: 'result' | 'stageResult', label: string, after: () => void): void {
+    const v = this.vote;
+    if (!v) return;
+    v.phase = phase;
+    v.lastMsg = { t: 'mvote', phase, winner: v.winStageKey ?? v.winMode ?? undefined, winnerLabel: label, dur: 1800 };
+    this.broadcastVote(v.lastMsg);
+    this.applyVoteMsg(v.lastMsg);
+    v.timer = window.setTimeout(() => {
+      v.timer = null;
+      after();
+    }, 1800);
+  }
+
+  /** Host: apply the voted mode/stage to the room config and start the match. */
+  private async launchVotedMatch(): Promise<void> {
+    const net = this.ctx.actions.net;
+    const room = net.room;
+    const v = this.vote;
+    if (!v || !room || !net.isHost) return;
+    const mode = v.winMode ?? room.config.mode;
+    const patch: Partial<OnlineConfig> = { mode };
+    let stage: CustomStageDefinition | undefined;
+    if (mode === 'city') {
+      patch.map = 'citycore';
+    } else if (mode === 'battleroyale') {
+      patch.map = 'battleroyale';
+    } else if (v.winStageKey?.startsWith('map:')) {
+      patch.map = v.winStageKey.slice(4) as MapId;
+    } else if (v.winStageKey?.startsWith('stage:')) {
+      const full = await StageStore.get(v.winStageKey.slice(6));
+      if (full) {
+        patch.map = 'custom';
+        stage = full;
+      } else {
+        patch.map = this.lastArenaMap;
+      }
+    } else {
+      patch.map = room.config.map === 'citycore' ? this.lastArenaMap : room.config.map;
+    }
+    if (stage) patch.stage = stage;
+    net.updateConfig({ ...room.config, ...patch });
+    net.startMatch();
+    this.clearVoteSession();
+    this.clearVoteUI();
   }
 }

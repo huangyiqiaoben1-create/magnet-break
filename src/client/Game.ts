@@ -534,6 +534,9 @@ export class Game implements UIActions {
       onPracticePose: (peerId, pose) => {
         if (this.practiceActive) this.applyPracticePose(peerId, pose);
       },
+      onRelay: (data, from) => {
+        this.ui.handleOnlineRelay(data, from);
+      },
       onError: (msg) => {
         this.ui.onlineState.error = msg;
         toast(this.uiRoot, msg, 'warn');

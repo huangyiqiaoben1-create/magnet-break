@@ -6431,6 +6431,184 @@ body.is-mobile .hud-radar {
   .ol-tab { padding: 10px 14px; font-size: 11px; }
 }
 
+/* ---- online lobby: PLAYERS VOTE toggle + host pick wizard ----------------- */
+.ol-vote-toggle.active {
+  border-color: rgba(255, 201, 77, 0.65);
+  color: #ffe2a8;
+  box-shadow: 0 0 12px rgba(255, 201, 77, 0.25), inset 0 0 10px rgba(255, 201, 77, 0.12);
+}
+.ol-pick-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.ol-pick-wrap[hidden] { display: none; }
+.ol-pick-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ol-pick-tab.active {
+  border-color: rgba(47, 230, 255, 0.6);
+  color: #eafcff;
+  box-shadow: inset 0 0 8px rgba(47, 230, 255, 0.15);
+}
+.ol-pick-body {
+  min-height: 0;
+}
+.ol-pick-body .mode-grid,
+.ol-pick-body .map-grid {
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.ol-pick-summary {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #9fd8ef;
+  padding: 8px 10px;
+  border: 1px dashed rgba(135, 190, 220, 0.3);
+  border-radius: 8px;
+  background: rgba(10, 26, 48, 0.5);
+}
+.ol-pick-summary[hidden] { display: none; }
+
+/* ---- online lobby: mode/stage vote overlay -------------------------------- */
+.ol-vote-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(3, 8, 18, 0.78);
+  backdrop-filter: blur(6px);
+  animation: ovrFade 0.18s ease-out;
+}
+@keyframes ovrFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.ol-vote-body {
+  width: min(1060px, 96vw);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.ol-vote-panel {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px 20px;
+  border: 1px solid rgba(135, 190, 220, 0.3);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(10, 26, 48, 0.94), rgba(6, 14, 30, 0.96));
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(160, 220, 255, 0.12);
+}
+.ovr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ovr-kicker {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  color: #7fe9ff;
+  text-shadow: 0 0 14px rgba(47, 230, 255, 0.5);
+}
+.ovr-count {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 800;
+  color: #ffc94d;
+  font-variant-numeric: tabular-nums;
+}
+.ovr-bar {
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(135, 190, 220, 0.15);
+  overflow: hidden;
+}
+.ovr-bar-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #2fe6ff, #ffc94d);
+  transition: width 0.1s linear;
+}
+.ovr-hint {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: #7d9db5;
+  text-align: center;
+}
+.ovr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 2px;
+}
+.ovr-grid .mode-card,
+.ovr-grid .map-card {
+  cursor: pointer;
+}
+.ovr-grid .mode-card.voted,
+.ovr-grid .map-card.voted {
+  border-color: rgba(255, 201, 77, 0.8);
+  box-shadow: 0 0 0 1px rgba(255, 201, 77, 0.5), 0 0 18px rgba(255, 201, 77, 0.22);
+}
+.ovr-votes {
+  border-color: rgba(255, 201, 77, 0.55);
+  color: #ffe2a8;
+}
+
+/* big winner banner between phases */
+.ol-vote-result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 40px 60px;
+  border: 1px solid rgba(255, 201, 77, 0.4);
+  border-radius: 20px;
+  background: radial-gradient(600px 300px at 50% 0%, rgba(255, 201, 77, 0.14), transparent 70%),
+    linear-gradient(180deg, rgba(10, 26, 48, 0.95), rgba(6, 14, 30, 0.97));
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.6), 0 0 60px rgba(255, 201, 77, 0.12);
+  animation: ovrPop 0.3s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+@keyframes ovrPop {
+  from { transform: scale(0.85); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+.ovr-result .ovr-kicker,
+.ol-vote-result .ovr-kicker { color: #ffd98a; }
+.ovr-name {
+  font-family: var(--font-display);
+  font-size: clamp(34px, 6vw, 64px);
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #fff3d6;
+  text-shadow: 0 0 30px rgba(255, 201, 77, 0.55), 0 4px 0 rgba(0, 0, 0, 0.4);
+}
+.ovr-sub {
+  font-size: 13px;
+  letter-spacing: 0.24em;
+  color: #9fd8ef;
+}
+
 /* ==========================================================================
    ZERO CURRENT — campaign hub + dialogue
    ========================================================================== */
