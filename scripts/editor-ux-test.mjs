@@ -310,6 +310,36 @@ await run(`ed.applyProp({dataset:{f:'matR'}, value:''})`);
 await sleep(200);
 check('clearing mat removes override', await run(`ed.state.stage.placements.find(p=>p.id==='t1').mat === undefined`));
 
+// ---------- TEST: rail path ops ----------
+await run(`ed.state.stage.railPaths = [{ id: 'r1', points: [[0,0,0],[4,0,4],[8,2,8]], speed: 22 }]; ed.selectedRailPath = 'r1'; ed.refreshAll()`);
+await sleep(200);
+check('rail path registered', await run(`ed.railPaths().length === 1`));
+await run(`ed.applyRailProp({dataset:{rp:'speed'}, value:''}, ed.railPaths()[0])`);
+await sleep(100);
+check('empty speed clears to default', await run(`ed.railPaths()[0].speed === undefined`));
+await run(`ed.applyRailProp({dataset:{rp:'speed'}, value:'30'}, ed.railPaths()[0])`);
+await run(`ed.applyRailProp({dataset:{rp:'tension'}, value:'0'}, ed.railPaths()[0])`);
+await sleep(100);
+check('tension clamps to min 0.2', await run(`ed.railPaths()[0].tension === 0.2`), `t=${await run(`ed.railPaths()[0].tension`)}`);
+await run(`ed.applyRailProp({dataset:{rp:'bank'}, value:''}, ed.railPaths()[0])`);
+await sleep(100);
+check('empty bank resets to 34', await run(`ed.railPaths()[0].bank === 34`));
+const revBefore = await run(`ed.railPaths()[0].points.map(p=>p.join(',')).join('|')`);
+await run(`ed.reverseRailPath()`);
+await sleep(100);
+check('reverseRailPath flips order', await run(`ed.railPaths()[0].points.map(p=>p.join(',')).join('|')`) !== revBefore);
+await run(`ed.undo()`);
+await sleep(100);
+check('undo restores rail order', await run(`ed.railPaths()[0].points.map(p=>p.join(',')).join('|')`) === revBefore);
+await run(`ed.duplicateRailPath()`);
+await sleep(100);
+check('duplicateRailPath adds path', await run(`ed.railPaths().length === 2`));
+await run(`ed.deleteRailPath()`);
+await sleep(100);
+check('deleteRailPath removes selected', await run(`ed.railPaths().length === 1`));
+await run(`ed.state.stage.railPaths = []; ed.selectedRailPath = null; ed.refreshAll()`);
+await sleep(150);
+
 // ---------- errors ----------
 check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 

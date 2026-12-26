@@ -4188,6 +4188,7 @@ export class StageEditor {
       ['CAMERA', 'numpad 2/4/6/8 orbit · +/- zoom · F3 palette · bookmarks via F3 "Camera:"'],
       ['SNAP', 'Shift+Tab toggle · SHIFT drag = fine · ALT drag = free'],
       ['FILE', 'Ctrl+S save · Ctrl+Enter test play · drag palette card onto view = place'],
+      ['GAMEPAD', 'L-stick orbit · R-stick pan · LT/RT zoom · A pick center · B deselect · LB/RB undo/redo · Start = this help'],
     ];
     const ov = document.createElement('div');
     ov.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(3,6,14,.72);z-index:9;pointer-events:auto;';
