@@ -523,6 +523,12 @@ export class StageEditor {
         b.appendChild(img);
         b.appendChild(label);
         b.title = def.desc;
+        // drag a palette card onto the viewport to drop it at the cursor
+        b.draggable = true;
+        b.addEventListener('dragstart', (ev) => {
+          ev.dataTransfer?.setData('text/plain', def.id);
+          if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copy';
+        });
         b.addEventListener('click', () => this.pickPrefab(def.id));
         this.paletteEl.appendChild(b);
         if (!previewCache.has(def.id)) this.previewQueue.push(def);
@@ -1303,12 +1309,33 @@ export class StageEditor {
     window.addEventListener('pointerup', this.onPointerUp);
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    // palette drag-drop: drop a prefab card anywhere on the viewport
+    this.canvas.addEventListener('dragover', this.onCanvasDragOver);
+    this.canvas.addEventListener('drop', this.onCanvasDrop);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     // interrupted gestures must never leave a stuck drag/transform state
     window.addEventListener('pointercancel', this.onPointerCancel);
     window.addEventListener('blur', this.onPointerCancel);
   }
+
+  private onCanvasDragOver = (e: DragEvent): void => {
+    if (e.dataTransfer?.types.includes('text/plain')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  };
+
+  private onCanvasDrop = (e: DragEvent): void => {
+    const id = e.dataTransfer?.getData('text/plain');
+    if (!id || !PREFAB_MAP.has(id)) return;
+    e.preventDefault();
+    const hit = this.groundHit(e);
+    if (hit) {
+      this.placeAt(hit.point, e, id);
+      this.hooks.toast(`PLACED ${PREFAB_MAP.get(id)!.name}`);
+    }
+  };
 
   private onPointerCancel = (): void => {
     if (this.drag) { this.drag = null; this.flushPhysics(); }
@@ -1493,8 +1520,9 @@ export class StageEditor {
     return this.state.stage.placements.length + (this.state.stage.railPaths?.length ?? 0);
   }
 
-  private placeAt(point: THREE.Vector3, e?: PointerEvent | MouseEvent): void {
-    const def = this.state.activePrefab ? PREFAB_MAP.get(this.state.activePrefab) : null;
+  private placeAt(point: THREE.Vector3, e?: PointerEvent | MouseEvent, prefabId?: string): void {
+    const id = prefabId ?? this.state.activePrefab;
+    const def = id ? PREFAB_MAP.get(id) : null;
     if (!def) return;
     if (this.partCount() >= MAX_STAGE_PARTS) {
       this.hooks.toast(`PART LIMIT ${MAX_STAGE_PARTS} REACHED`);
@@ -2238,7 +2266,8 @@ export class StageEditor {
         <input data-f="scl${i}" type="number" step="0.1" min="0.05" max="20" value="${vScl[i]}" placeholder="mixed" style="${numCss}"/>
       `).join('')}
       <label style="font-size:9px;color:#7d93ad;">COLLECTION</label>
-      <input data-f="collection" type="text" maxlength="40" value="${vColl}" placeholder="mixed / none" style="${numCss}"/>
+      <input data-f="collection" type="text" maxlength="40" list="se-collist" value="${vColl}" placeholder="mixed / none" style="${numCss}"/>
+      <datalist id="se-collist">${this.collectionNames().map((n) => `<option value="${escapeHtml(n)}"></option>`).join('')}</datalist>
       ${def?.params ? Object.entries(def.params).map(([k, spec]) => {
         const pMixed = mixed((p) => p.params?.[k] ?? spec.def);
         const pVal = pMixed ? '' : String(first.params?.[k] ?? spec.def);
@@ -4537,6 +4566,8 @@ export class StageEditor {
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('dragover', this.onCanvasDragOver);
+    this.canvas.removeEventListener('drop', this.onCanvasDrop);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('pointercancel', this.onPointerCancel);
