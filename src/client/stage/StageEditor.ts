@@ -212,7 +212,7 @@ export class StageEditor {
         <div class="se-issues" style="flex:1;overflow-y:auto;padding:0 8px 8px;font-size:10px;color:#c8d8ec;"></div>
       </div>
       <div class="se-hint" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;letter-spacing:1px;color:#7d93ad;background:rgba(5,9,20,.7);padding:5px 12px;border:1px solid rgba(47,230,255,.15);pointer-events:none;">
-        1-5 / V-B-G-T-Y mode · PLACE: click drop · R/Q/E rotate ghost · SEL: click select/drag move · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · Shift/Alt snap · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
+        1-5 / V-B-G-T-Y mode · WASD pan cam (Shift fast) · PLACE: click drop · R/Q/E rotate ghost · SEL: click select/drag move · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · Shift/Alt snap · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
       </div>
       <div class="se-library" style="display:none;position:absolute;inset:52px 0 0 0;pointer-events:auto;background:rgba(3,6,14,.94);overflow-y:auto;padding:16px;"></div>
     `;
@@ -1260,6 +1260,12 @@ export class StageEditor {
     let nudged = false;
     const fwd = new THREE.Vector3(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
     const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+    // WASD: pan the camera target across the ground plane (Shift = fast)
+    const camSpd = (this.keys.has('shift') ? 34 : 11) * dt;
+    if (this.keys.has('w')) this.camTarget.addScaledVector(fwd, camSpd);
+    if (this.keys.has('s')) this.camTarget.addScaledVector(fwd, -camSpd);
+    if (this.keys.has('a')) this.camTarget.addScaledVector(right, -camSpd);
+    if (this.keys.has('d')) this.camTarget.addScaledVector(right, camSpd);
     const move = new THREE.Vector3();
     if (this.keys.has('arrowup')) move.add(fwd);
     if (this.keys.has('arrowdown')) move.sub(fwd);
