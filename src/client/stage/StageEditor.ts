@@ -325,6 +325,8 @@ export class StageEditor {
           }
         }
       }
+      const rc = JSON.parse(localStorage.getItem('mb.se.recent') ?? 'null');
+      if (Array.isArray(rc)) this.recentPrefabs = rc.filter((x): x is string => typeof x === 'string').slice(0, 8);
     } catch { /* corrupt prefs must not break the editor */ }
     this.ghostMat = new THREE.MeshBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.45, depthWrite: false });
     this.scene.add(this.levelRoot);
@@ -504,42 +506,62 @@ export class StageEditor {
     this.paletteEl.innerHTML = '';
     this.previewQueue = [];
     const q = this.paletteQuery.trim().toLowerCase();
+    const match = (d: PrefabDef): boolean =>
+      !q || d.name.toLowerCase().includes(q) || d.id.toLowerCase().includes(q) || (d.desc ?? '').toLowerCase().includes(q);
+    // RECENT section first — most recently placed prefabs, deduped below
+    const recentIds = this.recentPrefabs.filter((id) => PREFAB_MAP.has(id) && match(PREFAB_MAP.get(id)!));
+    const shown = new Set<string>();
+    if (recentIds.length) {
+      const head = document.createElement('div');
+      head.style.cssText = 'font-size:9px;letter-spacing:2px;color:#4dffa8;margin:8px 0 4px;';
+      head.textContent = 'RECENT';
+      this.paletteEl.appendChild(head);
+      for (const id of recentIds) { shown.add(id); this.paletteEl.appendChild(this.paletteButton(PREFAB_MAP.get(id)!)); }
+    }
     for (const cat of STAGE_CATEGORIES) {
-      const defs = prefabsByCategory(cat.id).filter((d) =>
-        !q || d.name.toLowerCase().includes(q) || d.id.toLowerCase().includes(q) || (d.desc ?? '').toLowerCase().includes(q));
+      const defs = prefabsByCategory(cat.id).filter((d) => match(d) && !shown.has(d.id));
       if (!defs.length) continue;
       const head = document.createElement('div');
       head.style.cssText = 'font-size:9px;letter-spacing:2px;color:#5f7792;margin:8px 0 4px;';
       head.textContent = cat.label;
       this.paletteEl.appendChild(head);
-      for (const def of defs) {
-        const active = this.state.activePrefab === def.id;
-        const b = document.createElement('button');
-        b.style.cssText = `display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin:2px 0;padding:4px 6px;font-size:10px;letter-spacing:1px;font-family:inherit;cursor:pointer;background:${active ? 'rgba(47,230,255,.18)' : 'rgba(14,22,42,.7)'};border:1px solid ${active ? 'rgba(47,230,255,.7)' : 'rgba(90,120,160,.25)'};color:#c8d8ec;`;
-        const img = document.createElement('img');
-        img.dataset.pv = def.id;
-        img.style.cssText = 'width:44px;height:44px;object-fit:contain;background:rgba(8,14,28,.8);flex-shrink:0;';
-        img.alt = '';
-        const cached = previewCache.get(def.id);
-        if (cached) img.src = cached;
-        const label = document.createElement('span');
-        label.style.cssText = 'flex:1;line-height:1.25;';
-        label.textContent = def.name;
-        b.appendChild(img);
-        b.appendChild(label);
-        b.title = def.desc;
-        // drag a palette card onto the viewport to drop it at the cursor
-        b.draggable = true;
-        b.addEventListener('dragstart', (ev) => {
-          ev.dataTransfer?.setData('text/plain', def.id);
-          if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copy';
-        });
-        b.addEventListener('click', () => this.pickPrefab(def.id));
-        this.paletteEl.appendChild(b);
-        if (!previewCache.has(def.id)) this.previewQueue.push(def);
-      }
+      for (const def of defs) this.paletteEl.appendChild(this.paletteButton(def));
     }
     this.processPreviewQueue();
+  }
+
+  private paletteButton(def: PrefabDef): HTMLElement {
+    const active = this.state.activePrefab === def.id;
+    const b = document.createElement('button');
+    b.style.cssText = `display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin:2px 0;padding:4px 6px;font-size:10px;letter-spacing:1px;font-family:inherit;cursor:pointer;background:${active ? 'rgba(47,230,255,.18)' : 'rgba(14,22,42,.7)'};border:1px solid ${active ? 'rgba(47,230,255,.7)' : 'rgba(90,120,160,.25)'};color:#c8d8ec;`;
+    const img = document.createElement('img');
+    img.dataset.pv = def.id;
+    img.style.cssText = 'width:44px;height:44px;object-fit:contain;background:rgba(8,14,28,.8);flex-shrink:0;';
+    img.alt = '';
+    const cached = previewCache.get(def.id);
+    if (cached) img.src = cached;
+    const label = document.createElement('span');
+    label.style.cssText = 'flex:1;line-height:1.25;';
+    label.textContent = def.name;
+    b.appendChild(img);
+    b.appendChild(label);
+    b.title = def.desc;
+    // drag a palette card onto the viewport to drop it at the cursor
+    b.draggable = true;
+    b.addEventListener('dragstart', (ev) => {
+      ev.dataTransfer?.setData('text/plain', def.id);
+      if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copy';
+    });
+    b.addEventListener('click', () => this.pickPrefab(def.id));
+    if (!previewCache.has(def.id)) this.previewQueue.push(def);
+    return b;
+  }
+
+  /** Most-recently-used prefab ids (localStorage, max 8) for the palette. */
+  private recentPrefabs: string[] = [];
+  private notePrefabUsed(id: string): void {
+    this.recentPrefabs = [id, ...this.recentPrefabs.filter((r) => r !== id)].slice(0, 8);
+    try { localStorage.setItem('mb.se.recent', JSON.stringify(this.recentPrefabs)); } catch { /* private mode */ }
   }
 
   private previewQueue: PrefabDef[] = [];
@@ -1587,6 +1609,7 @@ export class StageEditor {
     }
     this.state.stage.placements.push(pl);
     this.state.selected = new Set([pl.id]);
+    this.notePrefabUsed(def.id);
     this.refreshAll();
     this.markDirty();
   }

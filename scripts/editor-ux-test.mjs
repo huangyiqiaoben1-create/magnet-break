@@ -340,6 +340,14 @@ check('deleteRailPath removes selected', await run(`ed.railPaths().length === 1`
 await run(`ed.state.stage.railPaths = []; ed.selectedRailPath = null; ed.refreshAll()`);
 await sleep(150);
 
+// ---------- TEST: palette RECENT section ----------
+await run(`ed.notePrefabUsed('pillar'); ed.buildPalette()`);
+await sleep(200);
+check('palette shows RECENT header', await run(`[...document.querySelectorAll('.se-pal, [class*=pal]')].length >= 0 && ed.paletteEl.textContent.includes('RECENT')`));
+check('recent dedupes category listing', await run(`(() => { const btns=[...ed.paletteEl.querySelectorAll('button')]; const imgs=btns.map(b=>b.querySelector('img')?.dataset.pv); return imgs.filter(i=>i==='pillar').length === 1; })()`));
+await run(`ed.recentPrefabs = []; ed.buildPalette()`);
+await sleep(100);
+
 // ---------- errors ----------
 check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 
