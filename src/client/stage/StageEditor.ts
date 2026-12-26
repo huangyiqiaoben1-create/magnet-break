@@ -221,7 +221,7 @@ export class StageEditor {
     this.buildDom();
     this.bindInput();
     this.resize();
-    void this.initPhysics();
+    this.physicsReady = this.initPhysics().catch(() => { /* physics optional — editor still works */ });
   }
 
   // ============================== DOM ==========================================
@@ -400,6 +400,10 @@ export class StageEditor {
     await this.physics.init();
   }
 
+  /** Resolves once Rapier is up — rebuildLevel must wait for it or every
+   *  collider creation throws and the editor loses ALL object raycasts. */
+  private physicsReady: Promise<void> = Promise.resolve();
+
   /** Load a stage into the editor (new or existing). */
   async open(stage?: CustomStageDefinition | null): Promise<void> {
     this.state = {
@@ -417,6 +421,9 @@ export class StageEditor {
     (this.el.name as HTMLInputElement).value = this.state.stage.name;
     this.view = 'editor';
     this.el.lib.style.display = 'none';
+    // colliders are built inside rebuildLevel — wait for Rapier or every
+    // addStaticBox throws and object-surface raycasts silently die
+    await this.physicsReady;
     this.rebuildLevel();
     this.refreshAll();
   }
@@ -446,6 +453,10 @@ export class StageEditor {
     // the validator raycasts against.
     buildCustomStage(this.state.stage, this.levelRoot as unknown as THREE.Scene, this.physics);
     this.addSkipVisualProxies();
+    // Rapier only registers fresh colliders in the broad-phase after a step —
+    // without this every raycast (groundHit/validator) misses and clicks
+    // always land on the ground plane
+    if (this.physics.isReady) this.physics.step();
   }
 
   /** Magnetic/gimmick prefabs render their own visuals only in a real match —

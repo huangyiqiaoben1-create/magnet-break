@@ -155,7 +155,9 @@ export function buildCustomStage(
     }
 
     // ---- static colliders ----
-    if (def.colliders) {
+    // physics may still be initialising (editor opens before Rapier is up) —
+    // skip colliders rather than throw and abort the whole stage build
+    if (def.colliders && physics.isReady) {
       for (const col of def.colliders(pl)) {
         if (col.kind === 'box') {
           const w = xformBox(pl, col.c, col.h, col.rotY ?? 0);
