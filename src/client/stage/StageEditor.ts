@@ -36,6 +36,15 @@ interface EditState {
   dirty: boolean;
 }
 
+type EditorMode = 'select' | 'place' | 'move' | 'rotate' | 'scale';
+const EDITOR_MODES: { id: EditorMode; label: string; key: string }[] = [
+  { id: 'select', label: 'SEL', key: 'V' },
+  { id: 'place', label: 'PLACE', key: 'B' },
+  { id: 'move', label: 'MOVE', key: 'G' },
+  { id: 'rotate', label: 'ROT', key: 'T' },
+  { id: 'scale', label: 'SIZE', key: 'Y' },
+];
+
 const GHOST_OK = 0x4dffa8;
 const GHOST_BAD = 0xff4d5e;
 const GHOST_SEL = 0xffc94d;
@@ -128,10 +137,18 @@ export class StageEditor {
   private lastGhostPoint: THREE.Vector3 | null = null;
   private ghostMat: THREE.MeshBasicMaterial;
   private selBox: THREE.Box3Helper | null = null;
-  private drag: { kind: 'orbit' | 'pan' | 'move' | 'place'; startX: number; startY: number; moved: boolean; grab?: THREE.Vector3 } | null = null;
+  private drag: {
+    kind: 'orbit' | 'pan' | 'move' | 'place' | 'rotate' | 'scale';
+    startX: number; startY: number; moved: boolean;
+    grab?: THREE.Vector3;
+    undoPushed?: boolean;
+    baseRot?: Map<string, number>;
+    baseScale?: Map<string, [number, number, number]>;
+  } | null = null;
   private keys = new Set<string>();
   private raf = 0;
   private disposed = false;
+  private _nudgeDown = false;
   private el: Record<string, HTMLElement> = {};
   private statusEl!: HTMLElement;
   private issueListEl!: HTMLElement;
@@ -139,6 +156,8 @@ export class StageEditor {
   private propEl!: HTMLElement;
   private stageListEl!: HTMLElement;
   private view: 'editor' | 'library' = 'editor';
+  private mode: EditorMode = 'select';
+  private modeBtns: HTMLButtonElement[] = [];
 
   constructor(renderer: THREE.WebGLRenderer, canvas: HTMLCanvasElement, uiRoot: HTMLElement, hooks: StageEditorHooks) {
     this.renderer = renderer;
@@ -183,6 +202,7 @@ export class StageEditor {
         <button class="se-btn se-back" style="${btnCss};border-color:rgba(255,77,94,.5);color:#ff8d9a;">BACK</button>
       </div>
       <div class="se-left" style="position:absolute;left:0;top:52px;bottom:8px;width:230px;pointer-events:auto;background:rgba(5,9,20,.82);border-right:1px solid rgba(47,230,255,.18);display:flex;flex-direction:column;">
+        <div class="se-modes" style="display:flex;gap:4px;padding:8px 8px 0;flex-wrap:wrap;"></div>
         <div class="se-pal" style="flex:1;overflow-y:auto;padding:8px;"></div>
         <div class="se-prop" style="border-top:1px solid rgba(47,230,255,.18);padding:8px;max-height:38%;overflow-y:auto;"></div>
       </div>
@@ -192,7 +212,7 @@ export class StageEditor {
         <div class="se-issues" style="flex:1;overflow-y:auto;padding:0 8px 8px;font-size:10px;color:#c8d8ec;"></div>
       </div>
       <div class="se-hint" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;letter-spacing:1px;color:#7d93ad;background:rgba(5,9,20,.7);padding:5px 12px;border:1px solid rgba(47,230,255,.15);pointer-events:none;">
-        LMB place/select · RMB orbit · wheel zoom · R rotate ghost/sel · Shift/Alt snap · [ ] scale · Del delete · Ctrl+D dup · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
+        1-5 / V-B-G-T-Y mode · PLACE: click drop · R/Q/E rotate ghost · SEL: click select/drag move · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · Shift/Alt snap · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
       </div>
       <div class="se-library" style="display:none;position:absolute;inset:52px 0 0 0;pointer-events:auto;background:rgba(3,6,14,.94);overflow-y:auto;padding:16px;"></div>
     `;
@@ -221,7 +241,41 @@ export class StageEditor {
     root.querySelector('.se-save')!.addEventListener('click', () => void this.save());
     root.querySelector('.se-back')!.addEventListener('click', () => this.hooks.onExit());
     this.el.libBtn.addEventListener('click', () => this.toggleLibrary());
+    // mode switcher
+    const modeWrap = root.querySelector('.se-modes') as HTMLElement;
+    this.modeBtns = [];
+    for (const m of EDITOR_MODES) {
+      const b = document.createElement('button');
+      b.textContent = `${m.label} ${m.key}`;
+      b.dataset.mode = m.id;
+      b.style.cssText = `flex:1;padding:5px 2px;font-size:9px;letter-spacing:1px;font-family:inherit;cursor:pointer;background:rgba(14,22,42,.85);border:1px solid rgba(90,120,160,.35);color:#7d93ad;`;
+      b.title = `${m.label} mode (${m.key})`;
+      b.addEventListener('click', () => this.setMode(m.id));
+      modeWrap.appendChild(b);
+      this.modeBtns.push(b);
+    }
+    this.refreshModeButtons();
     this.buildPalette();
+  }
+
+  private refreshModeButtons(): void {
+    for (const b of this.modeBtns) {
+      const active = b.dataset.mode === this.mode;
+      b.style.background = active ? 'rgba(47,230,255,.2)' : 'rgba(14,22,42,.85)';
+      b.style.borderColor = active ? 'rgba(47,230,255,.8)' : 'rgba(90,120,160,.35)';
+      b.style.color = active ? '#e8f4ff' : '#7d93ad';
+    }
+  }
+
+  private setMode(m: EditorMode): void {
+    if (m === 'place') {
+      if (!this.state.activePrefab) { this.hooks.toast('PICK A PART FROM THE PALETTE FIRST'); return; }
+      this.mode = 'place';
+    } else {
+      this.mode = m;
+      if (this.state.activePrefab) this.clearPrefab();
+    }
+    this.refreshModeButtons();
   }
 
   private buildPalette(): void {
@@ -240,6 +294,8 @@ export class StageEditor {
         img.dataset.pv = def.id;
         img.style.cssText = 'width:44px;height:44px;object-fit:contain;background:rgba(8,14,28,.8);flex-shrink:0;';
         img.alt = '';
+        const cached = previewCache.get(def.id);
+        if (cached) img.src = cached;
         const label = document.createElement('span');
         label.style.cssText = 'flex:1;line-height:1.25;';
         label.textContent = def.name;
@@ -274,8 +330,21 @@ export class StageEditor {
   }
 
   private pickPrefab(id: string | null): void {
+    if (id === this.state.activePrefab) return;
     this.state.activePrefab = id;
     this.ghostRotY = 0;
+    if (id) this.mode = 'place';
+    else if (this.mode === 'place') this.mode = 'select';
+    this.refreshModeButtons();
+    this.buildPalette();
+    this.refreshGhost();
+  }
+
+  private clearPrefab(): void {
+    this.state.activePrefab = null;
+    this.ghostRotY = 0;
+    if (this.mode === 'place') this.mode = 'select';
+    this.refreshModeButtons();
     this.buildPalette();
     this.refreshGhost();
   }
@@ -328,6 +397,38 @@ export class StageEditor {
     // call builder.dispose() because that would wipe the physics colliders
     // the validator raycasts against.
     buildCustomStage(this.state.stage, this.levelRoot as unknown as THREE.Scene, this.physics);
+    this.addSkipVisualProxies();
+  }
+
+  /** Magnetic/gimmick prefabs render their own visuals only in a real match —
+   *  in the editor they would be invisible AND unpickable. Add translucent
+   *  footprint proxies so they can be seen, clicked and transformed. */
+  private addSkipVisualProxies(): void {
+    for (const pl of this.state.stage.placements) {
+      if (pl.hidden || pl.prefab === '__group__') continue;
+      const def = PREFAB_MAP.get(pl.prefab);
+      if (!def?.skipVisual) continue;
+      const [w, h, d] = def.size;
+      const proxy = new THREE.Mesh(
+        new THREE.BoxGeometry(w * pl.scale[0], h * pl.scale[1], d * pl.scale[2]),
+        new THREE.MeshBasicMaterial({
+          color: pl.color ?? 0x8fb8ff, transparent: true, opacity: 0.3,
+          depthWrite: false, side: THREE.DoubleSide,
+        }),
+      );
+      proxy.position.set(pl.pos[0], pl.pos[1] + (h * pl.scale[1]) / 2, pl.pos[2]);
+      proxy.rotation.y = pl.rotY;
+      proxy.userData.sePlacementId = pl.id;
+      this.levelRoot.add(proxy);
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(proxy.geometry),
+        new THREE.LineBasicMaterial({ color: pl.color ?? 0x8fb8ff, transparent: true, opacity: 0.9 }),
+      );
+      edges.position.copy(proxy.position);
+      edges.rotation.y = pl.rotY;
+      edges.userData.sePlacementId = pl.id;
+      this.levelRoot.add(edges);
+    }
   }
 
   private setupEnvironment(): void {
@@ -378,12 +479,13 @@ export class StageEditor {
       return;
     }
     if (e.button !== 0) return;
-    // placement mode?
-    if (this.state.activePrefab) {
-      const hit = this.groundHit(e);
-      if (hit) { this.placeAt(hit.point, e); this.drag = { kind: 'place', startX: x, startY: y, moved: false }; return; }
+    // PLACE mode: arm a placement drag — the part drops on release so a
+    // click places exactly once (pointerdown+pointerup used to double-place).
+    if (this.mode === 'place' && this.state.activePrefab) {
+      this.drag = { kind: 'place', startX: x, startY: y, moved: false };
+      return;
     }
-    // select?
+    // pick object under cursor (all non-place modes)
     const hitObj = this.pickObject(e);
     if (hitObj) {
       if (e.shiftKey) {
@@ -391,25 +493,60 @@ export class StageEditor {
       } else if (!this.state.selected.has(hitObj)) {
         this.state.selected = new Set([hitObj]);
       }
-      const g = this.groundHit(e);
-      this.drag = { kind: 'move', startX: x, startY: y, moved: false, grab: g?.point.clone() };
       this.refreshSelection();
+    } else if (!e.shiftKey && this.mode === 'select') {
+      // transform modes keep the selection on empty-space clicks so an
+      // in-progress adjustment doesn't lose its target
+      this.state.selected.clear();
+      this.refreshSelection();
+    }
+    const g = this.groundHit(e);
+    if (this.mode === 'move' && this.state.selected.size && g) {
+      this.drag = { kind: 'move', startX: x, startY: y, moved: false, grab: g.point.clone(), undoPushed: false };
       return;
     }
-    if (!e.shiftKey) { this.state.selected.clear(); this.refreshSelection(); }
+    if (this.mode === 'rotate' && this.state.selected.size) {
+      const baseRot = new Map<string, number>();
+      for (const id of this.state.selected) baseRot.set(id, this.findPlacement(id)?.rotY ?? 0);
+      this.drag = { kind: 'rotate', startX: x, startY: y, moved: false, baseRot, undoPushed: false };
+      return;
+    }
+    if (this.mode === 'scale' && this.state.selected.size) {
+      const baseScale = new Map<string, [number, number, number]>();
+      for (const id of this.state.selected) {
+        const p = this.findPlacement(id);
+        baseScale.set(id, p ? ([...p.scale] as [number, number, number]) : [1, 1, 1]);
+      }
+      this.drag = { kind: 'scale', startX: x, startY: y, moved: false, baseScale, undoPushed: false };
+      return;
+    }
+    // select mode: a drag that starts on an object moves it
+    if (this.mode === 'select' && hitObj && g) {
+      this.drag = { kind: 'move', startX: x, startY: y, moved: false, grab: g.point.clone(), undoPushed: false };
+      return;
+    }
     this.drag = { kind: 'orbit', startX: x, startY: y, moved: false };
   };
 
   private onPointerMove = (e: PointerEvent): void => {
     const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
-    if (this.state.activePrefab && !this.drag) {
+    if (this.mode === 'place' && this.state.activePrefab && !this.drag) {
       const hit = this.groundHit(e);
       this.moveGhost(hit?.point ?? null, this.snapStep(e));
     }
     if (!this.drag) return;
     const dx = x - this.drag.startX, dy = y - this.drag.startY;
-    if (Math.abs(dx) + Math.abs(dy) > 3) this.drag.moved = true;
+    if (Math.abs(dx) + Math.abs(dy) > 3) {
+      // snapshot undo BEFORE the first mutation of a transform drag —
+      // pushing on release used to save the already-mutated state
+      if (!this.drag.moved && !this.drag.undoPushed &&
+        (this.drag.kind === 'move' || this.drag.kind === 'rotate' || this.drag.kind === 'scale')) {
+        this.pushUndo();
+        this.drag.undoPushed = true;
+      }
+      this.drag.moved = true;
+    }
     if (this.drag.kind === 'orbit') {
       this.camYaw -= dx * 0.008;
       this.camPitch = Math.min(1.45, Math.max(0.15, this.camPitch + dy * 0.008));
@@ -431,15 +568,29 @@ export class StageEditor {
     } else if (this.drag.kind === 'place') {
       const hit = this.groundHit(e);
       if (hit) { this.moveGhost(hit.point, this.snapStep(e)); }
+    } else if (this.drag.kind === 'rotate' && this.drag.baseRot) {
+      let a = (x - this.drag.startX) * 0.012;
+      if (e.shiftKey) a = Math.round(a / (Math.PI / 12)) * (Math.PI / 12);
+      for (const [id, base] of this.drag.baseRot) {
+        const pl = this.findPlacement(id);
+        if (pl && !pl.locked) pl.rotY = base + a;
+      }
+      this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+    } else if (this.drag.kind === 'scale' && this.drag.baseScale) {
+      const f = Math.min(20, Math.max(0.05, 1 + (this.drag.startY - y) * (e.shiftKey ? 0.002 : 0.008)));
+      for (const [id, base] of this.drag.baseScale) {
+        const pl = this.findPlacement(id);
+        if (pl && !pl.locked) pl.scale = base.map((s) => Math.min(20, Math.max(0.05, s * f))) as [number, number, number];
+      }
+      this.rebuildLevel(); this.refreshSelection(); this.markDirty();
     }
   };
 
   private onPointerUp = (e: PointerEvent): void => {
-    if (this.drag?.kind === 'place' && this.state.activePrefab) {
+    if (this.drag?.kind === 'place' && this.state.activePrefab && !this.drag.moved) {
       const hit = this.groundHit(e);
-      if (hit && !this.drag.moved) this.placeAt(hit.point, e);
+      if (hit) this.placeAt(hit.point, e);
     }
-    if (this.drag?.kind === 'move' && this.drag.moved) this.pushUndo();
     this.drag = null;
   };
 
@@ -462,12 +613,16 @@ export class StageEditor {
     if (ctrl && k === 'c') { e.preventDefault(); this.copySelected(); return; }
     if (ctrl && k === 'v') { e.preventDefault(); this.pasteClipboard(); return; }
     if (e.key === 'Enter' && ctrl) { e.preventDefault(); this.testPlay(); return; }
-    if (k === 'escape') { this.pickPrefab(null); this.state.selected.clear(); this.refreshSelection(); return; }
+    if (k === 'escape') { this.clearPrefab(); this.state.selected.clear(); this.refreshSelection(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { this.deleteSelected(); return; }
+    // mode switches: V/B/G/T/Y or 1-5
+    const modeKey = EDITOR_MODES.find((m) => m.key.toLowerCase() === k)
+      ?? EDITOR_MODES[['1', '2', '3', '4', '5'].indexOf(k) >= 0 ? ['1', '2', '3', '4', '5'].indexOf(k) : -1];
+    if (modeKey) { this.setMode(modeKey.id); return; }
     if (k === 'r') {
-      if (this.state.activePrefab && !this.state.selected.size) {
+      if (this.mode === 'place' && this.state.activePrefab) {
         this.ghostRotY = (this.ghostRotY + (e.shiftKey ? -Math.PI / 8 : Math.PI / 8)) % (Math.PI * 2);
-        this.moveGhost(this.lastGhostPoint, 0.5);
+        this.moveGhost(this.lastGhostPoint, this.snapStep(e));
       } else {
         this.rotateSelected(e.shiftKey ? -Math.PI / 8 : Math.PI / 8);
       }
@@ -475,7 +630,6 @@ export class StageEditor {
     }
     if (k === '[') this.scaleSelected(0.9);
     if (k === ']') this.scaleSelected(1.1);
-    if (k === 'g') this.startMoveMode();
     if (k === 'f') this.focusSelected();
   };
   private onKeyUp = (e: KeyboardEvent): void => { this.keys.delete(e.key.toLowerCase()); };
@@ -587,8 +741,8 @@ export class StageEditor {
     this.markDirty();
   }
 
-  private rotateSelected(a: number): void {
-    this.pushUndo();
+  private rotateSelected(a: number, recordUndo = true): void {
+    if (recordUndo) this.pushUndo();
     for (const id of this.state.selected) {
       const pl = this.findPlacement(id);
       if (pl && !pl.locked) pl.rotY = Math.round((pl.rotY + a) * 1000) / 1000;
@@ -666,8 +820,7 @@ export class StageEditor {
   }
 
   private startMoveMode(): void {
-    // G = free move already handled by drag; here: nudge selected with arrows
-    this.hooks.toast('DRAG SELECTED OBJECTS TO MOVE · SHIFT = SNAP');
+    this.setMode('move');
   }
 
   private focusSelected(): void {
@@ -833,18 +986,32 @@ export class StageEditor {
     if (this.ghost) { this.scene.remove(this.ghost); this.ghost = null; }
     if (!this.state.activePrefab) return;
     const def = PREFAB_MAP.get(this.state.activePrefab);
-    if (!def || def.skipVisual) return;
+    if (!def) return;
     const g = new THREE.Group();
-    try { def.build(g, this.mats, { id: 'ghost', prefab: def.id, pos: [0, 0, 0], rotY: 0, scale: [1, 1, 1] }); } catch { /* ignore */ }
-    g.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (mesh.isMesh || (mesh as unknown as THREE.LineSegments).isLineSegments) {
-        const mat = this.ghostMat.clone();
-        mat.color.setHex(GHOST_OK);
-        mesh.material = mat;
-        mesh.castShadow = false; mesh.receiveShadow = false;
-      }
-    });
+    if (def.skipVisual) {
+      // magnetic/gimmick prefabs have no editor visual — show a footprint ghost
+      const [w, h, d] = def.size;
+      const proxy = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), this.ghostMat);
+      proxy.position.y = h / 2;
+      g.add(proxy);
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(proxy.geometry),
+        new THREE.LineBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.9 }),
+      );
+      edges.position.copy(proxy.position);
+      g.add(edges);
+    } else {
+      try { def.build(g, this.mats, { id: 'ghost', prefab: def.id, pos: [0, 0, 0], rotY: 0, scale: [1, 1, 1] }); } catch { /* ignore */ }
+      g.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (mesh.isMesh || (mesh as unknown as THREE.LineSegments).isLineSegments) {
+          const mat = this.ghostMat.clone();
+          mat.color.setHex(GHOST_OK);
+          mesh.material = mat;
+          mesh.castShadow = false; mesh.receiveShadow = false;
+        }
+      });
+    }
     this.ghost = g;
     this.scene.add(g);
   }
@@ -854,8 +1021,9 @@ export class StageEditor {
     const def = PREFAB_MAP.get(this.state.activePrefab);
     if (!point) { this.ghost.visible = false; return; }
     this.ghost.visible = true;
-    this.lastGhostPoint = point.clone();
-    this.ghost.position.set(this.snapTo(point.x, step), point.y, this.snapTo(point.z, step));
+    const px = this.snapTo(point.x, step), pz = this.snapTo(point.z, step);
+    this.lastGhostPoint = new THREE.Vector3(px, point.y, pz);
+    this.ghost.position.copy(this.lastGhostPoint);
     this.ghost.rotation.y = this.ghostRotY;
     // validity tint: inside bounds?
     const b = this.state.stage.bounds;
@@ -1097,9 +1265,19 @@ export class StageEditor {
     if (this.keys.has('arrowdown')) move.sub(fwd);
     if (this.keys.has('arrowleft')) move.sub(right);
     if (this.keys.has('arrowright')) move.add(right);
-    if (this.keys.has('q')) { this.rotateSelected(dt * 1.2); nudged = true; }
-    if (this.keys.has('e')) { this.rotateSelected(-dt * 1.2); nudged = true; }
+    const placing = this.mode === 'place' && this.state.activePrefab;
+    if (this.keys.has('q')) {
+      if (placing) { this.ghostRotY = (this.ghostRotY + dt * 1.2) % (Math.PI * 2); this.moveGhost(this.lastGhostPoint, 0); }
+      else { this.rotateSelected(dt * 1.2, false); nudged = true; }
+    }
+    if (this.keys.has('e')) {
+      if (placing) { this.ghostRotY = (this.ghostRotY - dt * 1.2) % (Math.PI * 2); this.moveGhost(this.lastGhostPoint, 0); }
+      else { this.rotateSelected(-dt * 1.2, false); nudged = true; }
+    }
     if (move.lengthSq() > 0) { move.normalize().multiplyScalar(sp2); this.moveSelected(move, this.keys.has('shift')); nudged = true; }
+    // one undo point per key-hold, not per frame
+    if (nudged && !this._nudgeDown) this.pushUndo();
+    this._nudgeDown = nudged;
     if (nudged) this.markDirty();
     // ghost pulse
     // ghost rotation is driven by ghostRotY (R key), not auto-spin

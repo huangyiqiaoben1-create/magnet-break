@@ -139,6 +139,7 @@ export function buildCustomStage(
           baked.rotation.set(0, 0, 0);
           baked.scale.set(1, 1, 1);
           baked.userData.mbStatic = true;
+          baked.userData.sePlacementId = pl.id;
           if (pl.color !== undefined && mesh.isMesh) {
             const src = (baked as THREE.Mesh).material as THREE.Material;
             const tinted = src.clone();
