@@ -60,7 +60,7 @@ const SORTS: { id: MapSort; label: string }[] = [
 ];
 
 const CSS = `
-.mbnet{position:fixed;inset:0;z-index:60;background:radial-gradient(120% 100% at 50% 0%,#0a1226 0%,#05070f 70%);color:#dfe9f5;font-family:inherit;display:flex;flex-direction:column;overflow:hidden;}
+.mbnet{position:fixed;inset:0;z-index:60;pointer-events:auto;background:radial-gradient(120% 100% at 50% 0%,#0a1226 0%,#05070f 70%);color:#dfe9f5;font-family:inherit;display:flex;flex-direction:column;overflow:hidden;}
 .mbnet *{box-sizing:border-box;}
 .mbnet-head{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid rgba(47,230,255,.15);background:rgba(8,14,28,.7);flex-wrap:wrap;}
 .mbnet-title{font-size:15px;letter-spacing:3px;color:#4dffa8;font-weight:700;margin-right:8px;}
