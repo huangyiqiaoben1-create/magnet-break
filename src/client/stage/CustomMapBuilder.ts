@@ -15,6 +15,7 @@ import type {
 import type { MapTheme } from '../maps/MapBuilder';
 import { MapBuilder } from '../maps/MapBuilder';
 import { prefabById, type ColliderPart, type GameplayContribution } from './prefabs';
+import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { CustomStageDefinition } from '../../shared/stage';
 
 export interface CustomBuildOutput {
