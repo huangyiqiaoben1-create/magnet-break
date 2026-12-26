@@ -718,6 +718,23 @@ export class StageEditor {
     } else if (this.drag.kind === 'railpoint') {
       const rp = this.state.stage.railPaths?.find((r) => r.id === this.drag!.railPathId);
       if (!rp || this.drag.railPointIdx === undefined || this.drag.railPointIdx >= rp.points.length) return;
+      const idx = this.drag.railPointIdx;
+      const cur = rp.points[idx];
+      const floorLo = this.state.stage.floorY - 10, floorHi = this.state.stage.floorY + 60;
+      const commit = (p: THREE.Vector3): void => {
+        // endpoint magnet: snap onto a foreign path's endpoint so junctions
+        // connect visually AND functionally (resolveRailLinks needs <3m).
+        // A linked point keeps the exact endpoint coords — grid snap would
+        // pull it off and break the visual coincidence.
+        const linked = this.magnetRailEndpoint(rp, idx, p);
+        const step = this.snapStep(e);
+        rp.points[idx] = linked
+          ? [linked.x, linked.y, linked.z]
+          : [this.snapTo(p.x, step), this.snapTo(p.y, step), this.snapTo(p.z, step)];
+        this.refreshRailPathVisual(rp.id);
+        this.refreshRailHandles();
+        this.markDirty();
+      };
       // Alt+drag = free screen-space move (ray ∩ view plane through the grab
       // point) so control points can be lifted into the air precisely.
       if (e.altKey && this.drag.grab) {
@@ -731,23 +748,35 @@ export class StageEditor {
         const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, this.drag.grab);
         const hitP = new THREE.Vector3();
         if (this.raycaster.ray.intersectPlane(plane, hitP)) {
-          const step = this.snapStep(e);
-          rp.points[this.drag.railPointIdx] = [
-            this.snapTo(hitP.x, step), hitP.y, this.snapTo(hitP.z, step),
-          ];
-          this.refreshRailPathVisual(rp.id);
-          this.refreshRailHandles();
-          this.markDirty();
+          hitP.y = Math.min(floorHi, Math.max(floorLo, hitP.y));
+          commit(hitP);
         }
         return;
       }
-      const hit = this.groundHit(e);
-      if (hit) {
-        const step = this.snapStep(e);
-        rp.points[this.drag.railPointIdx] = [this.snapTo(hit.point.x, step), hit.point.y, this.snapTo(hit.point.z, step)];
-        this.refreshRailPathVisual(rp.id);
-        this.refreshRailHandles();
-        this.markDirty();
+      // Shift+drag = vertical-only height adjust (drag up/down on screen)
+      if (e.shiftKey && this.drag.grab) {
+        const ny = Math.min(floorHi, Math.max(floorLo,
+          this.drag.grab.y + (this.drag.startY - y) * this.camDist * 0.00035));
+        commit(new THREE.Vector3(cur[0], ny, cur[2]));
+        return;
+      }
+      // default drag = horizontal move on the plane at the point's OWN height —
+      // air control points keep their altitude instead of snapping to the floor
+      {
+        const rect = this.canvas.getBoundingClientRect();
+        const ndc = new THREE.Vector2(
+          ((e.clientX - rect.left) / rect.width) * 2 - 1,
+          -((e.clientY - rect.top) / rect.height) * 2 + 1,
+        );
+        this.raycaster.setFromCamera(ndc, this.camera);
+        const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.drag.grab!.y);
+        const hitP = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(plane, hitP)) {
+          hitP.y = this.drag.grab!.y;
+          hitP.x = Math.min(this.state.stage.bounds.maxX + 6, Math.max(this.state.stage.bounds.minX - 6, hitP.x));
+          hitP.z = Math.min(this.state.stage.bounds.maxZ + 6, Math.max(this.state.stage.bounds.minZ - 6, hitP.z));
+          commit(hitP);
+        }
       }
     } else if (this.drag.kind === 'railpath' && this.drag.grab) {
       const hit = this.groundHit(e);
@@ -806,12 +835,16 @@ export class StageEditor {
     if (ctrl && k === 'g') { e.preventDefault(); e.shiftKey ? this.ungroupSelected() : this.groupSelected(); return; }
     if (ctrl && k === 'c') { e.preventDefault(); this.copySelected(); return; }
     if (ctrl && k === 'v') { e.preventDefault(); this.pasteClipboard(); return; }
-    // RAIL mode: PageUp/PageDown (or Q/E) set the air-build height for Alt+click points
+    // RAIL mode: PageUp/PageDown (or Q/E) set the air-build height for Alt+click
+    // points — or nudge the Y of a control point being dragged right now.
     if (this.mode === 'rail' && (e.key === 'PageUp' || e.key === 'PageDown' || k === 'q' || k === 'e')) {
       e.preventDefault();
       const up = e.key === 'PageUp' || k === 'e';
       const down = e.key === 'PageDown' || k === 'q';
-      if (up !== down) this.adjustAirY(up ? 1 : -1, e.shiftKey);
+      if (up !== down) {
+        const dir = (up ? 1 : -1) as 1 | -1;
+        if (!this.nudgeRailPointY(dir, e.shiftKey)) this.adjustAirY(dir, e.shiftKey);
+      }
       return;
     }
     if (e.key === 'Enter' && !ctrl && this.mode === 'rail' && this.railDraft) { e.preventDefault(); this.finishRailDraft(); return; }
@@ -1232,11 +1265,21 @@ export class StageEditor {
       this.hooks.toast('RAIL NEEDS AT LEAST 2 POINTS');
       return;
     }
+    // editing keeps the original path's gameplay/visual props
+    const base = d.editingId && this._railEditBackup ? this._railEditBackup : null;
     // a fresh path pushes its own undo; an edited path already pushed one
     // when editRailPath() removed the original
     if (!d.editingId) this.pushUndo();
-    // editing keeps the original path's gameplay/visual props
-    const base = d.editingId && this._railEditBackup ? this._railEditBackup : null;
+    // endpoint magnet on commit: a drawn path whose start/end lands near a
+    // foreign endpoint snaps onto it → guaranteed visual + functional link
+    if (!base?.closed) {
+      for (const i of [0, pts.length - 1]) {
+        if (i < 0 || i >= pts.length) continue;
+        const v = new THREE.Vector3(pts[i][0], pts[i][1], pts[i][2]);
+        const link = this.nearestForeignRailEndpoint(d.editingId ?? undefined, v, 1.5);
+        if (link) pts[i] = [link.x, link.y, link.z] as [number, number, number];
+      }
+    }
     const def: RailPathDef = { ...(base ?? {}), id: d.editingId ?? newPlacementId(), points: pts };
     this._railEditBackup = null;
     this.railPaths().push(def);
@@ -1283,6 +1326,46 @@ export class StageEditor {
     this.rebuildLevel();
     this.refreshAll();
     this.hooks.toast('EDITING RAIL — CLICK POINTS · ENTER/RMB DONE · ESC CANCEL');
+  }
+
+  /** If control point `idx` of `rp` is an endpoint near another path's
+   *  endpoint, return that endpoint's exact position (junction magnet).
+   *  Returns null when no link applies. */
+  private magnetRailEndpoint(rp: RailPathDef, idx: number, p: THREE.Vector3): THREE.Vector3 | null {
+    const last = rp.points.length - 1;
+    if (rp.closed || (idx !== 0 && idx !== last)) return null;
+    return this.nearestForeignRailEndpoint(rp.id, p, 1.5);
+  }
+
+  /** Nearest first/last control point of any OTHER rail path within `maxDist`. */
+  private nearestForeignRailEndpoint(excludeId: string | undefined, p: THREE.Vector3, maxDist: number): THREE.Vector3 | null {
+    let best: THREE.Vector3 | null = null;
+    let bestD = maxDist;
+    for (const other of this.railPaths()) {
+      if (other.id === excludeId || other.closed || other.points.length < 2) continue;
+      for (const end of [other.points[0], other.points[other.points.length - 1]]) {
+        const v = new THREE.Vector3(end[0], end[1], end[2]);
+        const d = v.distanceTo(p);
+        if (d < bestD) { bestD = d; best = v; }
+      }
+    }
+    return best;
+  }
+
+  /** Q/E/PgUp/PgDn while a rail-point drag is active → adjust THAT point's Y. */
+  private nudgeRailPointY(dir: 1 | -1, fine: boolean): boolean {
+    const d = this.drag;
+    if (d?.kind !== 'railpoint' || d.railPathId === undefined || d.railPointIdx === undefined) return false;
+    const rp = this.state.stage.railPaths?.find((r) => r.id === d.railPathId);
+    if (!rp || d.railPointIdx >= rp.points.length) return false;
+    const lo = this.state.stage.floorY - 10, hi = this.state.stage.floorY + 60;
+    const step = fine ? 0.25 : 0.5;
+    const p = rp.points[d.railPointIdx];
+    rp.points[d.railPointIdx] = [p[0], Math.min(hi, Math.max(lo, p[1] + dir * step)), p[2]];
+    this.refreshRailPathVisual(rp.id);
+    this.refreshRailHandles();
+    this.markDirty();
+    return true;
   }
 
   /** Raycast for rail control-point handles (only present while a path is selected). */
@@ -1341,6 +1424,7 @@ export class StageEditor {
     if (this.railHandles) {
       this.scene.remove(this.railHandles);
       this.railHandles.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); });
+      (this.railHandles.userData._materials as THREE.Material[] | undefined)?.forEach((m) => m.dispose());
       this.railHandles = null;
     }
     if (!this.selectedRailPath) return;
@@ -1349,8 +1433,12 @@ export class StageEditor {
     const g = new THREE.Group();
     const geo = new THREE.SphereGeometry(0.45, 10, 8);
     const mat = new THREE.MeshBasicMaterial({ color: GHOST_SEL, transparent: true, opacity: 0.9, depthTest: false });
+    // endpoints that sit on another path's endpoint glow gold — junction link
+    const linkedMat = new THREE.MeshBasicMaterial({ color: 0xffc94d, transparent: true, opacity: 0.95, depthTest: false });
+    const lastIdx = rp.points.length - 1;
     rp.points.forEach((p, i) => {
-      const m = new THREE.Mesh(geo, mat);
+      const isEnd = !rp.closed && (i === 0 || i === lastIdx);
+      const m = new THREE.Mesh(geo, isEnd && this.railEndpointLinked(rp, i) ? linkedMat : mat);
       m.position.set(p[0], p[1], p[2]);
       m.userData.seRailPathId = rp.id;
       m.userData.seRailPointIdx = i;
@@ -1359,6 +1447,23 @@ export class StageEditor {
     });
     this.railHandles = g;
     this.scene.add(g);
+    g.userData._materials = [mat, linkedMat];
+  }
+
+  /** True when endpoint `idx` of `rp` coincides with a foreign path endpoint
+   *  (i.e. resolveRailLinks will connect them). */
+  private railEndpointLinked(rp: RailPathDef, idx: number): boolean {
+    const p = rp.points[idx];
+    if (!p) return false;
+    const v = new THREE.Vector3(p[0], p[1], p[2]);
+    for (const other of this.railPaths()) {
+      if (other.id === rp.id || other.closed || other.points.length < 2) continue;
+      for (const end of [other.points[0], other.points[other.points.length - 1]]) {
+        const w = new THREE.Vector3(end[0], end[1], end[2]);
+        if (w.distanceTo(v) < 0.75) return true;
+      }
+    }
+    return false;
   }
 
   private deleteRailPath(): void {
@@ -1617,7 +1722,7 @@ export class StageEditor {
         <label style="font-size:9px;color:#7d93ad;display:flex;gap:4px;align-items:center;"><input data-rp="closed" type="checkbox" ${rp.closed ? 'checked' : ''}/> LOOP</label>
         <label style="font-size:9px;color:#7d93ad;display:flex;gap:4px;align-items:center;"><input data-rp="reverse" type="checkbox" ${rp.reverse ? 'checked' : ''}/> REVERSE</label>
       </div>
-      <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">DRAG POINT HANDLES TO RESHAPE (ALT+DRAG = FREE AIR MOVE) · DRAG TUBE TO MOVE · EDIT PTS: CLICK NEAR A POINT TO DELETE IT · PGUP/PGDN = AIR HEIGHT · ENTER/RMB DONE</div>`;
+      <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">DRAG POINT = MOVE (KEEPS HEIGHT) · SHIFT+DRAG = HEIGHT · ALT+DRAG = FREE 3D · Q/E/PgUP/PGDN = POINT HEIGHT · ENDPOINTS NEAR OTHER RAILS AUTO-LINK (GOLD) · DRAG TUBE TO MOVE · EDIT PTS: CLICK NEAR A POINT TO DELETE IT · ENTER/RMB DONE</div>`;
     this.propEl.appendChild(wrap);
     wrap.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
       const a = (b as HTMLElement).dataset.a;
