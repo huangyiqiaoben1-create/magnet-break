@@ -155,6 +155,18 @@ export interface CustomStageDefinition {
   thumbnail?: string;
   /** FNV-1a checksum of canonical placements JSON. */
   checksum?: string;
+  /** COMMUNITY MAP NETWORK provenance: set when this stage was downloaded
+   *  or remixed from a published community map. The original is never
+   *  modified — this is attribution metadata only. */
+  origin?: {
+    mapId: string;
+    code: string;
+    author: string;
+    title: string;
+    version: number;
+    downloadedAt: number;
+    localModified: boolean;
+  };
 }
 
 // ---- helpers ----------------------------------------------------------------
@@ -332,6 +344,18 @@ export function parseStage(raw: unknown): CustomStageDefinition | null {
   if (typeof s.theme === 'string' && s.theme.length <= 32) stage.theme = s.theme;
   if (typeof s.thumbnail === 'string' && s.thumbnail.startsWith('data:image/jpeg')) stage.thumbnail = s.thumbnail.slice(0, 400_000);
   if (typeof s.checksum === 'string') stage.checksum = s.checksum;
+  const o = s.origin as Record<string, unknown> | undefined;
+  if (o && typeof o === 'object'
+    && typeof o.mapId === 'string' && typeof o.code === 'string'
+    && typeof o.author === 'string' && typeof o.title === 'string'
+    && isNum(o.version) && isNum(o.downloadedAt)) {
+    stage.origin = {
+      mapId: o.mapId.slice(0, 80), code: o.code.slice(0, 16),
+      author: o.author.slice(0, 40), title: o.title.slice(0, 60),
+      version: Math.floor(o.version), downloadedAt: o.downloadedAt,
+      localModified: o.localModified === true,
+    };
+  }
   return stage;
 }
 

@@ -81,6 +81,8 @@ export interface UIActions {
   onWildshiftLaunch?(): void;
   /** STAGE CREATOR: open the user stage editor. */
   onStageCreator?(): void;
+  /** COMMUNITY MAP NETWORK: browse/publish/download/remix user stages. */
+  onMapNetwork?(): void;
   /** True while inside a STAGE CREATOR test-play match. */
   isStageEditorTest?: boolean;
   /** STAGE CREATOR: leave a test-play match and reopen the editor. */
@@ -568,6 +570,7 @@ export class UIManager {
       this.btn('WILDSHIFT', 'btn-secondary btn-wild', () => this.enterWildshiftHub(), 'OPEN WORLD — VAELORA · THE LIVING FIELD'),
       this.btn('BATTLE ROYALE', 'btn-secondary btn-br', () => this.enterBattleRoyale(), 'ONLINE ONLY — LAST ONE STANDING · UP TO 99'),
       this.btn('STAGE CREATOR', 'btn-secondary btn-stage', () => this.actions.onStageCreator?.(), 'BUILD YOUR OWN ARENA — 80+ PARTS · ONLINE READY'),
+      this.btn('MAP NETWORK', 'btn-secondary', () => this.actions.onMapNetwork?.(), 'COMMUNITY MAPS — PUBLISH · SHARE CODES · REMIX'),
       this.btn(this.uiT('nav.loadout'), 'btn-secondary', () => this.show('loadout'), 'ASSAULT / TACTICAL / ABILITY'),
       this.btn(this.uiT('nav.operator'), 'btn-ghost', () => this.show('collection'), 'カスタマイズ・実績・統計'),
       this.btn('ACCOUNT', 'btn-ghost', () => this.show('account'), 'メール連携・クラウドセーブ・特典'),

@@ -19,6 +19,7 @@ import { accountApi } from './net/Account';
 import type { NetLoadout, NetPracticePose, OnlineStartMsg } from '../shared/net';
 import { Hud } from './ui/Hud';
 import { StageEditor } from './stage/StageEditor';
+import { MapNetwork } from './ui/MapNetwork';
 import type { CustomStageDefinition } from '../shared/stage';
 import { LabOverlay } from './ui/LabOverlay';
 import { UIManager, type UIActions, type MenuScreen } from './ui/UIManager';
@@ -125,6 +126,7 @@ export class Game implements UIActions {
   mode: GameMode = 'boot';
   private stageEditor: StageEditor | null = null;
   private stageTestStage: CustomStageDefinition | null = null;
+  private mapNetwork: MapNetwork | null = null;
   lastConfig: MatchConfig | null = null;
   audioStarted = false;
 
@@ -1268,10 +1270,37 @@ export class Game implements UIActions {
       onTestPlay: (s) => this.testCustomStage(s, 'sandbox'),
       onAiTest: (s) => this.testCustomStage(s, 'taiman'),
       onExit: () => this.closeStageEditor(),
+      onNetwork: () => this.openMapNetwork(),
       toast: (m) => toast(this.uiRoot, m, 'info'),
     });
     this.stageEditor = ed;
     void ed.open(stage ?? null);
+  }
+
+  // ---- COMMUNITY MAP NETWORK -------------------------------------------------
+
+  onMapNetwork(): void {
+    this.openMapNetwork();
+  }
+
+  /** Open the map-network overlay. Safe to call from menu or inside the editor —
+   *  it floats above whatever is currently shown and returns to it on close. */
+  openMapNetwork(): void {
+    if (this.mapNetwork) return;
+    const net = new MapNetwork(this.uiRoot, {
+      onPlayStage: (s) => {
+        this.mapNetwork = null;
+        this.testCustomStage(s, 'sandbox');
+      },
+      onEditStage: (s) => {
+        this.mapNetwork = null;
+        this.closeStageEditor();
+        this.openStageEditor(s);
+      },
+      onExit: () => { this.mapNetwork = null; },
+      toast: (m) => toast(this.uiRoot, m, 'info'),
+    });
+    this.mapNetwork = net;
   }
 
   closeStageEditor(): void {

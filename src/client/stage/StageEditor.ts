@@ -27,6 +27,8 @@ export interface StageEditorHooks {
   onAiTest(stage: CustomStageDefinition): void;
   /** Return to menu / online lobby. */
   onExit(): void;
+  /** Open the COMMUNITY MAP NETWORK overlay (browse/publish/download/remix). */
+  onNetwork?(): void;
   toast(msg: string): void;
 }
 
@@ -224,6 +226,7 @@ export class StageEditor {
         <div class="se-count" style="font-size:11px;color:#9fb4cc;letter-spacing:1px;"></div>
         <div style="flex:1"></div>
         <button class="se-btn se-lib" style="${btnCss}">LIBRARY</button>
+        <button class="se-btn se-net" style="${btnCss};border-color:rgba(47,230,255,.6);color:#7fd8ff;">NETWORK</button>
         <button class="se-btn se-test" style="${btnCss};border-color:rgba(77,255,168,.6);color:#4dffa8;">TEST PLAY</button>
         <button class="se-btn se-aitest" style="${btnCss};border-color:rgba(180,107,255,.6);color:#b46bff;">AI TEST</button>
         <button class="se-btn se-save" style="${btnCss};border-color:rgba(255,201,77,.6);color:#ffc94d;">SAVE</button>
@@ -264,6 +267,7 @@ export class StageEditor {
       this.state.stage.name = (this.el.name as HTMLInputElement).value || 'UNTITLED STAGE';
       this.markDirty();
     });
+    root.querySelector('.se-net')!.addEventListener('click', () => this.hooks.onNetwork?.());
     root.querySelector('.se-test')!.addEventListener('click', () => this.testPlay());
     root.querySelector('.se-aitest')!.addEventListener('click', () => this.aiTest());
     root.querySelector('.se-save')!.addEventListener('click', () => void this.save());

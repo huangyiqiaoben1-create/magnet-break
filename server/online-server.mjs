@@ -111,8 +111,8 @@ const DATA_FILE = path.join(DATA_DIR, 'store.json');
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 const SAVE_MAX_BYTES = 900 * 1024;
 
-/** @type {{ accounts: Object<string, any>, sessions: Object<string, string>, feedback: any[] }} */
-let store = { accounts: {}, sessions: {}, feedback: [] };
+/** @type {{ accounts: Object<string, any>, sessions: Object<string, string>, feedback: any[], maps: Object<string, any> }} */
+let store = { accounts: {}, sessions: {}, feedback: [], maps: {} };
 try {
   if (fs.existsSync(DATA_FILE)) store = { ...store, ...JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) };
 } catch (err) {
@@ -337,7 +337,379 @@ async function handleApi(req, res, pathname) {
     return jsonRes(res, 200, { ok: true, reward: rw });
   }
 
+  // =========================================================================
+  // COMMUNITY MAP NETWORK — publish / code lookup / community / versions
+  // =========================================================================
+  // Map docs live in store.maps[id]. Stage payloads are treated as untrusted
+  // data: structural validation only, never executed. mapCode is separate
+  // from the internal id and is the only public handle.
+  const MAP_CATEGORIES = ['combat', 'exploration', 'race', 'parkour', 'puzzle', 'destruction', 'sandbox', 'survival', 'horror', 'party', 'experimental', 'other'];
+  const MAP_VIS = ['public', 'unlisted', 'private'];
+  const MAP_REMIX = ['allow', 'download', 'private'];
+  const MAP_SORTS = ['newest', 'updated', 'popular', 'downloaded', 'trending', 'remixed'];
+  const MAX_MAP_STAGE_BYTES = 800 * 1024;
+  const MAP_PUBLISH_PER_HOUR = 30;
+
+  const normMapCode = (v) => {
+    const s = String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const m = s.match(/^MB([A-Z2-9]{8})$/);
+    return m ? `MB-${m[1]}` : null;
+  };
+  const genMapCode = () => {
+    for (let i = 0; i < 50; i++) {
+      let c = 'MB-';
+      for (let j = 0; j < 8; j++) c += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
+      if (!Object.values(store.maps).some((m) => m.code === c)) return c;
+    }
+    return null;
+  };
+  const findMapByCode = (code) => {
+    const c = normMapCode(code);
+    if (!c) return { error: 'BAD CODE' };
+    const m = Object.values(store.maps).find((x) => x.code === c);
+    return m ? { map: m } : { error: 'NOT FOUND' };
+  };
+  /** Visibility gate: private maps are owner-only; unlisted need the code. */
+  const mapVisibleTo = (m, acc) => {
+    if (m.visibility === 'public') return true;
+    if (m.visibility === 'unlisted') return true; // code itself is the capability
+    return !!acc && acc.uid === m.uid;
+  };
+  const mapView = (m, acc) => ({
+    id: m.id,
+    code: m.code,
+    title: m.title,
+    description: m.description,
+    category: m.category,
+    tags: m.tags,
+    visibility: m.visibility,
+    remix: m.remix,
+    creator: m.creator,
+    creatorUid: m.uid,
+    isOwn: !!acc && acc.uid === m.uid,
+    version: m.currentVersion,
+    versionCount: Object.keys(m.versions).length,
+    downloads: m.downloaders ? Object.keys(m.downloaders).length : 0,
+    favorites: m.favorites ? Object.keys(m.favorites).length : 0,
+    publishedAt: m.publishedAt,
+    updatedAt: m.updatedAt,
+    thumbnail: m.thumbnail ?? null,
+    source: m.source ?? null,
+    reports: m.reports?.length ?? 0,
+    objectCount: m.objectCount ?? 0,
+    railCount: m.railCount ?? 0,
+    bytes: m.bytes ?? 0,
+  });
+  const validateStageData = (st) => {
+    if (!st || typeof st !== 'object' || Array.isArray(st)) return 'STAGE NOT AN OBJECT';
+    const pl = st.placements;
+    if (!Array.isArray(pl) || pl.length < 1 || pl.length > 250) return 'PLACEMENTS MUST BE 1-250';
+    const rp = st.railPaths ?? [];
+    if (!Array.isArray(rp) || rp.length > 16) return 'TOO MANY RAIL PATHS';
+    let railPts = 0;
+    for (const r of rp) {
+      if (!r || !Array.isArray(r.points) || r.points.length < 2 || r.points.length > 64) return 'RAIL PATH NEEDS 2-64 POINTS';
+      railPts += r.points.length;
+      for (const p of r.points) {
+        if (!Array.isArray(p) || p.length !== 3 || p.some((v) => typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 2000)) return 'BAD RAIL POINT';
+      }
+    }
+    if (railPts > 512) return 'TOO MANY RAIL POINTS';
+    const b = st.bounds;
+    if (!b || typeof b !== 'object') return 'BOUNDS REQUIRED';
+    for (const k of ['minX', 'maxX', 'minZ', 'maxZ']) {
+      if (typeof b[k] !== 'number' || !Number.isFinite(b[k])) return 'BAD BOUNDS';
+    }
+    if (!(b.maxX > b.minX) || !(b.maxZ > b.minZ) || b.maxX - b.minX > 400 || b.maxZ - b.minZ > 400) return 'BOUNDS OUT OF RANGE';
+    if (typeof st.floorY !== 'number' || !Number.isFinite(st.floorY) || Math.abs(st.floorY) > 200) return 'BAD FLOOR';
+    if (st.schemaVersion !== undefined && st.schemaVersion !== 1) return 'UNSUPPORTED SCHEMA';
+    for (const p of pl) {
+      if (!p || typeof p !== 'object' || typeof p.prefab !== 'string' || p.prefab.length > 40) return 'BAD PLACEMENT';
+      const pos = p.pos;
+      if (!Array.isArray(pos) || pos.length !== 3 || pos.some((v) => typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 2000)) return 'BAD POSITION';
+      const sc = p.scale;
+      if (sc !== undefined && (!Array.isArray(sc) || sc.length !== 3 || sc.some((v) => typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v > 20))) return 'BAD SCALE';
+    }
+    return null;
+  };
+  const stageStats = (st) => ({
+    objectCount: Array.isArray(st?.placements) ? st.placements.length : 0,
+    railCount: Array.isArray(st?.railPaths) ? st.railPaths.length : 0,
+    bytes: JSON.stringify(st ?? {}).length,
+  });
+  const publishRateOk = (uid) => {
+    const cutoff = Date.now() - 3600_000;
+    const n = Object.values(store.maps).filter((m) => m.uid === uid && (m.createdAt ?? 0) > cutoff).length;
+    return n < MAP_PUBLISH_PER_HOUR;
+  };
+
+  // ---- community browse ----
+  if (pathname === '/api/community/maps' && req.method === 'GET') {
+    const q = new URL(req.url, 'http://x').searchParams;
+    const sort = MAP_SORTS.includes(q.get('sort')) ? q.get('sort') : 'newest';
+    const category = MAP_CATEGORIES.includes(q.get('category')) ? q.get('category') : null;
+    const query = String(q.get('q') ?? '').trim().toLowerCase().slice(0, 60);
+    const page = Math.max(1, parseInt(q.get('page') ?? '1', 10) || 1);
+    const pageSize = Math.min(24, Math.max(1, parseInt(q.get('pageSize') ?? '12', 10) || 12));
+    let list = Object.values(store.maps).filter((m) => m.visibility === 'public' && !m.deletedAt);
+    if (category) list = list.filter((m) => m.category === category);
+    if (query) {
+      list = list.filter((m) =>
+        m.title.toLowerCase().includes(query) ||
+        m.creator.toLowerCase().includes(query) ||
+        m.code.toLowerCase().includes(query.replace(/[^a-z0-9]/g, '')) ||
+        (m.tags ?? []).some((t) => t.toLowerCase().includes(query)));
+    }
+    const favs = (m) => (m.favorites ? Object.keys(m.favorites).length : 0);
+    const dls = (m) => (m.downloaders ? Object.keys(m.downloaders).length : 0);
+    const score = (m) => dls(m) + favs(m) * 3;
+    list.sort((a, b) => {
+      if (sort === 'popular' || sort === 'trending') return score(b) - score(a) || b.updatedAt - a.updatedAt;
+      if (sort === 'downloaded') return dls(b) - dls(a) || b.updatedAt - a.updatedAt;
+      if (sort === 'updated') return b.updatedAt - a.updatedAt;
+      if (sort === 'remixed') return (b.source ? 1 : 0) - (a.source ? 1 : 0) || b.publishedAt - a.publishedAt;
+      return b.publishedAt - a.publishedAt; // newest
+    });
+    const total = list.length;
+    const items = list.slice((page - 1) * pageSize, page * pageSize).map((m) => mapView(m, authAccount(req)));
+    return jsonRes(res, 200, { ok: true, maps: items, total, page, pageSize });
+  }
+
+  // ---- my maps (all visibilities) ----
+  if (pathname === '/api/maps/mine' && req.method === 'GET') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    const mine = Object.values(store.maps)
+      .filter((m) => m.uid === acc.uid && !m.deletedAt)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((m) => mapView(m, acc));
+    return jsonRes(res, 200, { ok: true, maps: mine });
+  }
+
+  // ---- creator page ----
+  const creatorMatch = pathname.match(/^\/api\/creators\/([^/]+)$/);
+  if (creatorMatch && req.method === 'GET') {
+    const name = decodeURIComponent(creatorMatch[1]).slice(0, 40).toLowerCase();
+    const maps = Object.values(store.maps)
+      .filter((m) => m.visibility === 'public' && !m.deletedAt && m.creator.toLowerCase() === name)
+      .sort((a, b) => b.publishedAt - a.publishedAt)
+      .map((m) => mapView(m, authAccount(req)));
+    const remixes = maps.filter((m) => m.source);
+    return jsonRes(res, 200, { ok: true, creator: name, maps, remixes: remixes.length, totalDownloads: maps.reduce((s, m) => s + m.downloads, 0) });
+  }
+
+  // ---- publish ----
+  if (pathname === '/api/maps' && req.method === 'POST') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'LOGIN REQUIRED TO PUBLISH' });
+    if (!publishRateOk(acc.uid)) return jsonRes(res, 429, { ok: false, msg: 'TOO MANY PUBLISHES — TRY AGAIN LATER' });
+    const body = JSON.parse(await readBody(req) || '{}');
+    const title = String(body.title ?? '').trim().slice(0, 60);
+    const description = String(body.description ?? '').trim().slice(0, 400);
+    const category = MAP_CATEGORIES.includes(body.category) ? body.category : 'other';
+    const tags = Array.isArray(body.tags) ? body.tags.map((t) => String(t).trim().slice(0, 24)).filter(Boolean).slice(0, 8) : [];
+    const visibility = MAP_VIS.includes(body.visibility) ? body.visibility : 'public';
+    const remix = MAP_REMIX.includes(body.remix) ? body.remix : 'allow';
+    if (!title) return jsonRes(res, 400, { ok: false, msg: 'MAP NAME REQUIRED' });
+    const stageJson = JSON.stringify(body.stage ?? {});
+    if (stageJson.length > MAX_MAP_STAGE_BYTES) return jsonRes(res, 413, { ok: false, msg: 'STAGE DATA TOO LARGE' });
+    const stageErr = validateStageData(body.stage);
+    if (stageErr) return jsonRes(res, 400, { ok: false, msg: `INVALID STAGE: ${stageErr}` });
+    // remix / derivative publish: resolve the source map and enforce its permission
+    let source = null;
+    if (body.sourceCode) {
+      const src = findMapByCode(body.sourceCode);
+      if (src.error) return jsonRes(res, 404, { ok: false, msg: 'SOURCE MAP NOT FOUND' });
+      const sm = src.map;
+      if (sm.deletedAt || sm.visibility === 'private') return jsonRes(res, 403, { ok: false, msg: 'SOURCE MAP NOT ACCESSIBLE' });
+      if (sm.remix === 'download') return jsonRes(res, 403, { ok: false, msg: 'SOURCE MAP IS DOWNLOAD-ONLY' });
+      if (sm.remix === 'private' && visibility === 'public') {
+        return jsonRes(res, 403, { ok: false, msg: 'SOURCE MAP ALLOWS PRIVATE REMIXES ONLY' });
+      }
+      const sv = sm.versions[String(body.sourceVersion ?? sm.currentVersion)];
+      source = {
+        mapId: sm.id, code: sm.code, author: sm.creator, title: sm.title,
+        version: sv ? sv.n : sm.currentVersion,
+      };
+    }
+    const code = genMapCode();
+    if (!code) return jsonRes(res, 500, { ok: false, msg: 'CODE ALLOCATION FAILED' });
+    const id = `m${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
+    const stats = stageStats(body.stage);
+    const now = Date.now();
+    const thumbnail = typeof body.stage?.thumbnail === 'string' && body.stage.thumbnail.startsWith('data:image/jpeg')
+      ? body.stage.thumbnail.slice(0, 200_000) : null;
+    const m = {
+      id, code, title, description, category, tags, visibility, remix,
+      uid: acc.uid, creator: acc.name,
+      publishedAt: now, updatedAt: now, createdAt: now,
+      currentVersion: 1,
+      versions: {
+        '1': { n: 1, data: body.stage, changeLog: String(body.changeLog ?? 'INITIAL RELEASE').slice(0, 200), hash: placementsHash(body.stage), createdAt: now },
+      },
+      favorites: {}, downloaders: {}, reports: [],
+      thumbnail,
+      source,
+      ...stats,
+    };
+    store.maps[id] = m;
+    persistStore();
+    log(`map published: ${code} "${title}" by ${acc.name}`);
+    return jsonRes(res, 200, { ok: true, map: mapView(m, acc) });
+  }
+
+  // ---- map by code (details + current stage) ----
+  const codeMatch = pathname.match(/^\/api\/maps\/code\/([^/]+)$/);
+  if (codeMatch && req.method === 'GET') {
+    const acc = authAccount(req);
+    const f = findMapByCode(decodeURIComponent(codeMatch[1]));
+    if (f.error === 'BAD CODE') return jsonRes(res, 400, { ok: false, msg: 'INVALID MAP CODE' });
+    if (f.error) return jsonRes(res, 404, { ok: false, msg: 'MAP CODE NOT FOUND' });
+    const m = f.map;
+    if (m.deletedAt) return jsonRes(res, 404, { ok: false, msg: 'MAP CODE NOT FOUND' });
+    if (!mapVisibleTo(m, acc)) return jsonRes(res, 403, { ok: false, msg: 'ACCESS DENIED' });
+    const ver = m.versions[String(m.currentVersion)];
+    return jsonRes(res, 200, {
+      ok: true,
+      map: mapView(m, acc),
+      stage: ver?.data ?? null,
+      versions: Object.values(m.versions).map((v) => ({ n: v.n, changeLog: v.changeLog, createdAt: v.createdAt, hash: v.hash })),
+    });
+  }
+
+  // ---- version list ----
+  const versMatch = pathname.match(/^\/api\/maps\/code\/([^/]+)\/versions$/);
+  if (versMatch && req.method === 'GET') {
+    const acc = authAccount(req);
+    const f = findMapByCode(decodeURIComponent(versMatch[1]));
+    if (f.error || f.map.deletedAt || !mapVisibleTo(f.map, acc)) return jsonRes(res, f.error === 'BAD CODE' ? 400 : 404, { ok: false, msg: f.error === 'BAD CODE' ? 'INVALID MAP CODE' : 'MAP CODE NOT FOUND' });
+    const m = f.map;
+    return jsonRes(res, 200, {
+      ok: true,
+      versions: Object.values(m.versions).sort((a, b) => b.n - a.n).map((v) => ({ n: v.n, changeLog: v.changeLog, createdAt: v.createdAt, hash: v.hash, current: v.n === m.currentVersion })),
+    });
+  }
+
+  // ---- download (counts unique users, returns stage + attribution) ----
+  const dlMatch = pathname.match(/^\/api\/maps\/code\/([^/]+)\/download$/);
+  if (dlMatch && req.method === 'GET') {
+    const acc = authAccount(req);
+    const f = findMapByCode(decodeURIComponent(dlMatch[1]));
+    if (f.error === 'BAD CODE') return jsonRes(res, 400, { ok: false, msg: 'INVALID MAP CODE' });
+    if (f.error) return jsonRes(res, 404, { ok: false, msg: 'MAP CODE NOT FOUND' });
+    const m = f.map;
+    if (m.deletedAt) return jsonRes(res, 404, { ok: false, msg: 'MAP CODE NOT FOUND' });
+    if (!mapVisibleTo(m, acc)) return jsonRes(res, 403, { ok: false, msg: 'ACCESS DENIED' });
+    const ver = m.versions[String(m.currentVersion)];
+    if (!ver) return jsonRes(res, 404, { ok: false, msg: 'VERSION NOT FOUND' });
+    const uid = acc?.uid ?? `ip:${req.socket.remoteAddress ?? '?'}`;
+    if (!m.downloaders[uid] || Date.now() - m.downloaders[uid] > 30 * 24 * 3600_000) {
+      m.downloaders[uid] = Date.now();
+      persistStore();
+    }
+    return jsonRes(res, 200, {
+      ok: true,
+      map: mapView(m, acc),
+      stage: ver.data,
+      version: ver.n,
+      attribution: m.source ?? null,
+    });
+  }
+
+  // ---- new version (owner only) ----
+  const verPostMatch = pathname.match(/^\/api\/maps\/([^/]+)\/versions$/);
+  if (verPostMatch && req.method === 'POST') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    const m = store.maps[verPostMatch[1]];
+    if (!m || m.deletedAt) return jsonRes(res, 404, { ok: false, msg: 'MAP NOT FOUND' });
+    if (m.uid !== acc.uid) return jsonRes(res, 403, { ok: false, msg: 'OWNER ONLY' });
+    const body = JSON.parse(await readBody(req) || '{}');
+    const stageJson = JSON.stringify(body.stage ?? {});
+    if (stageJson.length > MAX_MAP_STAGE_BYTES) return jsonRes(res, 413, { ok: false, msg: 'STAGE DATA TOO LARGE' });
+    const stageErr = validateStageData(body.stage);
+    if (stageErr) return jsonRes(res, 400, { ok: false, msg: `INVALID STAGE: ${stageErr}` });
+    const n = m.currentVersion + 1;
+    m.versions[String(n)] = {
+      n, data: body.stage,
+      changeLog: String(body.changeLog ?? '').slice(0, 200) || `VERSION ${n}`,
+      hash: placementsHash(body.stage), createdAt: Date.now(),
+    };
+    m.currentVersion = n;
+    m.updatedAt = Date.now();
+    const stats = stageStats(body.stage);
+    m.objectCount = stats.objectCount; m.railCount = stats.railCount; m.bytes = stats.bytes;
+    if (typeof body.stage?.thumbnail === 'string' && body.stage.thumbnail.startsWith('data:image/jpeg')) {
+      m.thumbnail = body.stage.thumbnail.slice(0, 200_000);
+    }
+    persistStore();
+    return jsonRes(res, 200, { ok: true, map: mapView(m, acc), version: n });
+  }
+
+  // ---- favorite toggle ----
+  const favMatch = pathname.match(/^\/api\/maps\/([^/]+)\/favorite$/);
+  if (favMatch && (req.method === 'POST' || req.method === 'DELETE')) {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    const m = store.maps[favMatch[1]];
+    if (!m || m.deletedAt || !mapVisibleTo(m, acc)) return jsonRes(res, 404, { ok: false, msg: 'MAP NOT FOUND' });
+    const on = req.method === 'POST';
+    if (on) m.favorites[acc.uid] = Date.now(); else delete m.favorites[acc.uid];
+    persistStore();
+    return jsonRes(res, 200, { ok: true, favorited: on, favorites: Object.keys(m.favorites).length });
+  }
+
+  // ---- report ----
+  const repMatch = pathname.match(/^\/api\/maps\/([^/]+)\/report$/);
+  if (repMatch && req.method === 'POST') {
+    const acc = authAccount(req);
+    const m = store.maps[repMatch[1]];
+    if (!m || m.deletedAt || !mapVisibleTo(m, acc)) return jsonRes(res, 404, { ok: false, msg: 'MAP NOT FOUND' });
+    const body = JSON.parse(await readBody(req) || '{}');
+    const reason = String(body.reason ?? '').trim().slice(0, 200) || 'OTHER';
+    if (!m.reports.some((r) => r.uid === (acc?.uid ?? null) && Date.now() - r.at < 24 * 3600_000)) {
+      m.reports.push({ uid: acc?.uid ?? null, reason, at: Date.now() });
+      if (m.reports.length > 200) m.reports = m.reports.slice(-200);
+      persistStore();
+    }
+    return jsonRes(res, 200, { ok: true });
+  }
+
+  // ---- unpublish / delete (owner only) ----
+  const ownMatch = pathname.match(/^\/api\/maps\/([^/]+)\/(unpublish|delete)$/);
+  if (ownMatch && req.method === 'POST') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    const m = store.maps[ownMatch[1]];
+    if (!m || m.deletedAt) return jsonRes(res, 404, { ok: false, msg: 'MAP NOT FOUND' });
+    if (m.uid !== acc.uid) return jsonRes(res, 403, { ok: false, msg: 'OWNER ONLY' });
+    if (ownMatch[2] === 'unpublish') {
+      m.visibility = 'private';
+      m.updatedAt = Date.now();
+      persistStore();
+      return jsonRes(res, 200, { ok: true, map: mapView(m, acc) });
+    }
+    m.deletedAt = Date.now();
+    persistStore();
+    return jsonRes(res, 200, { ok: true });
+  }
+
   return null; // not an API route
+}
+
+/** FNV-1a hash of a stage payload — used for version integrity checks. */
+function placementsHash(st) {
+  try {
+    const s = JSON.stringify(st?.placements ?? []) + '|' + JSON.stringify(st?.railPaths ?? []);
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(36);
+  } catch {
+    return '0';
+  }
 }
 
 // ---------------------------------------------------------------------------
