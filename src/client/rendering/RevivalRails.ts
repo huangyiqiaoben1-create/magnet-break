@@ -9,6 +9,8 @@
 
 import * as THREE from 'three';
 import type { RevivalLayout, RevivalRailDef } from '../../shared/revival';
+import type { RailPathRuntime } from '../../shared/types';
+import { railPathPointAt } from '../../shared/railPath';
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -33,6 +35,8 @@ interface RailVisual {
   particleSpeed: number;
   length: number;
   dir: THREE.Vector3;
+  /** spline backing (custom stages) — particles/pulse follow the curve */
+  spline: RailPathRuntime | null;
 }
 
 interface SideEmitter {
@@ -95,7 +99,7 @@ export class RevivalRails {
   /** rails currently occupied by travelling energy (shared gameplay state) */
   private occupied = new Set<number>();
 
-  constructor(scene: THREE.Scene, layout: RevivalLayout, accent: number, quality: string, viewportH = 800, fovDeg = 78) {
+  constructor(scene: THREE.Scene, layout: RevivalLayout, accent: number, quality: string, viewportH = 800, fovDeg = 78, splineRuntimes?: (RailPathRuntime | null)[][]) {
     this.layout = layout;
     this.accent = accent;
     this.particleScale = quality === 'low' ? 0.5 : quality === 'medium' ? 0.75 : 1;
@@ -104,11 +108,12 @@ export class RevivalRails {
 
     const sides: ('left' | 'right')[] = ['left', 'right'];
     let g = 0;
-    for (const side of sides) {
+    for (let si = 0; si < 2; si++) {
+      const side = sides[si];
       const sd = side === 'left' ? layout.left : layout.right;
       this.emitters.push(this.buildEmitter(sd.point, side === 'left' ? 0x2fe6ff : 0xffa42e));
       for (let r = 0; r < 3; r++) {
-        this.rails.push(this.buildRail(sd.rails[r], g++, r));
+        this.rails.push(this.buildRail(sd.rails[r], g++, splineRuntimes?.[si]?.[r] ?? null));
       }
     }
 
@@ -147,22 +152,43 @@ export class RevivalRails {
 
   // ------------------------------------------------------------------ build
 
-  private buildRail(def: RevivalRailDef, global: number, railIdx: number): RailVisual {
+  private buildRail(def: RevivalRailDef, global: number, spline: RailPathRuntime | null = null): RailVisual {
     const grp = new THREE.Group();
     const a = new THREE.Vector3(...def.a);
     const b = new THREE.Vector3(...def.b);
-    const len = a.distanceTo(b);
+    const len = spline ? spline.length : a.distanceTo(b);
     const mid = a.clone().add(b).multiplyScalar(0.5);
-    const dir = b.clone().sub(a).normalize();
+    const dir = spline
+      ? new THREE.Vector3(...spline.tan[spline.tan.length - 1])
+      : b.clone().sub(a).normalize();
+
+    // spline-backed rails get tube geometry along the curve; the straight
+    // fallback keeps the original cylinder look for official maps.
+    const tubeCurve = spline
+      ? new THREE.CatmullRomCurve3(spline.pts.map((p) => new THREE.Vector3(p[0], p[1], p[2])))
+      : null;
+    const tubeSegs = spline ? Math.min(420, Math.max(48, Math.floor(spline.length * 4))) : 0;
+    const addRailMesh = (radius: number, material: THREE.Material, radial = 10): THREE.Mesh => {
+      let mesh: THREE.Mesh;
+      if (tubeCurve) {
+        mesh = new THREE.Mesh(
+          new THREE.TubeGeometry(tubeCurve, tubeSegs, radius, radial, false),
+          material,
+        );
+      } else {
+        const geo = new THREE.CylinderGeometry(radius, radius, 1, radial, 1, true);
+        mesh = new THREE.Mesh(geo, material);
+        mesh.scale.y = len;
+        mesh.position.copy(mid);
+        mesh.quaternion.setFromUnitVectors(UP, dir);
+      }
+      grp.add(mesh);
+      return mesh;
+    };
 
     // dark energy conduit core
-    const coreGeo = new THREE.CylinderGeometry(0.055, 0.055, 1, 8, 1, true);
     const coreMat = new THREE.MeshBasicMaterial({ color: 0x0e2f3d, transparent: true, opacity: 0.9, toneMapped: false });
-    const core = new THREE.Mesh(coreGeo, coreMat);
-    core.scale.y = len;
-    core.position.copy(mid);
-    core.quaternion.setFromUnitVectors(UP, dir);
-    grp.add(core);
+    addRailMesh(0.055, coreMat, 8);
 
     // additive energy shell (idle glow)
     const glowMat = new THREE.MeshBasicMaterial({
@@ -173,11 +199,7 @@ export class RevivalRails {
       depthWrite: false,
       toneMapped: false,
     });
-    const glow = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 1, 10, 1, true), glowMat);
-    glow.scale.y = len;
-    glow.position.copy(mid);
-    glow.quaternion.copy(core.quaternion);
-    grp.add(glow);
+    addRailMesh(0.16, glowMat);
 
     // hot inner filament
     const filMat = new THREE.MeshBasicMaterial({
@@ -188,11 +210,7 @@ export class RevivalRails {
       depthWrite: false,
       toneMapped: false,
     });
-    const fil = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 1, 6, 1, true), filMat);
-    fil.scale.y = len;
-    fil.position.copy(mid);
-    fil.quaternion.copy(core.quaternion);
-    grp.add(fil);
+    addRailMesh(0.028, filMat, 6);
 
     // selection overlay beam — only lit for THIS client's chosen rail
     const selMat = new THREE.MeshBasicMaterial({
@@ -203,11 +221,7 @@ export class RevivalRails {
       depthWrite: false,
       toneMapped: false,
     });
-    const sel = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 1, 10, 1, true), selMat);
-    sel.scale.y = len;
-    sel.position.copy(mid);
-    sel.quaternion.copy(core.quaternion);
-    grp.add(sel);
+    addRailMesh(0.24, selMat);
 
     // endpoint emitter rings (respawn end / stage end)
     const ringGeoA = new THREE.RingGeometry(0.5, 0.78, 28);
@@ -247,7 +261,6 @@ export class RevivalRails {
 
     this.group.add(grp);
     void global;
-    void railIdx;
     return {
       def,
       group: grp,
@@ -263,6 +276,7 @@ export class RevivalRails {
       particleSpeed: 0.16 + (global % 3) * 0.03,
       length: len,
       dir,
+      spline,
     };
   }
 
@@ -367,13 +381,18 @@ export class RevivalRails {
         } else {
           rv.pulse.visible = true;
           const u = rv.pulseT;
-          const ax = rv.def.a[0], ay = rv.def.a[1], az = rv.def.a[2];
-          const bx = rv.def.b[0], by = rv.def.b[1], bz = rv.def.b[2];
-          rv.pulse.position.set(
-            ax + (bx - ax) * u,
-            ay + (by - ay) * u + Math.sin(u * Math.PI) * 0.8,
-            az + (bz - az) * u,
-          );
+          if (rv.spline) {
+            const smp = railPathPointAt(rv.spline, u * rv.spline.length);
+            rv.pulse.position.set(smp.pos[0], smp.pos[1] + 0.55, smp.pos[2]);
+          } else {
+            const ax = rv.def.a[0], ay = rv.def.a[1], az = rv.def.a[2];
+            const bx = rv.def.b[0], by = rv.def.b[1], bz = rv.def.b[2];
+            rv.pulse.position.set(
+              ax + (bx - ax) * u,
+              ay + (by - ay) * u + Math.sin(u * Math.PI) * 0.8,
+              az + (bz - az) * u,
+            );
+          }
           rv.pulseMat.opacity = (1 - u) * 0.95;
           rv.pulse.scale.setScalar(1 + u * 2.2);
         }
@@ -388,9 +407,16 @@ export class RevivalRails {
         let u = (time * speed + seed) % 1;
         // ease particles slightly toward the stage end for a "flowing" feel
         u = u < 0.5 ? u * 0.9 : 0.45 + (u - 0.5) * 1.1;
-        const px = va.x + (vb.x - va.x) * u;
-        const py = va.y + (vb.y - va.y) * u + Math.sin(time * 5 + i * 2.1 + ri) * 0.12;
-        const pz = va.z + (vb.z - va.z) * u;
+        let px: number, py: number, pz: number;
+        if (rv.spline) {
+          const smp = railPathPointAt(rv.spline, u * rv.spline.length);
+          px = smp.pos[0]; py = smp.pos[1]; pz = smp.pos[2];
+        } else {
+          px = va.x + (vb.x - va.x) * u;
+          py = va.y + (vb.y - va.y) * u;
+          pz = va.z + (vb.z - va.z) * u;
+        }
+        py += Math.sin(time * 5 + i * 2.1 + ri) * 0.12;
         this.particlePos[idx * 3] = px;
         this.particlePos[idx * 3 + 1] = py;
         this.particlePos[idx * 3 + 2] = pz;

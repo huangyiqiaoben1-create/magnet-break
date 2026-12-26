@@ -84,6 +84,10 @@ export interface RailPathDef {
   railType?: string;
   /** Max banking angle in degrees (0 = no lean, default ~34). */
   bank?: number;
+  /** Mark this path as a REVIVAL RAIL route: side 0=left/1=right,
+   *  slot 0=upper/1=center/2=lower. Up to 3 paths per side become the
+   *  energy-pipeline return routes (start = revival point, end = stage). */
+  revival?: { side: 0 | 1; slot: 0 | 1 | 2 };
   /** Rail line colour override (hex int). */
   color?: number;
 }
@@ -275,6 +279,13 @@ export function sanitizeRailPaths(raw: unknown): RailPathDef[] {
     if (r.reverse === true) def.reverse = true;
     if (typeof r.railType === 'string' && r.railType.length <= 24) def.railType = r.railType;
     if (isNum(r.bank)) def.bank = clamp(r.bank, 0, 60);
+    const rv = r.revival as Record<string, unknown> | undefined;
+    if (rv && typeof rv === 'object') {
+      const side = rv.side, slot = rv.slot;
+      if ((side === 0 || side === 1) && (slot === 0 || slot === 1 || slot === 2)) {
+        def.revival = { side, slot };
+      }
+    }
     if (isNum(r.color) && r.color >= 0 && r.color <= 0xffffff) def.color = Math.floor(r.color);
     out.push(def);
   }

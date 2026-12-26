@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import type {
   ConnectPoint, GoalSpec, MagObjectSpec, MapBuildResult, MapHazard,
-  RailSpec, SpawnPoint, Team,
+  RailSpec, RailPathRuntime, SpawnPoint, Team,
 } from '../../shared/types';
 import type { MapTheme } from '../maps/MapBuilder';
 import { MapBuilder } from '../maps/MapBuilder';
@@ -18,6 +18,7 @@ import { prefabById, type ColliderPart, type GameplayContribution } from './pref
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { CustomStageDefinition } from '../../shared/stage';
 import { sampleRailPath, resolveRailLinks } from '../../shared/railPath';
+import { buildRevivalLayout } from '../../shared/revival';
 import { createRailPathVisual } from './RailPathVisuals';
 
 export interface CustomBuildOutput {
@@ -258,10 +259,12 @@ export function buildCustomStage(
   // One RailPathDef → one sampled runtime curve + one visual group. The same
   // sampled points drive visuals and ride logic (see shared/railPath.ts).
   const railPaths: NonNullable<MapBuildResult['railPaths']> = [];
+  const rtByDefId = new Map<string, RailPathRuntime>();
   for (const rp of stage.railPaths ?? []) {
     const rt = sampleRailPath(rp);
     if (!rt) continue;
     railPaths.push(rt);
+    rtByDefId.set(rp.id, rt);
     try {
       const vis = createRailPathVisual(rt, mats, rp.id, rp.color);
       b.root.add(vis);
@@ -300,8 +303,57 @@ export function buildCustomStage(
     const z = stage.bounds.minZ + ((i * 61) % 100) / 100 * (stage.bounds.maxZ - stage.bounds.minZ);
     result.dropPoints!.push({ pos: [x, stage.floorY + 1, z], a: [x, stage.floorY + 40, z], b: [x, stage.floorY + 1, z] });
   }
-  // NOTE: no revival layout — custom stages respawn players directly at
-  // their spawn_* placements instead of the 3-rail energy-drop sequence.
+  // ---- REVIVAL RAIL integration ----
+  // Rail paths flagged rp.revival become the energy-drop routes: path start
+  // = revival anchor, spline end = materialize approach. Up to 3 per side;
+  // unmarked slots fall back to straight auto rails so the 6-choice picker
+  // always works. No marked paths → keep the direct-respawn behaviour.
+  const revivalMap = new Map<string, RailPathRuntime>();
+  for (const rp of stage.railPaths ?? []) {
+    if (!rp.revival) continue;
+    const rt = rtByDefId.get(rp.id);
+    if (rt) revivalMap.set(`${rp.revival.side}:${rp.revival.slot}`, rt);
+  }
+  if (revivalMap.size) {
+    const auto = buildRevivalLayout('custom', result.bounds);
+    const cx = (stage.bounds.minX + stage.bounds.maxX) / 2;
+    const cz = (stage.bounds.minZ + stage.bounds.maxZ) / 2;
+    const runtimes: (RailPathRuntime | null)[][] = [[], []];
+    const sides = { left: auto.left, right: auto.right };
+    for (const side of [0, 1] as const) {
+      const base = sides[side === 0 ? 'left' : 'right'];
+      let px = 0, py = 0, pz = 0, cnt = 0;
+      for (let slot = 0; slot < 3; slot++) {
+        const rt = revivalMap.get(`${side}:${slot}`);
+        runtimes[side][slot] = rt ?? null;
+        if (rt) {
+          const s = rt.pts[0];
+          px += s[0]; py += s[1]; pz += s[2]; cnt++;
+        }
+      }
+      const point: [number, number, number] = cnt
+        ? [px / cnt, py / cnt, pz / cnt]
+        : [...base.point];
+      const fx = cx - point[0], fz = cz - point[2];
+      const fl = Math.hypot(fx, fz) || 1;
+      const yaw = Math.atan2(-fx / fl, -fz / fl);
+      const rails = base.rails.map((r, slot) => {
+        const rt = runtimes[side][slot];
+        if (!rt) return { ...r };
+        const a = rt.pts[0];
+        const b = rt.pts[rt.pts.length - 1];
+        return {
+          a: [...a] as [number, number, number],
+          b: [...b] as [number, number, number],
+          // materialize on the stage floor just past the path terminus
+          spawn: [b[0], stage.floorY + 0.6, b[2]] as [number, number, number],
+        };
+      });
+      sides[side === 0 ? 'left' : 'right'] = { point, yaw, rails };
+    }
+    result.revival = { left: sides.left, right: sides.right };
+    result.revivalRuntimes = runtimes;
+  }
   return {
     result,
     builder: b,

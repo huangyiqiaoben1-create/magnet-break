@@ -480,7 +480,7 @@ export class RemoteMatch implements HudHost {
     // ---- REVIVAL RAIL SYSTEM: shared rail visuals + local energy renderer
     this.revivalLayout = mr.revival ?? null;
     if (this.revivalLayout) {
-      this.revivalRails = new RevivalRails(this.scene, this.revivalLayout, mr.accentColor, this.settings.quality);
+      this.revivalRails = new RevivalRails(this.scene, this.revivalLayout, mr.accentColor, this.settings.quality, 800, 78, mr.revivalRuntimes);
       this.revivalEnergy = new RevivalEnergy(this.scene, this.settings.quality);
     }
 

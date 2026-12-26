@@ -76,6 +76,7 @@ import {
   revivalRailDef,
   type RevivalLayout,
 } from '../../shared/revival';
+import { railPathPointAt } from '../../shared/railPath';
 import { RevivalRails } from '../rendering/RevivalRails';
 import { RevivalEnergy, type EnergyEntry } from '../rendering/RevivalEnergy';
 import type { RevivalCamInfo } from '../camera/RevivalCamera';
@@ -522,7 +523,7 @@ export class Match {
     this.revivalLayout = mr.revival ?? null;
     this.revivalEnabled = !!this.revivalLayout && REVIVAL_MODES.has(config.mode) && !config.lab;
     if (this.revivalEnabled && this.revivalLayout) {
-      this.revivalRails = new RevivalRails(this.scene, this.revivalLayout, mr.accentColor, this.settings.quality);
+      this.revivalRails = new RevivalRails(this.scene, this.revivalLayout, mr.accentColor, this.settings.quality, 800, 78, mr.revivalRuntimes);
       this.revivalEnergy = new RevivalEnergy(this.scene, this.settings.quality);
     }
 
@@ -1660,14 +1661,24 @@ export class Match {
           const side: 0 | 1 = g >= 3 ? 1 : 0;
           const rail = ((g % 3) + 3) % 3;
           const def = revivalRailDef(layout, side, rail);
-          const ax = def.a[0], ay = def.a[1], az = def.a[2];
-          const bx = def.b[0], by = def.b[1], bz = def.b[2];
-          const len = Math.hypot(bx - ax, by - ay, bz - az);
-          p.revivalT = Math.min(1, p.revivalT + (dt * REVIVAL_TIMING.railSpeed) / Math.max(1, len));
+          // Custom stages may back this slot with a spline rail path —
+          // ride the sampled curve instead of the straight a→b lerp.
+          const spline = this.built.result.revivalRuntimes?.[side]?.[rail] ?? null;
+          p.revivalT = Math.min(1, p.revivalT + (dt * REVIVAL_TIMING.railSpeed) / Math.max(1, spline ? spline.length : Math.hypot(
+            def.b[0] - def.a[0], def.b[1] - def.a[1], def.b[2] - def.a[2])));
           const t = p.revivalT;
-          const rx = ax + (bx - ax) * t;
-          const ry = ay + (by - ay) * t;
-          const rz = az + (bz - az) * t;
+          let rx: number, ry: number, rz: number, tx: number, ty: number, tz: number;
+          if (spline) {
+            const smp = railPathPointAt(spline, t * spline.length);
+            rx = smp.pos[0]; ry = smp.pos[1]; rz = smp.pos[2];
+            tx = smp.tan[0]; ty = smp.tan[1]; tz = smp.tan[2];
+          } else {
+            rx = def.a[0] + (def.b[0] - def.a[0]) * t;
+            ry = def.a[1] + (def.b[1] - def.a[1]) * t;
+            rz = def.a[2] + (def.b[2] - def.a[2]) * t;
+            const il = 1 / Math.max(0.001, Math.hypot(def.b[0] - def.a[0], def.b[1] - def.a[1], def.b[2] - def.a[2]));
+            tx = (def.b[0] - def.a[0]) * il; ty = (def.b[1] - def.a[1]) * il; tz = (def.b[2] - def.a[2]) * il;
+          }
           // launch blend: ease the energy body from the select point onto the
           // rail over the first ~0.22s so the fan offset never pops
           if (p.revivalLaunchK < 1) {
@@ -1681,14 +1692,10 @@ export class Match {
           } else {
             p.position.set(rx, ry, rz);
           }
-          const vScale = p.revivalLaunchK;
-          p.velocity.set(
-            ((bx - ax) * REVIVAL_TIMING.railSpeed) / Math.max(1, len) * vScale,
-            ((by - ay) * REVIVAL_TIMING.railSpeed) / Math.max(1, len) * vScale,
-            ((bz - az) * REVIVAL_TIMING.railSpeed) / Math.max(1, len) * vScale,
-          );
+          const vScale = p.revivalLaunchK * REVIVAL_TIMING.railSpeed;
+          p.velocity.set(tx * vScale, ty * vScale, tz * vScale);
           // face along the rail
-          p.yaw = Math.atan2(-(bx - ax), -(bz - az));
+          p.yaw = Math.atan2(-tx, -tz);
           p.modelYaw = p.yaw + Math.PI;
           p.syncToPhysics();
           if (t >= 1) {

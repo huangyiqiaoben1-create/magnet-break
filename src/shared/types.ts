@@ -223,6 +223,9 @@ export interface MapBuildResult {
   hazards?: MapHazard[];
   /** REVIVAL RAIL SYSTEM: side revival points + 3 straight rails per side (world units). */
   revival?: RevivalLayout;
+  /** Sampled spline backing for revival rails on custom stages:
+   *  [side 0|1][slot 0|1|2] → runtime curve, null = straight a→b rail. */
+  revivalRuntimes?: (RailPathRuntime | null)[][];
   /** BATTLE ROYALE: descent drop points. `a` is up in the shared sky bundle,
    *  `b` is the ground target; `pos` is the landing spot (world units). */
   dropPoints?: { pos: [number, number, number]; a: [number, number, number]; b: [number, number, number] }[];

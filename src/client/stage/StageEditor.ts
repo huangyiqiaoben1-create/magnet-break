@@ -1523,6 +1523,12 @@ export class StageEditor {
       <input data-rp="tension" type="number" step="0.1" min="0.2" max="2.5" value="${rp.tension ?? 1}" style="${numCss}"/>
       <label style="font-size:9px;color:#7d93ad;">BANK (MAX °)</label>
       <input data-rp="bank" type="number" step="5" min="0" max="60" value="${rp.bank ?? 34}" style="${numCss}"/>
+      <label style="font-size:9px;color:#7d93ad;">REVIVAL ROUTE (ENERGY DROP)</label>
+      <select data-rp="revival" style="${numCss}">
+        <option value="-1" ${rp.revival ? '' : 'selected'}>NONE — NORMAL RAIL</option>
+        ${([0, 1] as const).flatMap((sd) => ([0, 1, 2] as const).map((sl) =>
+          `<option value="${sd * 3 + sl}" ${rp.revival && rp.revival.side === sd && rp.revival.slot === sl ? 'selected' : ''}>${sd === 0 ? 'LEFT' : 'RIGHT'} · ${['UPPER', 'CENTER', 'LOWER'][sl]}</option>`)).join('')}
+      </select>
       <label style="font-size:9px;color:#7d93ad;">COLOR (HEX)</label>
       <input data-rp="color" type="text" maxlength="7" value="${rp.color !== undefined ? '#' + rp.color.toString(16).padStart(6, '0') : ''}" placeholder="#2fe6ff" style="${numCss}"/>
       <div style="display:flex;gap:12px;margin-top:4px;">
@@ -1566,6 +1572,13 @@ export class StageEditor {
     else if (f === 'bank') {
       const v = Number(inp.value);
       rp.bank = Number.isFinite(v) ? Math.min(60, Math.max(0, v)) : 34;
+    } else if (f === 'revival') {
+      const v = Number(inp.value);
+      if (v >= 0 && v <= 5) {
+        rp.revival = { side: (Math.floor(v / 3) as 0 | 1), slot: (v % 3) as 0 | 1 | 2 };
+      } else {
+        delete rp.revival;
+      }
     }
     this.rebuildLevel(); this.refreshRailHandles(); this.markDirty();
   }
@@ -1933,6 +1946,32 @@ export class StageEditor {
       if (Math.min(...xs) < st.bounds.minX - 8 || Math.max(...xs) > st.bounds.maxX + 8
         || Math.min(...zs) < st.bounds.minZ - 8 || Math.max(...zs) > st.bounds.maxZ + 8) {
         issues.push({ level: 'info', code: 'rail_near_edge', message: 'RAIL PATH EXTENDS PAST BUILD BOUNDS', placementId: rp.id, at: rp.points[0] });
+      }
+      // REVIVAL ROUTE checks: slot uniqueness, missing slots, safe terminus
+      if (rp.revival) {
+        const dup = (st.railPaths ?? []).some((o) => o.id !== rp.id && o.revival
+          && o.revival.side === rp.revival!.side && o.revival.slot === rp.revival!.slot);
+        if (dup) {
+          issues.push({ level: 'error', code: 'revival_slot_dup', message: 'DUPLICATE REVIVAL SLOT', placementId: rp.id, at: rp.points[0] });
+        }
+        const end = rp.points[rp.points.length - 1];
+        if (end[1] < st.floorY - 0.5) {
+          issues.push({ level: 'warning', code: 'revival_end_low', message: 'REVIVAL ROUTE ENDS BELOW FLOOR — SPAWN MAY BE UNSAFE', placementId: rp.id, at: end });
+        }
+        if (rp.closed) {
+          issues.push({ level: 'warning', code: 'revival_closed', message: 'REVIVAL ROUTE SHOULD NOT BE A LOOP', placementId: rp.id, at: rp.points[0] });
+        }
+      }
+    }
+    // each side wants all 3 slots filled for the full picker experience
+    const marked = (st.railPaths ?? []).filter((r) => r.revival);
+    if (marked.length) {
+      for (const side of [0, 1] as const) {
+        const slots = new Set(marked.filter((r) => r.revival!.side === side).map((r) => r.revival!.slot));
+        const missing = [0, 1, 2].filter((s) => !slots.has(s as 0 | 1 | 2));
+        if (missing.length && slots.size) {
+          issues.push({ level: 'info', code: 'revival_slots_missing', message: `${side === 0 ? 'LEFT' : 'RIGHT'} SIDE MISSING ${missing.length} REVIVAL ROUTE${missing.length > 1 ? 'S' : ''} — STRAIGHT DEFAULTS USED`, at: [0, 1, 0] });
+        }
       }
     }
     const spawnsC = st.placements.filter((p) => p.prefab === 'spawn_cyan').length;
