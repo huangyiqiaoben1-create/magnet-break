@@ -1257,6 +1257,7 @@ export class StageEditor {
     if (e.key === 'Enter' && ctrl) { e.preventDefault(); this.testPlay(); return; }
     if (k === 'p' && !ctrl) { e.preventDefault(); this.testPlay(); return; }
     if (e.key === 'F3') { e.preventDefault(); this.openPalette(); return; }
+    if (e.key === 'F1' || e.key === '?') { e.preventDefault(); this.toggleShortcutsHelp(); return; }
     if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); this.toggleSnap(); return; }
     // selection ops (rail-mode H is handled above and returns first)
     if (!ctrl && k === 'a') { e.preventDefault(); e.altKey ? this.deselectAll() : this.selectAllObjects(); return; }
@@ -1275,6 +1276,7 @@ export class StageEditor {
       if (k === 's') { e.preventDefault(); this.startModal('scale'); return; }
     }
     if (k === 'escape') {
+      if (this.helpOverlay) { this.closeShortcutsHelp(); return; }
       if (this.railDraft) { this.cancelRailDraft(); return; }
       if (this.mode === 'rail') { this.setMode('select'); return; }
       this.clearPrefab(); this.state.selected.clear(); this.selectedRailPath = null; this.refreshSelection(); return;
@@ -4126,6 +4128,41 @@ export class StageEditor {
 
   // ---- command palette (F3 / EDIT) ------------------------------------------------
 
+  // ---- shortcuts help (F1 / ?) ----------------------------------------------------
+
+  private helpOverlay: HTMLElement | null = null;
+
+  private toggleShortcutsHelp(): void {
+    if (this.helpOverlay) { this.closeShortcutsHelp(); return; }
+    const rows: [string, string][] = [
+      ['MOUSE', 'LMB select · drag orbit · RMB pan · wheel zoom'],
+      ['MODES', 'V select · B place · G move · R rotate · Y scale · L rail · 1-6 same'],
+      ['TRANSFORM', 'G/R/S modal grab (X/Y/Z axis lock, type numbers, LMB/Enter confirm, Esc cancel) · drag = direct transform'],
+      ['SELECTION', 'A all · Alt+A none · Ctrl+I invert · H hide · Alt+H unhide · Ctrl+D dup · Shift+D dup+grab · Del delete · Ctrl+C/V copy/paste'],
+      ['GROUPS', 'Ctrl+G group · Ctrl+Shift+G ungroup · F3 = collections/commands'],
+      ['RAIL', 'click = point · click segment = insert · click point = delete · Ctrl+click = duplicate · Alt/H = air point (Q/E height) · ENTER/RMB done'],
+      ['VIEWS', 'Numpad 1/3/7 presets · Ctrl = opposite · 5 ortho · . frame sel · 0 frame all · drag view gizmo = orbit · click axis = snap'],
+      ['CAMERA', 'numpad 2/4/6/8 orbit · +/- zoom · F3 palette · bookmarks via F3 "Camera:"'],
+      ['SNAP', 'Shift+Tab toggle · SHIFT drag = fine · ALT drag = free'],
+      ['FILE', 'Ctrl+S save · Ctrl+Enter test play · drag palette card onto view = place'],
+    ];
+    const ov = document.createElement('div');
+    ov.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(3,6,14,.72);z-index:9;pointer-events:auto;';
+    const card = document.createElement('div');
+    card.style.cssText = 'width:min(560px,92%);max-height:84%;overflow:auto;background:rgba(8,14,28,.96);border:1px solid rgba(47,230,255,.35);padding:16px 20px;font-family:inherit;';
+    card.innerHTML = `<div style="font-size:12px;letter-spacing:2px;color:#7fd8ff;margin-bottom:10px;">SHORTCUTS <span style="color:#5f7792;font-size:9px;">(F1 / ? / ESC CLOSE)</span></div>` +
+      rows.map(([h, d]) => `<div style="margin:7px 0;"><div style="font-size:9px;letter-spacing:1px;color:#ffc94d;">${h}</div><div style="font-size:10px;color:#9db4d0;line-height:1.5;">${d}</div></div>`).join('');
+    ov.appendChild(card);
+    ov.addEventListener('click', (ev) => { if (ev.target === ov) this.closeShortcutsHelp(); });
+    this.uiRoot.querySelector('.stage-editor')?.appendChild(ov);
+    this.helpOverlay = ov;
+  }
+
+  private closeShortcutsHelp(): void {
+    this.helpOverlay?.remove();
+    this.helpOverlay = null;
+  }
+
   private cmdOverlay: HTMLElement | null = null;
   private cmdInput: HTMLInputElement | null = null;
   private cmdList: HTMLElement | null = null;
@@ -4579,6 +4616,8 @@ export class StageEditor {
     this.uiRoot.querySelector('.stage-editor')?.remove();
     this.cmdOverlay?.remove();
     this.cmdOverlay = null;
+    this.helpOverlay?.remove();
+    this.helpOverlay = null;
     if (this.translateGizmo) {
       this.scene.remove(this.translateGizmo);
       this.translateGizmo.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); (m.material as THREE.Material)?.dispose?.(); });
