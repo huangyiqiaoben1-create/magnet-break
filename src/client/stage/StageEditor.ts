@@ -2691,6 +2691,56 @@ export class StageEditor {
     };
   }
 
+  /** Quick-fix availability — only safe, intent-preserving repairs are
+   *  offered; anything ambiguous stays manual. */
+  private issueFixable(code: string, pid?: string): boolean {
+    switch (code) {
+      case 'no_cyan_spawn':
+      case 'no_amber_spawn':
+        return this.partCount() < MAX_STAGE_PARTS;
+      case 'spawn_oob':
+      case 'spawn_no_floor':
+        return !!pid && !!this.findPlacement(pid);
+      default:
+        return false;
+    }
+  }
+
+  private runIssueFix(code: string, pid?: string): void {
+    const st = this.state.stage;
+    this.pushUndo();
+    if (code === 'no_cyan_spawn' || code === 'no_amber_spawn') {
+      const prefab = code === 'no_cyan_spawn' ? 'spawn_cyan' : 'spawn_amber';
+      const x = code === 'no_cyan_spawn' ? st.bounds.minX + 4 : st.bounds.maxX - 4;
+      const def = PREFAB_MAP.get(prefab);
+      const pl: CustomStagePlacement = { id: newPlacementId(), prefab, pos: [x, st.floorY, 0], rotY: 0, scale: [1, 1, 1] };
+      if (def?.params) {
+        const dp: Record<string, number | string | boolean> = {};
+        for (const [k, s] of Object.entries(def.params)) dp[k] = s.def;
+        pl.params = dp;
+      }
+      st.placements.push(pl);
+      this.state.selected = new Set([pl.id]);
+      this.hooks.toast(`ADDED ${def?.name ?? prefab.toUpperCase()}`);
+    } else if (pid) {
+      const pl = this.findPlacement(pid);
+      if (!pl) return;
+      if (code === 'spawn_oob') {
+        pl.pos[0] = THREE.MathUtils.clamp(pl.pos[0], st.bounds.minX, st.bounds.maxX);
+        pl.pos[2] = THREE.MathUtils.clamp(pl.pos[2], st.bounds.minZ, st.bounds.maxZ);
+        this.hooks.toast('SPAWN CLAMPED INTO BOUNDS');
+      } else if (code === 'spawn_no_floor') {
+        pl.pos[1] = st.floorY;
+        this.hooks.toast('SPAWN DROPPED TO FLOOR');
+      }
+    } else {
+      this.state.undo.pop(); // nothing changed — drop the speculative snapshot
+      return;
+    }
+    this.refreshAll();
+    this.markDirty();
+  }
+
   /** Debounced validation — edits funnel through markDirty(), so validation
    *  runs ~400ms after the LAST change instead of every animation frame.
    *  Dragging never triggers DOM rebuilds mid-gesture. */
@@ -2709,9 +2759,22 @@ export class StageEditor {
     const icon = { error: '✕', warning: '⚠', info: 'ℹ' } as const;
     const col = { error: '#ff8d9a', warning: '#ffc94d', info: '#7d93ad' } as const;
     this.statusEl.innerHTML = `<span style="color:${col[v.status === 'validated' ? 'info' : v.issues.some((i) => i.level === 'error') ? 'error' : 'warning']}">${v.status.toUpperCase()}</span> · ${v.issues.length} ISSUE${v.issues.length === 1 ? '' : 'S'}`;
-    this.issueListEl.innerHTML = v.issues.slice(0, 40).map((i) =>
-      `<div data-pid="${i.placementId ?? ''}" style="color:${col[i.level]};margin:3px 0;cursor:${i.placementId ? 'pointer' : 'default'};">${icon[i.level]} ${i.message}</div>`
-    ).join('') || '<div style="color:#4dffa8;">NO ISSUES</div>';
+    this.issueListEl.innerHTML = v.issues.slice(0, 40).map((i) => {
+      const fixable = this.issueFixable(i.code, i.placementId);
+      const at = i.at ? ` @${i.at.map((n) => n.toFixed(0)).join(',')}` : '';
+      const fixTag = fixable
+        ? ` <span class="iss-fix" data-fix="${i.code}" data-fixpid="${i.placementId ?? ''}" style="color:#4dffa8;cursor:pointer;">[FIX]</span>`
+        : '';
+      return `<div data-pid="${i.placementId ?? ''}" title="${i.message}${at}" style="color:${col[i.level]};margin:3px 0;cursor:${i.placementId ? 'pointer' : 'default'};">${icon[i.level]} ${i.message}${fixTag}</div>`;
+    }).join('') || '<div style="color:#4dffa8;">NO ISSUES</div>';
+    this.issueListEl.querySelectorAll('.iss-fix').forEach((el) => {
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const code = (el as HTMLElement).dataset.fix ?? '';
+        const pid = (el as HTMLElement).dataset.fixpid || undefined;
+        this.runIssueFix(code, pid);
+      });
+    });
     this.issueListEl.querySelectorAll('[data-pid]').forEach((el) => {
       el.addEventListener('click', () => {
         const pid = (el as HTMLElement).dataset.pid;
