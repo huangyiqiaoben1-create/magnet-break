@@ -92,6 +92,8 @@ export class Player {
   railPathIdx = -1;
   railPathS = 0;
   railPathDir = 1;
+  /** Smoothed banking roll (radians) while riding a curved rail path. */
+  railBank = 0;
   /** MAG-SWING: active anchor point while tethered (null = not swinging). */
   swingAnchor: THREE.Vector3 | null = null;
   /** Current rope length while swinging. */
@@ -488,6 +490,7 @@ export class Player {
       time: this.time,
       invuln: this.invuln,
       spawnFlash: this.spawnFlash,
+      railBank: this.railBank,
     });
     // MATERIALIZING: humanoid grows back in from the energy core (scale 0.55 → 1)
     if (this.revivalPhase === REVIVAL_PHASE.MATERIALIZE) {

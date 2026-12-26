@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import type { RailPathDef, RailPathPoint } from './stage';
+import { railTypeById } from './stage';
 import type { RailPathRuntime } from './types';
 
 /** Default ride speed when a path doesn't override it (~ PLAYER.railRideSpeed). */
@@ -105,14 +106,60 @@ export function sampleRailPath(def: RailPathDef): RailPathRuntime | null {
     tan.push([d[0] / l, d[1] / l, d[2] / l]);
   }
 
+  const type = railTypeById(def.railType);
   return {
     pts: outPts,
     tan,
     cum: outCum,
     length: total,
-    speed: def.speed ?? RAIL_PATH_DEFAULT_SPEED,
+    speed: (def.speed ?? RAIL_PATH_DEFAULT_SPEED) * type.speedMul,
     reverse: def.reverse === true,
+    railType: type.id,
+    bank: THREE_CLAMP_BANK(def.bank),
+    linkEnd: -1,
+    linkStart: -1,
   };
+}
+
+const THREE_CLAMP_BANK = (deg: number | undefined): number =>
+  Math.min(Math.PI / 3, Math.max(0, ((deg ?? 34) * Math.PI) / 180));
+
+/**
+ * Resolve path-to-path continuations (junctions/merges). For every path,
+ * linkEnd = index of the path whose START is nearest this path's END
+ * (within LINK_DIST), preferring tangent alignment; linkStart is the mirror
+ * for backward travel. Mutates the runtimes; call once after sampling all.
+ */
+export function resolveRailLinks(rts: RailPathRuntime[], maxDist = 3.0): void {
+  const endTan = (rt: RailPathRuntime): RailPathPoint => rt.tan[rt.tan.length - 1];
+  const startTan = (rt: RailPathRuntime): RailPathPoint => rt.tan[0];
+  for (let i = 0; i < rts.length; i++) {
+    const a = rts[i];
+    let bestEnd = -1, bestEndScore = Infinity;
+    let bestStart = -1, bestStartScore = Infinity;
+    for (let j = 0; j < rts.length; j++) {
+      if (j === i) continue;
+      const b = rts[j];
+      // end of a -> start of b
+      const dEnd = dist(a.pts[a.pts.length - 1], b.pts[0]);
+      if (dEnd < maxDist) {
+        const ta = endTan(a), tb = startTan(b);
+        const align = ta[0] * tb[0] + ta[1] * tb[1] + ta[2] * tb[2];
+        const score = dEnd - align * 1.5;
+        if (score < bestEndScore) { bestEndScore = score; bestEnd = j; }
+      }
+      // start of a -> end of b (backward continuation)
+      const dStart = dist(a.pts[0], b.pts[b.pts.length - 1]);
+      if (dStart < maxDist) {
+        const ta = startTan(a), tb = endTan(b);
+        const align = ta[0] * tb[0] + ta[1] * tb[1] + ta[2] * tb[2];
+        const score = dStart - align * 1.5;
+        if (score < bestStartScore) { bestStartScore = score; bestStart = j; }
+      }
+    }
+    a.linkEnd = bestEnd;
+    a.linkStart = bestStart;
+  }
 }
 
 /** Position + unit tangent at arc distance s (clamped to [0, length]). */

@@ -191,11 +191,29 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
     const rt = deps.railPaths?.[p.railPathIdx];
     const speed = rt?.speed ?? 22;
     p.railPathS += speed * p.railPathDir * dt;
-    const done = !rt || p.railPathS <= 0 || p.railPathS >= rt.length;
-    const { pos, tan } = rt
-      ? railPathPointAt(rt, THREE.MathUtils.clamp(p.railPathS, 0, rt.length))
+    let hitEnd = !rt || p.railPathS <= 0 || p.railPathS >= rt.length;
+    // junction transfer: riding off an end continues onto the linked path
+    if (hitEnd && rt && !intent.jumpPressed && !intent.dashPressed) {
+      const link = p.railPathDir > 0 ? rt.linkEnd : rt.linkStart;
+      if (link >= 0 && link !== p.railPathIdx && deps.railPaths?.[link]) {
+        p.railPathIdx = link;
+        p.railPathS = p.railPathDir > 0 ? 0.01 : deps.railPaths[link].length - 0.01;
+        hitEnd = false;
+      }
+    }
+    const curRt = deps.railPaths?.[p.railPathIdx];
+    const { pos, tan } = curRt
+      ? railPathPointAt(curRt, THREE.MathUtils.clamp(p.railPathS, 0, curRt.length))
       : { pos: null, tan: [0, 0, 1] as [number, number, number] };
-    if (done || intent.jumpPressed || intent.dashPressed) {
+    // banking: lean into curvature — compare tangent now vs a little ahead
+    if (curRt && !hitEnd) {
+      const ahead = railPathPointAt(curRt, THREE.MathUtils.clamp(p.railPathS + p.railPathDir * 1.4, 0, curRt.length));
+      const crossY = tan[2] * ahead.tan[0] - tan[0] * ahead.tan[2];
+      const kappa = crossY / 1.4;
+      const target = THREE.MathUtils.clamp(kappa * speed * speed * 0.02 * p.railPathDir, -curRt.bank, curRt.bank);
+      p.railBank = THREE.MathUtils.lerp(p.railBank, target, 1 - Math.exp(-dt * 8));
+    }
+    if (hitEnd || intent.jumpPressed || intent.dashPressed) {
       p.railPathIdx = -1;
       p.railCooldown = 0.6;
       p.velocity.set(tan[0] * speed * p.railPathDir, Math.max(2.5, tan[1] * speed), tan[2] * speed * p.railPathDir);
@@ -215,6 +233,9 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
     p.syncToPhysics();
     return;
   }
+
+  // banking lean decays back to upright once the rail ride ends
+  p.railBank = THREE.MathUtils.lerp(p.railBank, 0, 1 - Math.exp(-dt * 7));
 
   // ---- rail riding
   if (p.railRide) {

@@ -10,8 +10,8 @@
 
 import * as THREE from 'three';
 import type { CustomStageDefinition, CustomStagePlacement, RailPathDef, StageValidationResult, StageValidationIssue } from '../../shared/stage';
-import { MAX_RAIL_PATHS, MAX_RAIL_POINTS, MAX_STAGE_PARTS, newPlacementId, newStageId, placementsChecksum, STAGE_CATEGORIES, STAGE_SCHEMA_VERSION } from '../../shared/stage';
-import { sampleRailPath } from '../../shared/railPath';
+import { MAX_RAIL_PATHS, MAX_RAIL_POINTS, MAX_STAGE_PARTS, RAIL_TYPES, newPlacementId, newStageId, placementsChecksum, STAGE_CATEGORIES, STAGE_SCHEMA_VERSION } from '../../shared/stage';
+import { sampleRailPath, railPathPointAt } from '../../shared/railPath';
 import { createRailPathVisual } from './RailPathVisuals';
 import { PREFABS, PREFAB_MAP, prefabsByCategory, sanitizeParams, type PrefabDef } from './prefabs';
 import { buildCustomStage, setPendingCustomStage } from './CustomMapBuilder';
@@ -1085,6 +1085,16 @@ export class StageEditor {
       return;
     }
     if (this.railDraft.points.length >= MAX_RAIL_POINTS) { this.hooks.toast(`RAIL POINT LIMIT ${MAX_RAIL_POINTS}`); return; }
+    // editing mode: clicking near an existing point deletes it
+    if (this.railDraft.editingId) {
+      const near = this.railDraft.points.findIndex((q) => q.distanceTo(p) < 1.4);
+      if (near >= 0) {
+        if (this.railDraft.points.length <= 2) { this.hooks.toast('RAIL NEEDS AT LEAST 2 POINTS'); return; }
+        this.railDraft.points.splice(near, 1);
+        this.refreshRailPreview();
+        return;
+      }
+    }
     this.railDraft.points.push(p);
     this.refreshRailPreview();
   }
@@ -1305,16 +1315,29 @@ export class StageEditor {
     this.markDirty();
   }
 
-  private resetRailPath(): void {
-    const rp = this.railPaths().find((r) => r.id === this.selectedRailPath);
-    if (!rp) return;
+  /** SMOOTH CURVE: re-sample the spline and replace control points with a
+   *  denser, smoother set (keeps the same overall shape). */
+  private smoothRailPath(rp: RailPathDef): void {
+    const rt = sampleRailPath(rp);
+    if (!rt) return;
     this.pushUndo();
-    // straighten: keep endpoints, drop intermediates to a 2-point line
-    if (rp.points.length > 2) rp.points = [rp.points[0], rp.points[rp.points.length - 1]];
-    rp.tension = 1;
-    this.rebuildLevel();
-    this.refreshAll();
-    this.markDirty();
+    const target = Math.min(MAX_RAIL_POINTS, Math.max(6, rp.points.length * 2));
+    const pts: [number, number, number][] = [];
+    for (let i = 0; i < target; i++) {
+      const { pos } = railPathPointAt(rt, (i / (target - 1)) * rt.length);
+      pts.push(pos);
+    }
+    rp.points = pts;
+    this.rebuildLevel(); this.refreshRailHandles(); this.markDirty();
+    this.hooks.toast(`SMOOTHED → ${pts.length} PTS`);
+  }
+
+  /** FLAT Y: collapse all control points onto the first point's height. */
+  private flatRailPath(rp: RailPathDef): void {
+    this.pushUndo();
+    const y = rp.points[0][1];
+    for (const p of rp.points) p[1] = y;
+    this.rebuildLevel(); this.refreshRailHandles(); this.markDirty();
   }
 
   // ============================== undo/redo ====================================
@@ -1484,32 +1507,40 @@ export class StageEditor {
         <button data-a="edit" style="${miniBtn};color:#4dffa8;">EDIT PTS</button>
         <button data-a="dup" style="${miniBtn}">DUP</button>
         <button data-a="rev" style="${miniBtn}">REVERSE</button>
-        <button data-a="smooth" style="${miniBtn}">STRAIGHTEN</button>
+        <button data-a="smooth" style="${miniBtn}">SMOOTH</button>
+        <button data-a="flat" style="${miniBtn}">FLAT Y</button>
         <button data-a="del" style="${miniBtn};color:#ff8d9a;">DEL</button>
       </div>
       <label style="font-size:9px;color:#7d93ad;">NAME</label>
       <input data-rp="name" type="text" maxlength="40" value="${rp.name ?? ''}" placeholder="RAIL PATH" style="${numCss}"/>
+      <label style="font-size:9px;color:#7d93ad;">RAIL TYPE</label>
+      <select data-rp="railType" style="${numCss}">
+        ${RAIL_TYPES.map((t) => `<option value="${t.id}" ${rp.railType === t.id ? 'selected' : ''}>${t.label}</option>`).join('')}
+      </select>
       <label style="font-size:9px;color:#7d93ad;">SPEED</label>
       <input data-rp="speed" type="number" step="1" min="6" max="80" value="${rp.speed ?? ''}" placeholder="22" style="${numCss}"/>
       <label style="font-size:9px;color:#7d93ad;">TENSION (CURVE)</label>
       <input data-rp="tension" type="number" step="0.1" min="0.2" max="2.5" value="${rp.tension ?? 1}" style="${numCss}"/>
+      <label style="font-size:9px;color:#7d93ad;">BANK (MAX °)</label>
+      <input data-rp="bank" type="number" step="5" min="0" max="60" value="${rp.bank ?? 34}" style="${numCss}"/>
       <label style="font-size:9px;color:#7d93ad;">COLOR (HEX)</label>
       <input data-rp="color" type="text" maxlength="7" value="${rp.color !== undefined ? '#' + rp.color.toString(16).padStart(6, '0') : ''}" placeholder="#2fe6ff" style="${numCss}"/>
       <div style="display:flex;gap:12px;margin-top:4px;">
         <label style="font-size:9px;color:#7d93ad;display:flex;gap:4px;align-items:center;"><input data-rp="closed" type="checkbox" ${rp.closed ? 'checked' : ''}/> LOOP</label>
         <label style="font-size:9px;color:#7d93ad;display:flex;gap:4px;align-items:center;"><input data-rp="reverse" type="checkbox" ${rp.reverse ? 'checked' : ''}/> REVERSE</label>
       </div>
-      <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">DRAG POINT HANDLES TO RESHAPE · DRAG TUBE TO MOVE · ESC BACK</div>`;
+      <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">DRAG POINT HANDLES TO RESHAPE · DRAG TUBE TO MOVE · EDIT PTS: CLICK NEAR A POINT TO DELETE IT · ENTER/RMB DONE</div>`;
     this.propEl.appendChild(wrap);
     wrap.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
       const a = (b as HTMLElement).dataset.a;
       if (a === 'edit') this.editRailPath(rp.id);
       else if (a === 'dup') this.duplicateRailPath();
       else if (a === 'rev') this.reverseRailPath();
-      else if (a === 'smooth') this.resetRailPath();
+      else if (a === 'smooth') this.smoothRailPath(rp);
+      else if (a === 'flat') this.flatRailPath(rp);
       else if (a === 'del') this.deleteRailPath();
     }));
-    wrap.querySelectorAll('input').forEach((inp) => {
+    wrap.querySelectorAll('input, select').forEach((inp) => {
       inp.addEventListener('change', () => this.applyRailProp(inp as HTMLInputElement, rp));
     });
   }
@@ -1531,6 +1562,11 @@ export class StageEditor {
       if (!Number.isNaN(n) && n >= 0 && n <= 0xffffff) rp.color = n; else delete rp.color;
     } else if (f === 'closed') rp.closed = (inp as HTMLInputElement).checked || undefined;
     else if (f === 'reverse') rp.reverse = (inp as HTMLInputElement).checked || undefined;
+    else if (f === 'railType') rp.railType = inp.value || undefined;
+    else if (f === 'bank') {
+      const v = Number(inp.value);
+      rp.bank = Number.isFinite(v) ? Math.min(60, Math.max(0, v)) : 34;
+    }
     this.rebuildLevel(); this.refreshRailHandles(); this.markDirty();
   }
 

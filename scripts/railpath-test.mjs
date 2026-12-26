@@ -63,6 +63,13 @@ const stage = {
     id: 'rp1',
     points: [[-18, 7, -8], [-8, 11, 0], [0, 8, 8], [10, 12, 0], [20, 7, -6]],
     speed: 26,
+    railType: 'highspeed',
+    bank: 40,
+  }, {
+    id: 'rp2',
+    // starts exactly at rp1's end → junction transfer target
+    points: [[20, 7, -6], [24, 9, -12], [18, 12, -16]],
+    speed: 20,
   }],
 };
 
@@ -87,7 +94,19 @@ await G(() => { window.__magnetBreak.match.countdown = 0; });
 await sleep(600);
 
 check('match running custom stage', await G(() => window.__magnetBreak.match.mapId === 'custom'));
-check('railPaths runtime emitted', await G(() => (window.__magnetBreak.match.built?.result?.railPaths?.length ?? 0) === 1));
+check('railPaths runtime emitted', await G(() => (window.__magnetBreak.match.built?.result?.railPaths?.length ?? 0) === 2));
+check('rail type applies speed multiplier', await G(() => {
+  const rt = window.__magnetBreak.match.built?.result?.railPaths?.[0];
+  return rt && rt.railType === 'highspeed' && Math.abs(rt.speed - 26 * 1.35) < 0.01;
+}), await G(() => String(window.__magnetBreak.match.built?.result?.railPaths?.[0]?.speed)));
+check('bank angle carried to runtime', await G(() => {
+  const rt = window.__magnetBreak.match.built?.result?.railPaths?.[0];
+  return rt && rt.bank > 0.6 && rt.bank < 0.75;
+}));
+check('junction link resolved (rp1 end -> rp2 start)', await G(() => {
+  const rts = window.__magnetBreak.match.built?.result?.railPaths ?? [];
+  return rts[0]?.linkEnd === 1 && rts[1]?.linkStart === 0;
+}), await G(() => JSON.stringify((window.__magnetBreak.match.built?.result?.railPaths ?? []).map((r) => [r.linkEnd, r.linkStart]))));
 check('rail path has sane samples', await G(() => {
   const rt = window.__magnetBreak.match.built?.result?.railPaths?.[0];
   return rt && rt.pts.length > 30 && rt.length > 30 && rt.cum[rt.cum.length - 1] === rt.length;
@@ -110,7 +129,7 @@ check('rail visuals tagged in scene', await G(() => {
   m.scene.traverse((o) => { if (o.userData && o.userData.seRailPathId === 'rp1') found++; });
   return found > 0;
 }));
-check('moveDeps carries railPaths', await G(() => (window.__magnetBreak.match.moveDeps?.railPaths?.length ?? 0) === 1));
+check('moveDeps carries railPaths', await G(() => (window.__magnetBreak.match.moveDeps?.railPaths?.length ?? 0) === 2));
 
 // ---- boarding: drop the local player just under the rail line mid-path ----
 const boarded = await G(async () => {
@@ -148,19 +167,38 @@ const ride = await G(async () => {
 });
 check('player travels along spline', ride.ok === true, JSON.stringify(ride));
 
-// ---- detach at path end launches player ----
+// ---- junction transfer: riding rp1 to its end should continue onto rp2 ----
+const junction = await G(async () => {
+  const m = window.__magnetBreak.match;
+  const p = m.local;
+  // ensure we're riding rp1 near its end
+  const t0 = performance.now();
+  let sawRp2 = false;
+  while (performance.now() - t0 < 20000) {
+    if (p.railPathIdx === 1) { sawRp2 = true; break; }
+    if (p.railPathIdx < 0) {
+      // fell off / detached — try re-boarding rp1 near its end
+      if (p.alive) { p.position.set(16, 8.5, -4); p.velocity.set(4, -1, -2); p.railCooldown = 0; }
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  return { ok: sawRp2, idx: p.railPathIdx, s: p.railPathS };
+});
+check('junction transfer onto linked path', junction.ok === true, JSON.stringify(junction));
+
+// ---- detach at final path end launches player ----
 const detach = await G(async () => {
   const m = window.__magnetBreak.match;
   const p = m.local;
   const t0 = performance.now();
-  while (performance.now() - t0 < 15000) {
+  while (performance.now() - t0 < 20000) {
     if (p.railPathIdx < 0) return { ok: true, pos: [p.position.x.toFixed(1), p.position.y.toFixed(1), p.position.z.toFixed(1)], vy: p.velocity.y.toFixed(1) };
     if (!p.alive) return { ok: false, why: 'died' };
     await new Promise((r) => setTimeout(r, 150));
   }
-  return { ok: false, why: 'still riding after 15s', s: p.railPathS };
+  return { ok: false, why: 'still riding after 20s', idx: p.railPathIdx, s: p.railPathS };
 });
-check('player detaches at path end', detach.ok === true, JSON.stringify(detach));
+check('player detaches at final path end', detach.ok === true, JSON.stringify(detach));
 
 check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 

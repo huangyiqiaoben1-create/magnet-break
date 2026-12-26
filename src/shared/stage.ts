@@ -80,9 +80,26 @@ export interface RailPathDef {
   speed?: number;
   /** Ride the path end-to-start by default. */
   reverse?: boolean;
+  /** Rail type id (see RAIL_TYPES) — affects visuals + speed multiplier. */
+  railType?: string;
+  /** Max banking angle in degrees (0 = no lean, default ~34). */
+  bank?: number;
   /** Rail line colour override (hex int). */
   color?: number;
 }
+
+/** Rail path types — visuals AND a real speed multiplier (not cosmetic). */
+export const RAIL_TYPES: { id: string; label: string; speedMul: number; color: number | null }[] = [
+  { id: 'standard', label: 'STANDARD MAG RAIL', speedMul: 1.0, color: null },
+  { id: 'highspeed', label: 'HIGH-SPEED MAG RAIL', speedMul: 1.35, color: 0x2fe6ff },
+  { id: 'heavy', label: 'HEAVY DUTY RAIL', speedMul: 0.8, color: 0xffb347 },
+  { id: 'suspended', label: 'SUSPENDED MAG RAIL', speedMul: 1.05, color: 0xb46bff },
+  { id: 'energy', label: 'ENERGY RAIL', speedMul: 1.15, color: 0x4dffa8 },
+  { id: 'guide', label: 'TRANSPARENT GUIDE RAIL', speedMul: 0.9, color: 0x9fe9ff },
+  { id: 'industrial', label: 'INDUSTRIAL RAIL', speedMul: 0.95, color: 0x8a97a8 },
+];
+export const railTypeById = (id: string | undefined) =>
+  RAIL_TYPES.find((t) => t.id === id) ?? RAIL_TYPES[0];
 
 export type StageStatus = 'draft' | 'validated' | 'failed';
 
@@ -256,6 +273,8 @@ export function sanitizeRailPaths(raw: unknown): RailPathDef[] {
     if (r.closed === true) def.closed = true;
     if (isNum(r.speed)) def.speed = clamp(r.speed, 6, 80);
     if (r.reverse === true) def.reverse = true;
+    if (typeof r.railType === 'string' && r.railType.length <= 24) def.railType = r.railType;
+    if (isNum(r.bank)) def.bank = clamp(r.bank, 0, 60);
     if (isNum(r.color) && r.color >= 0 && r.color <= 0xffffff) def.color = Math.floor(r.color);
     out.push(def);
   }

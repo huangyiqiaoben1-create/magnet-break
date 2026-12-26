@@ -17,7 +17,7 @@ import { MapBuilder } from '../maps/MapBuilder';
 import { prefabById, type ColliderPart, type GameplayContribution } from './prefabs';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { CustomStageDefinition } from '../../shared/stage';
-import { sampleRailPath } from '../../shared/railPath';
+import { sampleRailPath, resolveRailLinks } from '../../shared/railPath';
 import { createRailPathVisual } from './RailPathVisuals';
 
 export interface CustomBuildOutput {
@@ -267,6 +267,8 @@ export function buildCustomStage(
       b.root.add(vis);
     } catch { /* a broken path must not kill the stage */ }
   }
+  // junction resolution needs every path sampled first
+  resolveRailLinks(railPaths);
   if (railPaths.length) result.railPaths = railPaths;
 
   // ---- defaults so every mode has something to work with ----

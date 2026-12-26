@@ -703,6 +703,7 @@ export class Match {
       modeObj: null,
       convoy: null,
       titan: null,
+      railPaths: mr.railPaths ?? null,
       isEnemy: (a, b) => this.isEnemy(a, b),
       getTetherState: (id) => {
         const t = this.projectiles.getTether(id);

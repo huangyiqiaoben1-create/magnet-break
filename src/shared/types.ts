@@ -147,6 +147,16 @@ export interface RailPathRuntime {
   speed: number;
   /** Preferred travel direction flag (cosmetic / boarding hint). */
   reverse: boolean;
+  /** Rail type id (RAIL_TYPES) — drives visual style. */
+  railType: string;
+  /** Max banking angle (radians) applied while riding curves. */
+  bank: number;
+  /** Auto-resolved continuations: index of the path whose start sits near
+   *  this path's end (-1 = none). Riding off the end transfers seamlessly —
+   *  this is how Y/T junctions and merges work. */
+  linkEnd: number;
+  /** Same, for riding backwards off the start. */
+  linkStart: number;
 }
 
 export interface GoalSpec {

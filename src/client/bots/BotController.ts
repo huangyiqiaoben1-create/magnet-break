@@ -32,6 +32,9 @@ export interface BotContext {
   flux?: FluxBotState[] | null;
   /** BATTLE ROYALE: chest/loot waypoints bots path toward when not fighting. */
   brPoints?: { x: number; z: number }[] | null;
+  /** Continuous rail paths on custom stages — bots treat them as rideable
+   *  transit (movement sim boards them automatically). */
+  railPaths?: { pts: [number, number, number][] }[] | null;
   isEnemy(a: Player, b: Player): boolean;
   getTetherState(id: number): { active: boolean; attached: boolean };
 }

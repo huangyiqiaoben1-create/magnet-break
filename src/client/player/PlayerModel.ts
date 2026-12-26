@@ -29,6 +29,8 @@ export interface AnimState {
   invuln?: number;
   /** Respawn materialize 1→0 — scale/emissive pop. */
   spawnFlash?: number;
+  /** Banking roll (radians) while riding a curved rail path. */
+  railBank?: number;
 }
 
 const geoCache = new Map<string, THREE.BufferGeometry>();
@@ -665,6 +667,8 @@ export class PlayerModel {
     this.ring.visible = true;
     this.emblem.visible = true;
     this.body.rotation.z = THREE.MathUtils.lerp(this.body.rotation.z, 0, 1 - Math.exp(-dt * 10));
+    // rail banking: lean the torso into the curve (local Z = lateral roll)
+    if (s.railBank) this.body.rotation.z += s.railBank * 0.85;
     this.body.position.x = 0;
 
     const speedFactor = Math.min(1, s.speed / 8);
