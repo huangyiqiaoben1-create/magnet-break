@@ -10,7 +10,7 @@
 
 import * as THREE from 'three';
 import type { CustomStageDefinition, CustomStagePlacement, RailPathDef, StageValidationResult, StageValidationIssue } from '../../shared/stage';
-import { MAX_RAIL_PATHS, MAX_RAIL_POINTS, MAX_STAGE_PARTS, RAIL_TYPES, newPlacementId, newStageId, placementsChecksum, STAGE_CATEGORIES, STAGE_SCHEMA_VERSION } from '../../shared/stage';
+import { MAX_RAIL_PATHS, MAX_RAIL_POINTS, MAX_STAGE_PARTS, RAIL_TYPES, newPlacementId, newStageId, parseStage, placementsChecksum, STAGE_CATEGORIES, STAGE_SCHEMA_VERSION } from '../../shared/stage';
 import { sampleRailPath, railPathPointAt } from '../../shared/railPath';
 import { createRailPathVisual } from './RailPathVisuals';
 import { PREFABS, PREFAB_MAP, prefabsByCategory, sanitizeParams, type PrefabDef } from './prefabs';
@@ -251,6 +251,8 @@ export class StageEditor {
   // ---- Blender-style workflow overhaul -------------------------------------
   /** Master snap toggle (Shift+Tab). */
   private snapEnabled = true;
+  /** Viewport helper visibility — persisted per user, applied without rebuild. */
+  private viewToggles = { grid: true, bounds: true, rails: true };
   /** Grid step for move/place snapping. */
   private gridSize = 0.5;
   /** Rotation snap step in degrees (0 = FREE). */
@@ -290,6 +292,14 @@ export class StageEditor {
     this.uiRoot = uiRoot;
     this.hooks = hooks;
     this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 900);
+    try {
+      const saved = JSON.parse(localStorage.getItem('mb.se.view') ?? 'null');
+      if (saved && typeof saved === 'object') {
+        for (const k of ['grid', 'bounds', 'rails'] as const) {
+          if (typeof saved[k] === 'boolean') this.viewToggles[k] = saved[k];
+        }
+      }
+    } catch { /* corrupt prefs must not break the editor */ }
     this.ghostMat = new THREE.MeshBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.45, depthWrite: false });
     this.scene.add(this.levelRoot);
     this.scene.background = new THREE.Color(0x05070d);
@@ -331,6 +341,9 @@ export class StageEditor {
       <div class="se-left" style="position:absolute;left:0;top:52px;bottom:8px;width:230px;pointer-events:auto;background:rgba(5,9,20,.82);border-right:1px solid rgba(47,230,255,.18);display:flex;flex-direction:column;">
         <div class="se-modes" style="display:flex;gap:4px;padding:8px 8px 0;flex-wrap:wrap;"></div>
         <div class="se-snapbar" style="display:flex;gap:4px;padding:6px 8px;align-items:center;border-bottom:1px solid rgba(47,230,255,.12);"></div>
+        <div class="se-pal-search" style="padding:6px 8px;border-bottom:1px solid rgba(47,230,255,.12);">
+          <input class="se-pal-q" placeholder="SEARCH PARTS…" style="width:100%;box-sizing:border-box;background:rgba(10,16,32,.8);border:1px solid rgba(47,230,255,.3);color:#e8f4ff;padding:5px 8px;font-family:inherit;font-size:10px;letter-spacing:1px;outline:none;"/>
+        </div>
         <div class="se-pal" style="flex:1;overflow-y:auto;padding:8px;"></div>
         <div class="se-prop" style="border-top:1px solid rgba(47,230,255,.18);padding:8px;max-height:38%;overflow-y:auto;"></div>
       </div>
@@ -429,8 +442,12 @@ export class StageEditor {
       this.modeBtns.push(b);
     }
     this.refreshModeButtons();
+    const palQ = root.querySelector('.se-pal-q') as HTMLInputElement;
+    palQ.addEventListener('input', () => { this.paletteQuery = palQ.value; this.buildPalette(); });
     this.buildPalette();
   }
+
+  private paletteQuery = '';
 
   private refreshModeButtons(): void {
     for (const b of this.modeBtns) {
@@ -458,12 +475,16 @@ export class StageEditor {
   private buildPalette(): void {
     this.paletteEl.innerHTML = '';
     this.previewQueue = [];
+    const q = this.paletteQuery.trim().toLowerCase();
     for (const cat of STAGE_CATEGORIES) {
+      const defs = prefabsByCategory(cat.id).filter((d) =>
+        !q || d.name.toLowerCase().includes(q) || d.id.toLowerCase().includes(q) || (d.desc ?? '').toLowerCase().includes(q));
+      if (!defs.length) continue;
       const head = document.createElement('div');
       head.style.cssText = 'font-size:9px;letter-spacing:2px;color:#5f7792;margin:8px 0 4px;';
       head.textContent = cat.label;
       this.paletteEl.appendChild(head);
-      for (const def of prefabsByCategory(cat.id)) {
+      for (const def of defs) {
         const active = this.state.activePrefab === def.id;
         const b = document.createElement('button');
         b.style.cssText = `display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin:2px 0;padding:4px 6px;font-size:10px;letter-spacing:1px;font-family:inherit;cursor:pointer;background:${active ? 'rgba(47,230,255,.18)' : 'rgba(14,22,42,.7)'};border:1px solid ${active ? 'rgba(47,230,255,.7)' : 'rgba(90,120,160,.25)'};color:#c8d8ec;`;
@@ -556,7 +577,6 @@ export class StageEditor {
     // colliders are built inside rebuildLevel — wait for Rapier or every
     // addStaticBox throws and object-surface raycasts silently die
     await this.physicsReady;
-    this.rebuildLevel();
     this.refreshAll();
   }
 
@@ -593,6 +613,9 @@ export class StageEditor {
     const out = buildCustomStage(this.state.stage, this.levelRoot as unknown as THREE.Scene, this.physics, { perObject: true });
     this.placementGroups = out.objectGroups ?? new Map();
     this.addSkipVisualProxies();
+    if (!this.viewToggles.rails) {
+      this.levelRoot.traverse((o) => { if (o.userData.seRailPathId) o.visible = false; });
+    }
     // Rapier only registers fresh colliders in the broad-phase after a step —
     // without this every raycast (groundHit/validator) misses and clicks
     // always land on the ground plane
@@ -718,6 +741,8 @@ export class StageEditor {
     (grid.material as THREE.Material).transparent = true;
     (grid.material as THREE.Material).opacity = 0.25;
     grid.userData.seEnv = true;
+    grid.userData.seGrid = true;
+    grid.visible = this.viewToggles.grid;
     grid.position.y = this.state.stage.floorY;
     this.scene.add(grid);
     // bounds outline
@@ -730,10 +755,30 @@ export class StageEditor {
     ];
     const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),
       new THREE.LineBasicMaterial({ color: 0xffc94d, transparent: true, opacity: 0.8 }));
-    line.userData.seEnv = true; this.scene.add(line);
+    line.userData.seEnv = true;
+    line.userData.seBounds = true;
+    line.visible = this.viewToggles.bounds;
+    this.scene.add(line);
     if (!(this.scene.fog instanceof THREE.FogExp2)) {
       this.scene.fog = new THREE.FogExp2(env.fogColor, env.fogDensity);
     }
+  }
+
+  /** Flip a viewport helper layer live — no rebuild, persisted per user. */
+  private toggleViewLayer(layer: keyof typeof this.viewToggles): void {
+    this.viewToggles[layer] = !this.viewToggles[layer];
+    try { localStorage.setItem('mb.se.view', JSON.stringify(this.viewToggles)); } catch { /* private mode */ }
+    if (layer === 'grid' || layer === 'bounds') {
+      const tag = layer === 'grid' ? 'seGrid' : 'seBounds';
+      this.scene.traverse((o) => { if (o.userData[tag]) o.visible = this.viewToggles[layer]; });
+    } else {
+      // committed rail tubes live under levelRoot tagged seRailPathId —
+      // editor handles/draft previews live outside it and stay visible
+      this.levelRoot.traverse((o) => {
+        if (o.userData.seRailPathId) o.visible = this.viewToggles.rails;
+      });
+    }
+    this.hooks.toast(`VIEW: ${layer.toUpperCase()} ${this.viewToggles[layer] ? 'ON' : 'OFF'}`);
   }
 
   // ============================== input ========================================
@@ -1388,7 +1433,6 @@ export class StageEditor {
     }
     this.state.stage.placements.push(pl);
     this.state.selected = new Set([pl.id]);
-    this.rebuildLevel();
     this.refreshAll();
     this.markDirty();
   }
@@ -1449,7 +1493,7 @@ export class StageEditor {
     const kill = this.expandGroupIds(this.state.selected);
     this.state.stage.placements = this.state.stage.placements.filter((p) => !kill.has(p.id));
     this.state.selected.clear();
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
   }
 
   private duplicateSelected(): void {
@@ -1468,7 +1512,7 @@ export class StageEditor {
     }
     this.state.stage.placements.push(...copies);
     this.state.selected = new Set(copies.map((c) => c.id));
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
   }
 
   private copySelected(): void {
@@ -1493,7 +1537,7 @@ export class StageEditor {
     const copies = clip.map((p) => ({ ...JSON.parse(JSON.stringify(p)), id: newPlacementId(), pos: [p.pos[0] + dx, p.pos[1], p.pos[2] + dz] as [number, number, number] }));
     this.state.stage.placements.push(...copies);
     this.state.selected = new Set(copies.map((c) => c.id));
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
   }
 
   /** Expand a selection through group links: members of selected groups and
@@ -1551,7 +1595,7 @@ export class StageEditor {
     const remove = new Set(groupNodes.map((g) => g.id));
     this.state.stage.placements = this.state.stage.placements.filter((p) => !remove.has(p.id));
     this.state.selected.clear();
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
     this.hooks.toast('GROUP REMOVED');
   }
 
@@ -1668,7 +1712,6 @@ export class StageEditor {
       if (d.editingId && this._railEditBackup) {
         this.railPaths().push(this._railEditBackup);
         this._railEditBackup = null;
-        this.rebuildLevel();
         this.refreshAll();
         this.markDirty();
       }
@@ -1695,7 +1738,6 @@ export class StageEditor {
     this.railPaths().push(def);
     this.selectedRailPath = def.id;
     this.state.selected.clear();
-    this.rebuildLevel();
     this.refreshAll();
     this.markDirty();
     this.hooks.toast(`RAIL PATH SAVED (${pts.length} PTS)`);
@@ -1710,7 +1752,6 @@ export class StageEditor {
     if (this.railDraft?.editingId && this._railEditBackup) {
       this.railPaths().push(this._railEditBackup);
       this._railEditBackup = null;
-      this.rebuildLevel();
       this.refreshAll();
       this.markDirty();
     }
@@ -1733,7 +1774,6 @@ export class StageEditor {
     // remove the committed path while editing; finishRailDraft re-adds it
     this.state.stage.railPaths = this.railPaths().filter((r) => r.id !== id);
     this.selectedRailPath = null;
-    this.rebuildLevel();
     this.refreshAll();
     this.hooks.toast('EDITING RAIL — CLICK POINTS · ENTER/RMB DONE · ESC CANCEL');
   }
@@ -1881,7 +1921,6 @@ export class StageEditor {
     this.pushUndo();
     this.state.stage.railPaths = this.railPaths().filter((r) => r.id !== this.selectedRailPath);
     this.selectedRailPath = null;
-    this.rebuildLevel();
     this.refreshAll();
     this.markDirty();
   }
@@ -1896,7 +1935,6 @@ export class StageEditor {
     copy.points = copy.points.map((p) => [p[0] + 2, p[1], p[2] + 2] as [number, number, number]);
     this.railPaths().push(copy);
     this.selectedRailPath = copy.id;
-    this.rebuildLevel();
     this.refreshAll();
     this.markDirty();
   }
@@ -1907,7 +1945,6 @@ export class StageEditor {
     this.pushUndo();
     rp.points.reverse();
     rp.reverse = !rp.reverse;
-    this.rebuildLevel();
     this.refreshAll();
     this.markDirty();
   }
@@ -1965,7 +2002,7 @@ export class StageEditor {
       this.selectedRailPath = null;
     }
     this.syncEnvVisuals();
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
   }
 
   // ============================== selection ====================================
@@ -2431,7 +2468,7 @@ export class StageEditor {
       const pl = this.findPlacement(id);
       if (pl) pl[flag] = !pl[flag];
     }
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
   }
 
   // ============================== ghost ========================================
@@ -2741,6 +2778,55 @@ export class StageEditor {
       setPendingCustomStage(this.state.stage);
       this.hooks.onTestPlay(this.state.stage);
     });
+  }
+
+  /** Download the stage as a portable .mbstage.json — schema-versioned,
+   *  parseStage() on import migrates older revisions safely. */
+  private exportStageFile(): void {
+    const payload = {
+      app: 'magnet-break', kind: 'stage',
+      version: STAGE_SCHEMA_VERSION, exportedAt: Date.now(),
+      stage: this.state.stage,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(this.state.stage.name || 'stage').replace(/[^\w\-]+/g, '_').slice(0, 40)}.mbstage.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    this.hooks.toast('STAGE EXPORTED');
+  }
+
+  /** Load a stage JSON file. Accepts the export envelope or a bare stage
+   *  object; parseStage() sanitizes + migrates, rejecting corrupt data. */
+  private importStageFile(): void {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.json,application/json';
+    inp.onchange = () => {
+      const file = inp.files?.[0];
+      if (!file) return;
+      void file.text().then((text) => {
+        let raw: unknown;
+        try { raw = JSON.parse(text); } catch { this.hooks.toast('IMPORT FAILED — NOT JSON'); return; }
+        const candidate = (raw as { stage?: unknown })?.stage ?? raw;
+        const parsed = parseStage(candidate);
+        if (!parsed) { this.hooks.toast('IMPORT FAILED — INVALID STAGE DATA'); return; }
+        // whole-document swap: history belongs to the old stage
+        this.state.stage = parsed;
+        this.state.selected.clear();
+        this.selectedRailPath = null;
+        this.state.undo = [];
+        this.state.redo = [];
+        this.envUndoSnap = null;
+        this.nameUndoSnap = null;
+        (this.el.name as HTMLInputElement).value = parsed.name;
+        this.refreshAll();
+        this.markDirty();
+        this.hooks.toast(`IMPORTED "${parsed.name}"`);
+      }).catch(() => this.hooks.toast('IMPORT FAILED — READ ERROR'));
+    };
+    inp.click();
   }
 
   /** AI TEST: 1v1 bot battle — verifies bots can path to objectives/spawns. */
@@ -3326,7 +3412,7 @@ export class StageEditor {
       if (pl) pl.hidden = true;
     }
     this.state.selected.clear();
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
   }
 
   private unhideAll(): void {
@@ -3334,7 +3420,7 @@ export class StageEditor {
     if (!any) { this.hooks.toast('NOTHING HIDDEN'); return; }
     this.pushUndo();
     for (const p of this.state.stage.placements) p.hidden = false;
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
   }
 
   // ---- outliner -------------------------------------------------------------------
@@ -3399,7 +3485,7 @@ export class StageEditor {
         this.state.selected.has(pl.id), !!pl.hidden, () => {
           this.pushUndo();
           pl.hidden = !pl.hidden;
-          this.rebuildLevel(); this.refreshAll(); this.markDirty();
+          this.refreshAll(); this.markDirty();
         });
     });
     if (!list.children.length) {
@@ -3434,7 +3520,7 @@ export class StageEditor {
     }
     this.state.stage.placements.push(...copies);
     this.state.selected = new Set(copies.map((c) => c.id));
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
     this.hooks.toast(`ARRAY: +${copies.length} PARTS`);
   }
 
@@ -3464,7 +3550,7 @@ export class StageEditor {
     }
     this.state.stage.placements.push(...copies);
     this.state.selected = new Set(copies.map((c) => c.id));
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
     this.hooks.toast(`CIRCULAR ARRAY: +${copies.length} PARTS`);
   }
 
@@ -3477,7 +3563,7 @@ export class StageEditor {
     const target = mode === 'min' ? lo : mode === 'max' ? hi : (lo + hi) / 2;
     this.pushUndo();
     for (const p of srcs) p.pos[idx] = target;
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
   }
 
   private distributeSelected(axis: 'x' | 'y' | 'z'): void {
@@ -3490,7 +3576,7 @@ export class StageEditor {
     for (let i = 1; i < sorted.length - 1; i++) {
       sorted[i].pos[idx] = lo + ((hi - lo) * i) / (sorted.length - 1);
     }
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.refreshAll(); this.markDirty();
   }
 
   // ---- form dialog ---------------------------------------------------------------
@@ -3634,6 +3720,10 @@ export class StageEditor {
       C('Toggle Orthographic (Numpad5)', '', () => this.toggleOrtho()),
       C('Frame Selected (Numpad.)', '', () => this.focusSelected()),
       C('Frame All (Numpad0)', '', () => this.frameAll()),
+      // viewport layers
+      C('View: Toggle Grid', 'workspace grid visibility', () => this.toggleViewLayer('grid')),
+      C('View: Toggle Bounds Outline', 'build-bounds rectangle', () => this.toggleViewLayer('bounds')),
+      C('View: Toggle Rail Network', 'committed rail tubes', () => this.toggleViewLayer('rails')),
       // snap
       C('Toggle Snap (Shift+Tab)', '', () => this.toggleSnap()),
       C('Grid Size: 0.1', '', () => { this.gridSize = 0.1; this.refreshSnapBar(); }),
@@ -3654,6 +3744,8 @@ export class StageEditor {
       C('Rail: Delete Selected', '', () => { if (this.selectedRailPath) this.deleteRailPath(); }),
       // file / misc
       C('Save (Ctrl+S)', '', () => void this.save()),
+      C('Export Stage File…', 'download .mbstage.json backup', () => this.exportStageFile()),
+      C('Import Stage File…', 'load a .mbstage.json / stage JSON', () => this.importStageFile()),
       C('Test Play (Ctrl+Enter / P)', '', () => this.testPlay()),
       C('Library', 'stage browser', () => this.toggleLibrary()),
       C('Map Network', '', () => this.hooks.onNetwork?.()),
