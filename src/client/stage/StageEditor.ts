@@ -16,6 +16,7 @@ import { buildCustomStage, setPendingCustomStage } from './CustomMapBuilder';
 import { StageStore } from './StageStore';
 import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { createMaterialLib, type MaterialLib } from '../rendering/Materials';
+import { createSky, createLighting, type SkyHandle, type LightingRig } from '../rendering/Lighting';
 
 export interface StageEditorHooks {
   /** Start a real match on the current stage (sandbox/training). */
@@ -122,6 +123,9 @@ export class StageEditor {
   private hooks: StageEditorHooks;
   private state!: EditState;
   private mats: MaterialLib = createMaterialLib(0x2fe6ff);
+  private sky: SkyHandle | null = null;
+  private lighting: LightingRig | null = null;
+  private skyTime = 0;
 
   // camera rig
   private camTarget = new THREE.Vector3(0, 1, 0);
@@ -431,23 +435,58 @@ export class StageEditor {
     }
   }
 
+  /** Environment colours resolved with the same fallbacks CustomMapBuilder
+   *  uses, so the editor previews exactly what the match will render. */
+  private envColors(): { accent: number; skyTop: number; skyBottom: number; fogColor: number; fogDensity: number } {
+    const st = this.state.stage;
+    const accent = st.accent;
+    const mix = (hex: number, t: number) => new THREE.Color(hex).lerp(new THREE.Color(accent), t).getHex();
+    return {
+      accent,
+      skyTop: st.skyTop ?? mix(0x071c3c, 0.1),
+      skyBottom: st.skyBottom ?? mix(0x9fe2ff, 0.15),
+      fogColor: st.fogColor ?? mix(0x5aa8e0, 0.15),
+      fogDensity: 0.004,
+    };
+  }
+
+  /** Push the resolved env colours into the sky dome / fog / lights. */
+  private syncEnvVisuals(): void {
+    const env = this.envColors();
+    if (this.sky) {
+      const u = this.sky.material.uniforms;
+      (u.uTop.value as THREE.Color).set(env.skyTop);
+      (u.uBottom.value as THREE.Color).set(env.skyBottom);
+      (u.uAccent.value as THREE.Color).set(env.accent);
+    }
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.set(env.fogColor);
+      this.scene.fog.density = env.fogDensity;
+    }
+    if (this.scene.background instanceof THREE.Color) this.scene.background.set(env.skyBottom);
+    if (this.lighting) for (const l of this.lighting.accentLights) l.color.set(env.accent);
+  }
+
   private setupEnvironment(): void {
-    // wipe lights/helpers from previous rebuild
+    // wipe editor aids (grid/bounds) from previous rebuild — sky & lighting
+    // persist and are only re-tinted, not recreated
     const kill: THREE.Object3D[] = [];
     this.scene.traverse((o) => { if (o.userData.seEnv) kill.push(o); });
     for (const o of kill) o.parent?.remove(o);
-    const hemi = new THREE.HemisphereLight(0xbfe4ff, 0x0a0e18, 0.6);
-    hemi.userData.seEnv = true; this.scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-    sun.position.set(30, 50, 20); sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -60; sun.shadow.camera.right = 60;
-    sun.shadow.camera.top = 60; sun.shadow.camera.bottom = -60;
-    sun.userData.seEnv = true; this.scene.add(sun);
-    const amb = new THREE.AmbientLight(0x8fb8ff, 0.35);
-    amb.userData.seEnv = true; this.scene.add(amb);
+
+    const env = this.envColors();
+    const sunDir = new THREE.Vector3(-0.4, 0.84, 0.36);
+    if (!this.sky) {
+      this.sky = createSky(env.skyTop, env.skyBottom, sunDir, env.accent);
+      this.scene.add(this.sky.mesh);
+    }
+    if (!this.lighting) {
+      this.lighting = createLighting(this.scene, sunDir, 0xfff0d8, 0x6fa8d8, env.accent, 'high');
+    }
+    this.syncEnvVisuals();
+
     // ground grid
-    const grid = new THREE.GridHelper(160, 80, 0x2fe6ff, 0x1a2c48);
+    const grid = new THREE.GridHelper(160, 80, env.accent, 0x1a2c48);
     (grid.material as THREE.Material).transparent = true;
     (grid.material as THREE.Material).opacity = 0.25;
     grid.userData.seEnv = true;
@@ -464,8 +503,9 @@ export class StageEditor {
     const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),
       new THREE.LineBasicMaterial({ color: 0xffc94d, transparent: true, opacity: 0.8 }));
     line.userData.seEnv = true; this.scene.add(line);
-    this.scene.fog = new THREE.FogExp2(0x070b14, 0.008);
-    this.scene.background = new THREE.Color(0x05070d);
+    if (!(this.scene.fog instanceof THREE.FogExp2)) {
+      this.scene.fog = new THREE.FogExp2(env.fogColor, env.fogDensity);
+    }
   }
 
   // ============================== input ========================================
@@ -1140,12 +1180,8 @@ export class StageEditor {
   private writeEnvColor(f: EnvField, n: number): void {
     if (f === 'accent') this.state.stage.accent = n;
     else this.state.stage[f] = n;
-    const st = this.state.stage;
-    this.scene.background = new THREE.Color(st.skyTop ?? new THREE.Color(0x071c3c).lerp(new THREE.Color(st.accent), 0.1).getHex());
-    if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.set(st.fogColor ?? new THREE.Color(0x5aa8e0).lerp(new THREE.Color(st.accent), 0.15).getHex());
-    }
-    this.mats = createMaterialLib(st.accent);
+    this.syncEnvVisuals();
+    this.mats = createMaterialLib(this.state.stage.accent);
     this.refreshEnvRows();
     this.markDirty();
   }
@@ -1434,6 +1470,13 @@ export class StageEditor {
       this.camTarget.z + Math.cos(this.camYaw) * cp * this.camDist,
     );
     this.camera.lookAt(this.camTarget);
+    // sky dome follows the camera like the in-game sky does
+    this.skyTime += dt;
+    if (this.sky) {
+      this.sky.mesh.position.copy(this.camera.position);
+      this.sky.material.uniforms.uTime.value = this.skyTime;
+    }
+    this.lighting?.update(dt, this.skyTime);
     // arrow-key nudge for selected
     const sp2 = 14 * dt;
     let nudged = false;
@@ -1499,6 +1542,14 @@ export class StageEditor {
     window.removeEventListener('keyup', this.onKeyUp);
     this.uiRoot.querySelector('.stage-editor')?.remove();
     this.state?.stage.placements.forEach(() => {});
+    if (this.sky) {
+      this.scene.remove(this.sky.mesh);
+      this.sky.mesh.geometry.dispose();
+      this.sky.material.dispose();
+      this.sky = null;
+    }
+    this.lighting?.dispose();
+    this.lighting = null;
     this.thumbRenderer?.dispose();
     this.thumbRenderer = null;
     this.physics.dispose();
