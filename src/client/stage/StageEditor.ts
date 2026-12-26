@@ -2798,6 +2798,7 @@ export class StageEditor {
         <div style="display:flex;gap:6px;margin-top:8px;">
           <button class="lc-open" style="${miniBtn};flex:1;">OPEN</button>
           <button class="lc-test" style="${miniBtn};flex:1;color:#4dffa8;">TEST</button>
+          <button class="lc-dup" style="${miniBtn};color:#ffc94d;" title="Duplicate stage">DUP</button>
           <button class="lc-del" style="${miniBtn};color:#ff8d9a;">DEL</button>
         </div>`;
       grid.appendChild(card);
@@ -2808,6 +2809,10 @@ export class StageEditor {
       card.querySelector('.lc-test')!.addEventListener('click', async () => {
         const full = await StageStore.get(s.id);
         if (full) { setPendingCustomStage(full); this.hooks.onTestPlay(full); }
+      });
+      card.querySelector('.lc-dup')!.addEventListener('click', async () => {
+        const copy = await StageStore.duplicate(s.id);
+        if (copy) { this.hooks.toast(`DUPLICATED → "${copy.name}"`); void this.toggleLibrary(); }
       });
       card.querySelector('.lc-del')!.addEventListener('click', async () => {
         if (confirm(`DELETE "${s.name}"?`)) { await StageStore.remove(s.id); void this.toggleLibrary(); }
