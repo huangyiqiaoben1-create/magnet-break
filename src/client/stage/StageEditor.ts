@@ -897,20 +897,25 @@ export class StageEditor {
       const wrap = document.createElement('div');
       wrap.innerHTML = `
         <div style="font-size:9px;color:#5f7792;letter-spacing:1px;margin-bottom:6px;">ENVIRONMENT</div>
-        ${(['accent', 'skyTop', 'skyBottom', 'fogColor'] as const).map((f) => {
-          const cur = this.state.stage[f] ?? (f === 'accent' ? 0x2fe6ff : undefined);
-          const hex = cur !== undefined ? '#' + cur.toString(16).padStart(6, '0') : '';
-          const label = f === 'skyTop' ? 'SKY TOP' : f === 'skyBottom' ? 'SKY BOTTOM' : f === 'fogColor' ? 'FOG' : 'ACCENT';
-          return `<label style="font-size:9px;color:#7d93ad;">${label}</label>
-            <input type="color" data-env="${f}" value="${hex || '#2fe6ff'}" style="width:100%;height:26px;background:rgba(10,16,32,.8);border:1px solid rgba(90,120,160,.3);margin:2px 0 6px;cursor:pointer;"/>`;
-        }).join('')}
-        <div style="font-size:9px;color:#5f7792;line-height:1.5;">CLICK OBJECT OR PICK PALETTE ITEM</div>`;
+        <div class="env-rows"></div>
+        <div class="env-picker" style="display:none;margin-top:6px;"></div>
+        <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">CLICK OBJECT OR PICK PALETTE ITEM</div>`;
+      const rows = wrap.querySelector('.env-rows') as HTMLElement;
+      for (const f of ENV_FIELDS) {
+        const row = document.createElement('button');
+        row.className = 'env-row';
+        row.dataset.env = f;
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;width:100%;padding:5px 6px;margin:2px 0;background:rgba(14,22,42,.7);border:1px solid rgba(90,120,160,.25);cursor:pointer;font-family:inherit;';
+        row.innerHTML = `<span class="env-swatch" style="width:22px;height:22px;border:1px solid rgba(255,255,255,.25);flex-shrink:0;"></span>
+          <span class="env-label" style="flex:1;text-align:left;font-size:9px;letter-spacing:1px;color:#7d93ad;">${ENV_LABELS[f]}</span>
+          <span class="env-hex" style="font-size:9px;color:#9fb4cc;font-family:monospace;"></span>`;
+        row.addEventListener('click', () => this.toggleEnvPicker(f));
+        rows.appendChild(row);
+      }
       this.propEl.appendChild(wrap);
-      wrap.querySelectorAll('input[data-env]').forEach((inp) => {
-        inp.addEventListener('input', () => this.applyEnv(inp as HTMLInputElement));
-        // rebuild level once on release so accent recolours placed parts
-        inp.addEventListener('change', () => { this.rebuildLevel(); this.refreshGhost(); });
-      });
+      this.envPickerEl = wrap.querySelector('.env-picker') as HTMLElement;
+      this.refreshEnvRows();
+      if (this.envOpenField) this.showEnvPicker(this.envOpenField);
       return;
     }
     const ids = [...this.state.selected];
@@ -988,20 +993,160 @@ export class StageEditor {
     this.rebuildLevel(); this.refreshSelection(); this.markDirty();
   }
 
-  /** ENVIRONMENT panel: sky/fog/accent recolour, applied live to the editor scene. */
-  private applyEnv(inp: HTMLInputElement): void {
-    const f = inp.dataset.env as 'accent' | 'skyTop' | 'skyBottom' | 'fogColor';
-    const n = parseInt(inp.value.replace('#', ''), 16);
-    if (Number.isNaN(n)) return;
+  // ---- environment HSV picker ----------------------------------------------
+
+  private envOpenField: EnvField | null = null;
+  private envPickerEl: HTMLElement | null = null;
+  private envH = 200; private envS = 0.8; private envV = 0.9;
+  private envPadEl: HTMLElement | null = null;
+  private envDotEl: HTMLElement | null = null;
+  private envHueEl: HTMLInputElement | null = null;
+  private envHexEl: HTMLInputElement | null = null;
+
+  private envHexOf(f: EnvField): number {
+    return this.state.stage[f] ?? (f === 'accent' ? 0x2fe6ff : 0x0a1830);
+  }
+
+  private refreshEnvRows(): void {
+    this.propEl.querySelectorAll<HTMLElement>('.env-row').forEach((row) => {
+      const f = row.dataset.env as EnvField;
+      const hex = this.envHexOf(f);
+      const sw = row.querySelector('.env-swatch') as HTMLElement;
+      const hx = row.querySelector('.env-hex') as HTMLElement;
+      sw.style.background = '#' + hex.toString(16).padStart(6, '0');
+      hx.textContent = '#' + hex.toString(16).padStart(6, '0');
+      row.style.borderColor = this.envOpenField === f ? 'rgba(47,230,255,.7)' : 'rgba(90,120,160,.25)';
+      row.style.background = this.envOpenField === f ? 'rgba(47,230,255,.15)' : 'rgba(14,22,42,.7)';
+    });
+  }
+
+  private toggleEnvPicker(f: EnvField): void {
+    this.envOpenField = this.envOpenField === f ? null : f;
+    this.refreshEnvRows();
+    if (this.envPickerEl) {
+      if (this.envOpenField) this.showEnvPicker(this.envOpenField);
+      else this.envPickerEl.style.display = 'none';
+    }
+  }
+
+  private showEnvPicker(f: EnvField): void {
+    if (!this.envPickerEl) return;
+    this.envPickerEl.style.display = 'block';
+    const [h, s, v] = hexToHsv(this.envHexOf(f));
+    this.envH = h; this.envS = s; this.envV = v;
+    const hueCss = `linear-gradient(to right, ${[0, 60, 120, 180, 240, 300, 360].map((x) => `hsl(${x},100%,50%)`).join(',')})`;
+    this.envPickerEl.innerHTML = `
+      <div class="env-pad" style="position:relative;width:100%;height:78px;cursor:crosshair;border:1px solid rgba(90,120,160,.4);background:linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,hsl(${Math.round(h)},100%,50%));">
+        <div class="env-dot" style="position:absolute;width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid rgba(0,0,0,.6);transform:translate(-50%,-50%);pointer-events:none;"></div>
+      </div>
+      <input class="env-hue" type="range" min="0" max="360" value="${Math.round(h)}" style="width:100%;margin-top:5px;accent-color:#2fe6ff;"/>
+      <div style="display:flex;gap:6px;margin-top:6px;align-items:center;">
+        <input class="env-hexin" type="text" maxlength="7" value="#${this.envHexOf(f).toString(16).padStart(6, '0')}" style="flex:1;background:rgba(10,16,32,.8);border:1px solid rgba(90,120,160,.3);color:#e8f4ff;padding:4px 6px;font-size:10px;font-family:monospace;outline:none;"/>
+        <button class="env-ok" style="padding:4px 8px;font-size:9px;letter-spacing:1px;font-family:inherit;cursor:pointer;background:rgba(47,230,255,.2);border:1px solid rgba(47,230,255,.6);color:#e8f4ff;">DONE</button>
+      </div>
+      <div class="env-presets" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;"></div>`;
+    this.envPadEl = this.envPickerEl.querySelector('.env-pad') as HTMLElement;
+    this.envDotEl = this.envPickerEl.querySelector('.env-dot') as HTMLElement;
+    this.envHueEl = this.envPickerEl.querySelector('.env-hue') as HTMLInputElement;
+    this.envHexEl = this.envPickerEl.querySelector('.env-hexin') as HTMLInputElement;
+    this.envHueEl.style.background = hueCss;
+    this.syncEnvDot();
+    // SV pad drag
+    const padUpdate = (e: PointerEvent): void => {
+      const r = this.envPadEl!.getBoundingClientRect();
+      this.envS = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+      this.envV = Math.min(1, Math.max(0, 1 - (e.clientY - r.top) / r.height));
+      this.syncEnvDot();
+      this.applyEnvLive();
+    };
+    this.envPadEl.addEventListener('pointerdown', (e) => {
+      this.envPadEl!.setPointerCapture(e.pointerId);
+      padUpdate(e);
+      const mv = (ev: PointerEvent) => padUpdate(ev);
+      const up = () => {
+        this.envPadEl!.removeEventListener('pointermove', mv);
+        this.envPadEl!.removeEventListener('pointerup', up);
+        this.commitEnv();
+      };
+      this.envPadEl!.addEventListener('pointermove', mv);
+      this.envPadEl!.addEventListener('pointerup', up);
+    });
+    // hue slider
+    this.envHueEl.addEventListener('input', () => {
+      this.envH = Number(this.envHueEl!.value);
+      this.envPadEl!.style.background = `linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,hsl(${Math.round(this.envH)},100%,50%))`;
+      this.syncEnvDot();
+      this.applyEnvLive();
+    });
+    this.envHueEl.addEventListener('change', () => this.commitEnv());
+    // hex input
+    this.envHexEl.addEventListener('change', () => {
+      const n = parseInt(this.envHexEl!.value.replace('#', ''), 16);
+      if (!Number.isNaN(n) && n >= 0 && n <= 0xffffff) {
+        const [h, s, v] = hexToHsv(n);
+        this.envH = h; this.envS = s; this.envV = v;
+        this.syncEnvDot();
+        this.applyEnvLive();
+        this.commitEnv();
+      }
+    });
+    // presets
+    for (const p of ENV_PRESETS) {
+      const b = document.createElement('button');
+      b.style.cssText = `width:20px;height:20px;border:1px solid rgba(255,255,255,.25);background:#${p.toString(16).padStart(6, '0')};cursor:pointer;padding:0;`;
+      b.title = '#' + p.toString(16).padStart(6, '0');
+      b.addEventListener('click', () => {
+        const [h, s, v] = hexToHsv(p);
+        this.envH = h; this.envS = s; this.envV = v;
+        this.envHexEl!.value = '#' + p.toString(16).padStart(6, '0');
+        this.envHueEl!.value = String(Math.round(h));
+        this.envPadEl!.style.background = `linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,hsl(${Math.round(h)},100%,50%))`;
+        this.syncEnvDot();
+        this.applyEnvLive();
+        this.commitEnv();
+      });
+      this.envPickerEl.querySelector('.env-presets')!.appendChild(b);
+    }
+    // DONE closes the picker
+    this.envPickerEl.querySelector('.env-ok')!.addEventListener('click', () => this.toggleEnvPicker(f));
+    this.refreshEnvRows();
+  }
+
+  private syncEnvDot(): void {
+    if (this.envDotEl) {
+      this.envDotEl.style.left = `${this.envS * 100}%`;
+      this.envDotEl.style.top = `${(1 - this.envV) * 100}%`;
+    }
+    if (this.envHexEl && document.activeElement !== this.envHexEl) {
+      this.envHexEl.value = '#' + hsvToHex(this.envH, this.envS, this.envV).toString(16).padStart(6, '0');
+    }
+  }
+
+  /** Write the picker's HSV colour into the stage + live-tint the backdrop. */
+  private applyEnvLive(): void {
+    if (!this.envOpenField) return;
+    const n = hsvToHex(this.envH, this.envS, this.envV);
+    this.writeEnvColor(this.envOpenField, n);
+  }
+
+  /** Commit: rebuild level so accent recolours placed parts, then refresh rows. */
+  private commitEnv(): void {
+    this.rebuildLevel();
+    this.refreshGhost();
+    this.refreshEnvRows();
+    this.markDirty();
+  }
+
+  private writeEnvColor(f: EnvField, n: number): void {
     if (f === 'accent') this.state.stage.accent = n;
     else this.state.stage[f] = n;
-    // live-tint the editor backdrop so changes are visible immediately
     const st = this.state.stage;
     this.scene.background = new THREE.Color(st.skyTop ?? new THREE.Color(0x071c3c).lerp(new THREE.Color(st.accent), 0.1).getHex());
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.set(st.fogColor ?? new THREE.Color(0x5aa8e0).lerp(new THREE.Color(st.accent), 0.15).getHex());
     }
     this.mats = createMaterialLib(st.accent);
+    this.refreshEnvRows();
     this.markDirty();
   }
 
@@ -1361,6 +1506,40 @@ export class StageEditor {
 }
 
 const snap = (v: number): number => Math.round(v * 2) / 2;
+
+// ---- HSV color helpers for the environment picker -------------------------
+const hsvToRgb = (h: number, s: number, v: number): [number, number, number] => {
+  const c = v * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = v - c;
+  const seg = Math.floor(h / 60) % 6;
+  const r = [c, x, 0, 0, x, c][seg], g = [x, c, c, x, 0, 0][seg], bl = [0, 0, x, c, c, x][seg];
+  return [(r + m) * 255, (g + m) * 255, (bl + m) * 255];
+};
+const rgbToHsv = (r: number, g: number, bl: number): [number, number, number] => {
+  r /= 255; g /= 255; bl /= 255;
+  const mx = Math.max(r, g, bl), mn = Math.min(r, g, bl), d = mx - mn;
+  let h = 0;
+  if (d) {
+    if (mx === r) h = 60 * (((g - bl) / d) % 6);
+    else if (mx === g) h = 60 * ((bl - r) / d + 2);
+    else h = 60 * ((r - g) / d + 4);
+  }
+  if (h < 0) h += 360;
+  return [h, mx ? d / mx : 0, mx];
+};
+const hsvToHex = (h: number, s: number, v: number): number => {
+  const [r, g, bl] = hsvToRgb(h, s, v);
+  return (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(bl);
+};
+const hexToHsv = (hex: number): [number, number, number] =>
+  rgbToHsv((hex >> 16) & 255, (hex >> 8) & 255, hex & 255);
+
+type EnvField = 'accent' | 'skyTop' | 'skyBottom' | 'fogColor';
+const ENV_FIELDS: EnvField[] = ['accent', 'skyTop', 'skyBottom', 'fogColor'];
+const ENV_LABELS: Record<EnvField, string> = { accent: 'ACCENT', skyTop: 'SKY TOP', skyBottom: 'SKY BOTTOM', fogColor: 'FOG' };
+const ENV_PRESETS: number[] = [
+  0x2fe6ff, 0x071c3c, 0x9fe2ff, 0xff4d8d, 0xb46bff, 0x4dffa8,
+  0xff8ad8, 0xffd27a, 0x7dff6a, 0xff6a4d, 0xf2f6ff, 0x0a0e18,
+];
 const btnCss = 'background:rgba(14,22,42,.85);border:1px solid rgba(90,120,160,.4);color:#c8d8ec;padding:6px 12px;font-size:10px;letter-spacing:1px;font-family:inherit;cursor:pointer;';
 const miniBtn = 'background:rgba(14,22,42,.85);border:1px solid rgba(90,120,160,.4);color:#c8d8ec;padding:3px 8px;font-size:9px;letter-spacing:1px;font-family:inherit;cursor:pointer;';
 const numCss = 'width:100%;background:rgba(10,16,32,.8);border:1px solid rgba(90,120,160,.3);color:#e8f4ff;padding:4px 6px;font-size:10px;font-family:inherit;margin:2px 0 6px;box-sizing:border-box;';
