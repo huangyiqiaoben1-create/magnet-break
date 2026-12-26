@@ -258,6 +258,10 @@ export class StageEditor {
   private snapEnabled = true;
   /** Viewport helper visibility — persisted per user, applied without rebuild. */
   private viewToggles = { grid: true, bounds: true, rails: true };
+  /** X-ray: non-selected placements render translucent so dense stages stay
+   *  selectable. Session + localStorage persisted; materials are cloned per
+   *  mesh and cached in userData so toggling never leaks or rebuilds. */
+  private xrayMode = false;
   /** Collection names hidden via the outliner — a view pref, not stage data. */
   private hiddenCollections = new Set<string>();
   /** Grid step for move/place snapping. */
@@ -327,6 +331,7 @@ export class StageEditor {
       }
       const rc = JSON.parse(localStorage.getItem('mb.se.recent') ?? 'null');
       if (Array.isArray(rc)) this.recentPrefabs = rc.filter((x): x is string => typeof x === 'string').slice(0, 8);
+      this.xrayMode = localStorage.getItem('mb.se.xray') === '1';
     } catch { /* corrupt prefs must not break the editor */ }
     this.ghostMat = new THREE.MeshBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.45, depthWrite: false });
     this.scene.add(this.levelRoot);
@@ -676,6 +681,7 @@ export class StageEditor {
     if (!this.viewToggles.rails) {
       this.levelRoot.traverse((o) => { if (o.userData.seRailPathId) o.visible = false; });
     }
+    this.applyXray();
     // Rapier only registers fresh colliders in the broad-phase after a step —
     // without this every raycast (groundHit/validator) misses and clicks
     // always land on the ground plane
@@ -772,6 +778,7 @@ export class StageEditor {
       this.levelRoot.add(g);
       this.placementGroups.set(pl.id, g);
       g.visible = !this.collectionHidden(pl);
+      if (this.xrayMode) this.applyXray();
     }
   }
 
@@ -886,6 +893,42 @@ export class StageEditor {
       });
     }
     this.hooks.toast(`VIEW: ${layer.toUpperCase()} ${this.viewToggles[layer] ? 'ON' : 'OFF'}`);
+  }
+
+  private toggleXray(): void {
+    this.xrayMode = !this.xrayMode;
+    try { localStorage.setItem('mb.se.xray', this.xrayMode ? '1' : '0'); } catch { /* private mode */ }
+    this.applyXray();
+    this.hooks.toast(`X-RAY ${this.xrayMode ? 'ON — OTHERS TRANSLUCENT' : 'OFF'}`);
+  }
+
+  /** Swap non-selected placements to a cached translucent material clone.
+   *  Originals live in userData.mbXrayOrig, clones in mbXrayMat — shared-lib
+   *  materials are never mutated, only per-mesh references swapped. */
+  private applyXray(): void {
+    for (const [id, g] of this.placementGroups) {
+      const selected = this.state.selected.has(id);
+      g.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const mat = mesh.material;
+        if (Array.isArray(mat) || !mat) return;
+        const ud = mesh.userData as { mbXrayOrig?: THREE.Material; mbXrayMat?: THREE.Material };
+        if (this.xrayMode && !selected) {
+          if (!ud.mbXrayMat) {
+            ud.mbXrayOrig = mat;
+            const clone = mat.clone();
+            clone.transparent = true;
+            clone.opacity = 0.16;
+            clone.depthWrite = false;
+            ud.mbXrayMat = clone;
+          }
+          mesh.material = ud.mbXrayMat;
+        } else if (ud.mbXrayOrig) {
+          mesh.material = ud.mbXrayOrig;
+        }
+      });
+    }
   }
 
   // ============================== input ========================================
@@ -1361,6 +1404,7 @@ export class StageEditor {
     }
     if (k === '[') this.scaleSelected(0.9);
     if (k === ']') this.scaleSelected(1.1);
+    if (k === 'x') { e.preventDefault(); this.toggleXray(); return; }
     if (k === 'f') this.focusSelected();
   };
   private onKeyUp = (e: KeyboardEvent): void => { this.keys.delete(e.key.toLowerCase()); if (this.keys.size === 0) this.flushPhysics(); };
@@ -2230,6 +2274,7 @@ export class StageEditor {
     if (this.selBox) { this.scene.remove(this.selBox); this.selBox = null; }
     this.refreshRailHandles();
     if (!this.state.selected.size) {
+      if (this.xrayMode) this.applyXray();
       this.refreshTranslateGizmo();
       this.refreshProps();
       this.refreshOutliner();
@@ -2252,6 +2297,7 @@ export class StageEditor {
       this.scene.add(this.selBox);
     }
     this.refreshTranslateGizmo();
+    if (this.xrayMode) this.applyXray();
     // mid-drag the props/outliner DOM would be rebuilt every mousemove —
     // defer to the pointer-up refresh instead
     if (!this.drag) {
@@ -4212,7 +4258,7 @@ export class StageEditor {
       ['SELECTION', 'A all · Alt+A none · Ctrl+I invert · H hide · Alt+H unhide · Ctrl+D dup · Shift+D dup+grab · Del delete · Ctrl+C/V copy/paste'],
       ['GROUPS', 'Ctrl+G group · Ctrl+Shift+G ungroup · F3 = collections/commands'],
       ['RAIL', 'click = point · click segment = insert · click point = delete · Ctrl+click = duplicate · Alt/H = air point (Q/E height) · ENTER/RMB done'],
-      ['VIEWS', 'Numpad 1/3/7 presets · Ctrl = opposite · 5 ortho · . frame sel · 0 frame all · drag view gizmo = orbit · click axis = snap'],
+      ['VIEWS', 'Numpad 1/3/7 presets · Ctrl = opposite · 5 ortho · . frame sel · 0 frame all · X x-ray · drag view gizmo = orbit · click axis = snap'],
       ['CAMERA', 'numpad 2/4/6/8 orbit · +/- zoom · F3 palette · bookmarks via F3 "Camera:"'],
       ['SNAP', 'Shift+Tab toggle · SHIFT drag = fine · ALT drag = free'],
       ['FILE', 'Ctrl+S save · Ctrl+Enter test play · drag palette card onto view = place'],
@@ -4303,6 +4349,7 @@ export class StageEditor {
       C('View: Toggle Grid', 'workspace grid visibility', () => this.toggleViewLayer('grid')),
       C('View: Toggle Bounds Outline', 'build-bounds rectangle', () => this.toggleViewLayer('bounds')),
       C('View: Toggle Rail Network', 'committed rail tubes', () => this.toggleViewLayer('rails')),
+      C('View: Toggle X-Ray', 'non-selected parts become translucent', () => this.toggleXray()),
       // snap
       C('Toggle Snap (Shift+Tab)', '', () => this.toggleSnap()),
       C('Grid Size: 0.1', '', () => { this.gridSize = 0.1; this.refreshSnapBar(); }),

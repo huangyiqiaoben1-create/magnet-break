@@ -348,6 +348,27 @@ check('recent dedupes category listing', await run(`(() => { const btns=[...ed.p
 await run(`ed.recentPrefabs = []; ed.buildPalette()`);
 await sleep(100);
 
+// ---------- TEST: x-ray mode ----------
+await run(`ed.xrayMode = true; ed.state.selected = new Set(['t1']); ed.refreshSelection(); ed.applyXray()`);
+await sleep(200);
+const xray = await run(`(() => {
+  const g2 = ed.placementGroups.get('t2'); let op = -1;
+  g2?.traverse(o => { if (op < 0 && o.isMesh && !Array.isArray(o.material)) op = o.material.opacity; });
+  const g1 = ed.placementGroups.get('t1'); let op1 = -1;
+  g1?.traverse(o => { if (op1 < 0 && o.isMesh && !Array.isArray(o.material)) op1 = o.material.opacity; });
+  return { other: op, sel: op1 };
+})()`);
+check('x-ray fades non-selected', Math.abs(xray.other - 0.16) < 0.01, JSON.stringify(xray));
+check('x-ray keeps selected opaque', xray.sel > 0.5, `sel opacity=${xray.sel}`);
+await run(`ed.toggleXray()`);
+await sleep(150);
+const xrayOff = await run(`(() => {
+  const g2 = ed.placementGroups.get('t2'); let op = -1;
+  g2?.traverse(o => { if (op < 0 && o.isMesh && !Array.isArray(o.material)) op = o.material.opacity; });
+  return op;
+})()`);
+check('x-ray off restores materials', xrayOff > 0.5, `opacity=${xrayOff}`);
+
 // ---------- errors ----------
 check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 
