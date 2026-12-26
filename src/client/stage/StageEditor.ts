@@ -213,6 +213,9 @@ export class StageEditor {
     railPointIdx?: number;
     marquee?: { x0: number; y0: number; x1: number; y1: number; el: HTMLElement };
   } | null = null;
+  /** Active touch/mouse pointers for pinch-zoom + two-finger pan. */
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private pinch: { dist: number; midX: number; midY: number; camDist: number; target: THREE.Vector3 } | null = null;
   private keys = new Set<string>();
   private raf = 0;
   private disposed = false;
@@ -871,6 +874,21 @@ export class StageEditor {
       else if (e.button === 2) this.cancelModal();
       return;
     }
+    // multi-touch: track every contact; a second finger switches the gesture
+    // to pinch-zoom + two-finger pan (touch devices have no wheel/RMB)
+    this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.activePointers.size >= 2) {
+      if (this.activePointers.size === 2 && (!this.drag || this.drag.kind === 'orbit' || this.drag.kind === 'pan')) {
+        const [a, b] = [...this.activePointers.values()];
+        this.pinch = {
+          dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+          midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2,
+          camDist: this.camDist, target: this.camTarget.clone(),
+        };
+        if (this.drag) this.drag = null;
+      }
+      return;
+    }
     const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
     if (e.button === 2 || e.button === 1) {
@@ -995,6 +1013,22 @@ export class StageEditor {
   };
 
   private onPointerMove = (e: PointerEvent): void => {
+    const tracked = this.activePointers.get(e.pointerId);
+    if (tracked) { tracked.x = e.clientX; tracked.y = e.clientY; }
+    // pinch: finger spread = zoom, midpoint drift = pan (incremental)
+    if (this.pinch && this.activePointers.size >= 2) {
+      const [a, b] = [...this.activePointers.values()];
+      const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+      this.camDist = Math.min(160, Math.max(6, this.camDist * (this.pinch.dist / dist)));
+      const dx = midX - this.pinch.midX, dy = midY - this.pinch.midY;
+      const s = this.camDist * 0.0016;
+      const fwd = new THREE.Vector3(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+      const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+      this.camTarget.addScaledVector(right, -dx * s).addScaledVector(fwd, dy * s);
+      this.pinch.dist = dist; this.pinch.midX = midX; this.pinch.midY = midY;
+      return;
+    }
     const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
     this.lastMouseX = e.clientX;
@@ -1187,6 +1221,8 @@ export class StageEditor {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
+    if (this.activePointers.size < 2) this.pinch = null;
     if (this.drag?.kind === 'place' && this.state.activePrefab && !this.drag.moved) {
       const hit = this.groundHit(e);
       if (hit) this.placeAt(hit.point, e);
@@ -1340,6 +1376,8 @@ export class StageEditor {
   };
 
   private onPointerCancel = (): void => {
+    this.activePointers.clear();
+    this.pinch = null;
     if (this.drag) { this.drag = null; this.flushPhysics(); }
     if (this.modal) this.cancelModal();
   };
