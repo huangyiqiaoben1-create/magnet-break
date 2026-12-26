@@ -356,6 +356,20 @@ export class RemoteMatch implements HudHost {
   private titanWarnMat: THREE.MeshBasicMaterial | null = null;
   private titanWarnT = 0;
   private titanWarnPos = new THREE.Vector3();
+  // FLUX FRONT node mirror (host-driven via snapshot.ms)
+  private fluxNodes: {
+    g: THREE.Group;
+    ringMat: THREE.MeshBasicMaterial;
+    discMat: THREE.MeshBasicMaterial;
+    beamMat: THREE.MeshBasicMaterial;
+    progMesh: THREE.Mesh;
+    progMat: THREE.MeshBasicMaterial;
+    bucket: number;
+    leader: number;
+  }[] = [];
+  private fluxLinks: { line: THREE.Line; mat: THREE.LineBasicMaterial }[] = [];
+  private fluxLinksBuilt = false;
+
   // BATTLE ROYALE mirror (zone ring, player-built structures, opened chests — host-driven via snapshot.ms)
   private brZoneMeshes: THREE.Object3D[] = [];
   private brZoneBaseR = 0;
@@ -810,6 +824,11 @@ export class RemoteMatch implements HudHost {
     // ---- FIELD DOMINION control zone (ms = [x,y,z,r,owner,phaseIdx,phaseT])
     if (this.modeId === 'dominion' && snap.ms && snap.ms.length >= 7) {
       this.syncDominion(snap.ms);
+    }
+
+    // ---- FLUX FRONT field nodes (ms = [3, (x,y,z,r,owner,p0,p1,disrupted,disabledT01,cx,cy,cz) * 3])
+    if (this.modeId === 'fluxfront' && snap.ms && snap.ms.length >= 34 && snap.ms[0] === 3) {
+      this.syncFlux(snap.ms);
     }
 
     // ---- TITAN SCRAMBLE telegraph (ms = [phase,warnT01,x,y,z])
@@ -1834,6 +1853,117 @@ export class RemoteMatch implements HudHost {
     void sc;
   }
 
+  /** Mirror the host's FLUX FRONT field nodes + control links.
+   *  ms = [3, (x,y,z,r,owner,p0,p1,disrupted,disabledT01,cx,cy,cz) * 3] */
+  private syncFlux(ms: number[]): void {
+    const R = 6.5;
+    const NEUTRAL = 0x8fa6b8;
+    const DISRUPT = 0xff5470;
+    const o = 1;
+    // lazily build node visuals
+    while (this.fluxNodes.length < 3) {
+      const ringMat = new THREE.MeshBasicMaterial({ color: NEUTRAL, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const discMat = new THREE.MeshBasicMaterial({ color: NEUTRAL, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const beamMat = new THREE.MeshBasicMaterial({ color: NEUTRAL, transparent: true, opacity: 0.13, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const progMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      const g = new THREE.Group();
+      const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, y: number, rx = true) => {
+        const m = new THREE.Mesh(geo, mat);
+        if (rx) m.rotation.x = -Math.PI / 2;
+        m.position.y = y;
+        g.add(m);
+        return m;
+      };
+      mk(new THREE.RingGeometry(R - 0.35, R, 64), ringMat, 0.5);
+      mk(new THREE.RingGeometry(R * 0.45, R * 0.45 + 0.14, 48), ringMat, 0.51);
+      mk(new THREE.CircleGeometry(R - 0.4, 48), discMat, 0.48);
+      const progMesh = mk(new THREE.RingGeometry(R + 0.22, R + 0.55, 64, 1, -Math.PI / 2, 0.001), progMat, 0.52);
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.7, 4.6, 14, 1, true), beamMat);
+      beam.position.y = 2.4;
+      g.add(beam);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.22, 14), new THREE.MeshStandardMaterial({ color: 0x2c3a4a, metalness: 0.85, roughness: 0.3 }));
+      cap.position.y = 0.12;
+      g.add(cap);
+      g.visible = false;
+      this.scene.add(g);
+      this.fluxNodes.push({ g, ringMat, discMat, beamMat, progMesh, progMat, bucket: -1, leader: -1 });
+    }
+    const parsed: { x: number; y: number; z: number; r: number; owner: number; p0: number; p1: number; dis: boolean; disT: number; cx: number; cy: number; cz: number }[] = [];
+    for (let i = 0; i < 3; i++) {
+      const b = o + i * 12;
+      parsed.push({
+        x: ms[b], y: ms[b + 1], z: ms[b + 2], r: ms[b + 3],
+        owner: Math.round(ms[b + 4]), p0: ms[b + 5], p1: ms[b + 6],
+        dis: ms[b + 7] > 0.5, disT: ms[b + 8], cx: ms[b + 9], cy: ms[b + 10], cz: ms[b + 11],
+      });
+    }
+    // link lines (built once positions are known — nodes are static)
+    if (!this.fluxLinksBuilt) {
+      this.fluxLinksBuilt = true;
+      for (let i = 0; i < 3; i++) {
+        for (let j = i + 1; j < 3; j++) {
+          const a = parsed[i];
+          const c = parsed[j];
+          const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(a.x, 0.6, a.z), new THREE.Vector3(c.x, 0.6, c.z)]);
+          const mat = new THREE.LineBasicMaterial({ color: 0x2fe6ff, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false });
+          const line = new THREE.Line(geo, mat);
+          line.visible = false;
+          line.frustumCulled = false;
+          this.scene.add(line);
+          this.fluxLinks.push({ line, mat });
+        }
+      }
+    }
+    for (let i = 0; i < 3; i++) {
+      const n = parsed[i];
+      const v = this.fluxNodes[i];
+      const sc = n.r / R;
+      v.g.visible = true;
+      v.g.position.set(n.x, 0, n.z);
+      v.g.scale.setScalar(sc);
+      const ownerCol = n.owner === -1 ? NEUTRAL : n.owner === 0 ? 0x2fe6ff : 0xffa42e;
+      const col = n.disT > 0.01 ? 0x5a6470 : n.dis ? DISRUPT : ownerCol;
+      v.ringMat.color.setHex(col);
+      v.discMat.color.setHex(col);
+      v.beamMat.color.setHex(col);
+      const flicker = n.dis ? 0.55 + Math.sin(this.time * 18) * 0.3 : 0;
+      v.ringMat.opacity = n.disT > 0.01 ? 0.22 : n.owner !== -1 ? 0.7 + Math.sin(this.time * 4) * 0.16 : 0.5 + Math.sin(this.time * 2.2) * 0.15;
+      v.discMat.opacity = n.disT > 0.01 ? 0.03 : n.owner !== -1 ? 0.13 : 0.08;
+      v.beamMat.opacity = n.disT > 0.01 ? 0.05 : 0.12 + flicker * 0.2;
+      v.g.rotation.y = this.time * 0.1 + n.x * 0.01;
+      const lead = Math.max(n.p0, n.p1);
+      const leader = n.p0 >= n.p1 ? 0 : 1;
+      const bucket = Math.round(lead * 20);
+      const frozen = n.dis || n.disT > 0.01;
+      if (bucket !== v.bucket || leader !== v.leader || (bucket === 0 && v.bucket !== 0)) {
+        v.bucket = bucket;
+        v.leader = leader;
+        v.progMesh.geometry.dispose();
+        v.progMesh.geometry = new THREE.RingGeometry(R + 0.22, R + 0.55, 64, 1, -Math.PI / 2, Math.max(0.001, lead * Math.PI * 2));
+      }
+      const showArc = !frozen && lead > 0.02;
+      v.progMat.opacity = showArc ? 0.85 : 0;
+      if (showArc) v.progMat.color.setHex(leader === 0 ? 0x2fe6ff : 0xffa42e);
+      else if (n.disT > 0.01) v.progMat.color.setHex(0x5a6470);
+      void sc;
+    }
+    // control links: pair visible when both ends share a live owner
+    let li = 0;
+    for (let i = 0; i < 3; i++) {
+      for (let j = i + 1; j < 3; j++) {
+        const a = parsed[i];
+        const c = parsed[j];
+        const { line, mat } = this.fluxLinks[li++];
+        const live = a.owner !== -1 && a.owner === c.owner && !a.dis && !c.dis && a.disT <= 0.01 && c.disT <= 0.01;
+        line.visible = live;
+        if (live) {
+          mat.color.setHex(a.owner === 0 ? 0x2fe6ff : 0xffa42e);
+          mat.opacity = 0.35 + Math.sin(this.time * 5) * 0.15;
+        }
+      }
+    }
+  }
+
   /** Grab the instanced chest views the BR map builder left in the scene. */
   private captureBrChests(): void {
     this.scene.traverse((o) => {
@@ -2216,6 +2346,25 @@ export class RemoteMatch implements HudHost {
       dz.g.removeFromParent();
     }
     this.domZones = [];
+    for (const fn of this.fluxNodes) {
+      fn.g.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          const mm = o.material as THREE.Material | THREE.Material[];
+          if (Array.isArray(mm)) mm.forEach((x) => x.dispose());
+          else mm.dispose();
+        }
+      });
+      fn.g.removeFromParent();
+    }
+    this.fluxNodes = [];
+    for (const fl of this.fluxLinks) {
+      fl.line.geometry.dispose();
+      fl.mat.dispose();
+      fl.line.removeFromParent();
+    }
+    this.fluxLinks = [];
+    this.fluxLinksBuilt = false;
     this.gadSphere.dispose();
     this.gadCyl.dispose();
     this.gadTorus.dispose();

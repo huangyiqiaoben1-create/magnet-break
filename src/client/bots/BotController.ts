@@ -7,7 +7,7 @@ import { arsenalProfile } from '../../shared/weaponProfiles';
 import type { Player } from '../player/Player';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { MagneticObject } from '../magnet/MagneticObject';
-import type { ConvoyBotState, TitanBotState } from '../modes/ModeLogic';
+import type { ConvoyBotState, FluxBotState, TitanBotState } from '../modes/ModeLogic';
 import { ENEMY_ARCHETYPES, type EnemyArchetype, type EnemyArchetypeInfo } from '../../shared/enemies';
 
 export interface BotContext {
@@ -28,6 +28,8 @@ export interface BotContext {
   modeObj?: MagneticObject | null;
   convoy?: ConvoyBotState | null;
   titan?: TitanBotState | null;
+  /** FLUX FRONT: field node summaries (owner -1 neutral, 0/1 team). */
+  flux?: FluxBotState[] | null;
   /** BATTLE ROYALE: chest/loot waypoints bots path toward when not fighting. */
   brPoints?: { x: number; z: number }[] | null;
   isEnemy(a: Player, b: Player): boolean;
@@ -579,6 +581,63 @@ export class BotController {
       if (d < 12 && d > 2.5 && this.strafeDir !== 0) {
         // strafe when close to capture zone
         _wdir.x += -dz * 0.01 * this.strafeDir;
+      }
+    } else if (ctx.modeId === 'fluxfront' && ctx.flux?.length) {
+      // FLUX FRONT: push toward the most valuable node — prefer nodes we don't own;
+      // defend disrupted/disabled nodes we do own by dragging the core back.
+      let best: FluxBotState | null = null;
+      let bestScore = -Infinity;
+      for (const n of ctx.flux) {
+        const dx = n.x - p.position.x;
+        const dz = n.z - p.position.z;
+        const d = Math.hypot(dx, dz);
+        let pri = 0;
+        if (n.owner !== p.team) pri = 3 - d * 0.04; // assault neutral/enemy node
+        else if (n.disrupted || n.disabledT > 0) pri = 2.4 - d * 0.04; // defend our node
+        else pri = 1 - d * 0.03; // regroup on owned node
+        if (pri > bestScore) {
+          bestScore = pri;
+          best = n;
+        }
+      }
+      if (best) {
+        const dx = best.x - p.position.x;
+        const dz = best.z - p.position.z;
+        const d = Math.hypot(dx, dz);
+        if (d > best.r * 0.55) {
+          _wdir.set(dx, 0, dz).normalize();
+          moving = true;
+          if (faceYaw == null) faceYaw = Math.atan2(-_wdir.x, -_wdir.z);
+        } else {
+          // inside the ring: mill around the socket, drift with the strafe
+          this.pingPong += dt * 0.4;
+          const ang = this.pingPong + this.phase;
+          _wdir.set(Math.cos(ang) * this.strafeDir, 0, Math.sin(ang) * this.strafeDir);
+          moving = true;
+        }
+        // magnet play on the node core: repel enemy cores to peel them away,
+        // attract our own disrupted cores back to the socket.
+        const coreObj = best.coreObj;
+        if (coreObj && d < 14) {
+          const cdx = coreObj.position.x - p.position.x;
+          const cdz = coreObj.position.z - p.position.z;
+          const cd = Math.hypot(cdx, cdz);
+          if (cd < 11 && cd > 1.2) {
+            const enemyNode = best.owner !== -1 && best.owner !== p.team;
+            const ownDisrupted = best.owner === p.team && (best.disrupted || best.disabledT > 0);
+            if (enemyNode || ownDisrupted) {
+              out.magnetActive = true;
+              out.magnetTarget = coreObj;
+              out.magnetMode = enemyNode ? 'repel' : 'attract';
+              faceYaw = Math.atan2(-cdx, -cdz);
+              moving = true;
+            }
+          }
+        }
+        if (this.dashTimer <= 0 && d > 5 && d < 20) {
+          this.dashTimer = 2.8 + Math.random() * 2.2;
+          out.dash = true;
+        }
       }
     } else if (ctx.modeId === 'chase' && ctx.orb) {
       // ORB CHASE: sprint after the golden orb, predicting its flee direction

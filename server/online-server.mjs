@@ -30,6 +30,7 @@ const PORT = Number(process.env.PORT || process.env.ONLINE_PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
 
 const MODE_INFO = {
+  fluxfront: { teamSize: 4, timeLimit: 300, scoreLimit: 60 },
   relay: { teamSize: 4, timeLimit: 300, scoreLimit: 3 },
   chase: { teamSize: 4, timeLimit: 240, scoreLimit: 20 },
   duel: { teamSize: 2, timeLimit: 240, scoreLimit: 3 },

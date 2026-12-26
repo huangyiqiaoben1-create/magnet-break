@@ -911,7 +911,7 @@ export class UIManager {
             el('div', { class: 'mode-meta' },
               el('span', { class: 'chip' }, m.label),
               m.scoreLimit > 0
-                ? el('span', { class: 'chip' }, id === 'chase' ? `${m.teamSize}v${m.teamSize} · FIRST CATCH WINS` : `${m.teamSize}${m.teams ? 'v' + m.teamSize : ''} · ${m.scoreLimit}${id === 'circuit' || id === 'dominion' ? ' PTS' : ' SCORE'}`)
+                ? el('span', { class: 'chip' }, id === 'chase' ? `${m.teamSize}v${m.teamSize} · FIRST CATCH WINS` : `${m.teamSize}${m.teams ? 'v' + m.teamSize : ''} · ${m.scoreLimit}${id === 'circuit' || id === 'dominion' || id === 'fluxfront' ? ' PTS' : ' SCORE'}`)
                 : el('span', { class: 'chip' }, id === 'sandbox' ? 'NO RULES' : 'NO TIMER'),
               m.timeLimit > 0 ? el('span', { class: 'chip' }, fmtTime(m.timeLimit)) : null,
             ),

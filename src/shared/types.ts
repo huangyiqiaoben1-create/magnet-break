@@ -75,7 +75,7 @@ export type AbilityId =
 export const BR_ITEM_KINDS = ['medkit', 'shield', 'bomb'] as const;
 export type BrItemKind = (typeof BR_ITEM_KINDS)[number];
 
-export type ModeId = 'relay' | 'duel' | 'taiman' | 'circuit' | 'mega' | 'free' | 'chase' | 'training' | 'sandbox' | 'convoy' | 'titan' | 'dominion' | 'story' | 'rush' | 'survival' | 'trial' | 'base' | 'battleroyale' | 'city';
+export type ModeId = 'relay' | 'fluxfront' | 'duel' | 'taiman' | 'circuit' | 'mega' | 'free' | 'chase' | 'training' | 'sandbox' | 'convoy' | 'titan' | 'dominion' | 'story' | 'rush' | 'survival' | 'trial' | 'base' | 'battleroyale' | 'city';
 
 /** BUILD LAB test modes (run inside a sandbox match; never affect saved weapon data). */
 export type LabTestId = 'free' | 'damage' | 'trajectory' | 'magnet' | 'tuning' | 'compare';

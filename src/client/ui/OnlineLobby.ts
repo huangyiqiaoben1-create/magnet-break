@@ -963,7 +963,7 @@ export class OnlineLobbyView {
           el('div', { class: 'mode-meta' },
             el('span', { class: 'chip' }, md.label),
             md.scoreLimit > 0
-              ? el('span', { class: 'chip' }, m === 'chase' ? `${md.teamSize}v${md.teamSize} · FIRST CATCH WINS` : `${md.teamSize}${md.teams ? 'v' + md.teamSize : ''} · ${md.scoreLimit}${m === 'circuit' || m === 'dominion' ? ' PTS' : ' SCORE'}`)
+              ? el('span', { class: 'chip' }, m === 'chase' ? `${md.teamSize}v${md.teamSize} · FIRST CATCH WINS` : `${md.teamSize}${md.teams ? 'v' + md.teamSize : ''} · ${md.scoreLimit}${m === 'circuit' || m === 'dominion' || m === 'fluxfront' ? ' PTS' : ' SCORE'}`)
               : el('span', { class: 'chip' }, (m as string) === 'sandbox' ? 'NO RULES' : 'NO TIMER'),
             md.timeLimit > 0 ? el('span', { class: 'chip' }, fmtTime(md.timeLimit)) : null,
           ),

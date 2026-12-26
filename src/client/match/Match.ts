@@ -516,7 +516,7 @@ export class Match {
 
     // ---- REVIVAL RAIL SYSTEM: shared rail geometry + local energy renderer
     const REVIVAL_MODES: ReadonlySet<ModeId> = new Set([
-      'relay', 'chase', 'duel', 'circuit', 'mega', 'convoy', 'titan', 'dominion',
+      'relay', 'chase', 'duel', 'circuit', 'mega', 'convoy', 'titan', 'dominion', 'fluxfront',
       'survival', 'rush', 'free', 'story',
     ]);
     this.revivalLayout = mr.revival ?? null;
@@ -2947,6 +2947,7 @@ export class Match {
     bctx.modeObj = this.mode.getModeObject?.() ?? null;
     bctx.convoy = this.mode.getConvoyState?.() ?? null;
     bctx.titan = this.mode.getTitanState?.() ?? null;
+    bctx.flux = this.mode.getFluxState?.() ?? null;
     bctx.brPoints = this.modeId === 'battleroyale' ? this.mode.getBotPoints?.() ?? null : null;
 
     for (const bot of this.bots) {
@@ -3376,7 +3377,7 @@ export class Match {
       this.finishWithWinner(1);
       return;
     }
-    const isRelay = this.modeId === 'relay' || this.modeId === 'duel' || this.modeId === 'taiman' || this.modeId === 'mega' || this.modeId === 'chase' || this.modeId === 'convoy' || this.modeId === 'titan' || this.modeId === 'dominion';
+    const isRelay = this.modeId === 'relay' || this.modeId === 'duel' || this.modeId === 'taiman' || this.modeId === 'mega' || this.modeId === 'chase' || this.modeId === 'convoy' || this.modeId === 'titan' || this.modeId === 'dominion' || this.modeId === 'fluxfront';
     const isFree = this.modeId === 'free';
     if (isRelay && this.score[0] === this.score[1] && !this.overtime) {
       this.overtime = true;

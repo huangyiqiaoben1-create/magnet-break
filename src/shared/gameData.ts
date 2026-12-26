@@ -459,6 +459,18 @@ export interface ModeDef {
 }
 
 export const MODES: Record<ModeId, ModeDef> = {
+  fluxfront: {
+    id: 'fluxfront',
+    name: 'FLUX FRONT',
+    jp: 'フラックスフロント',
+    desc: '3つのFIELD NODEを磁力コアごと奪い合う 4vs4。2つ以上を抑えるとCONTROL LINKが発動し、移動速度と得点が底上げされる。敵は磁力でノードコアを引き離してFIELD DISRUPTIONを起こせ。',
+    teamSize: 4,
+    timeLimit: 300,
+    scoreLimit: 60,
+    teams: true,
+    label: 'NODE CONTROL',
+    icon: '⬡',
+  },
   relay: {
     id: 'relay',
     name: 'FLUX RELAY',
@@ -689,7 +701,7 @@ export const MODES: Record<ModeId, ModeDef> = {
   },
 };
 
-export const MODE_ORDER: ModeId[] = ['relay', 'duel', 'taiman', 'circuit', 'chase', 'mega', 'convoy', 'titan', 'dominion', 'rush', 'survival', 'trial', 'free', 'training', 'sandbox'];
+export const MODE_ORDER: ModeId[] = ['fluxfront', 'relay', 'duel', 'taiman', 'circuit', 'chase', 'mega', 'convoy', 'titan', 'dominion', 'rush', 'survival', 'trial', 'free', 'training', 'sandbox'];
 
 // ---------------------------------------------------------------------------
 // Maps

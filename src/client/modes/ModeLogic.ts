@@ -72,6 +72,20 @@ export interface ConvoyBotState {
   obj: MagneticObject | null;
 }
 
+/** Host-side bot context for FLUX FRONT (field node summaries + magnetizable cores). */
+export interface FluxBotState {
+  x: number;
+  z: number;
+  r: number;
+  owner: number;
+  prog: [number, number];
+  disrupted: boolean;
+  disabledT: number;
+  coreX: number;
+  coreZ: number;
+  coreObj: MagneticObject | null;
+}
+
 /** Host-side bot context for TITAN SCRAMBLE (titan pos, relics, extraction points). */
 export interface TitanBotState {
   x: number;
@@ -98,6 +112,8 @@ export interface ModeRuntime {
   getModeObject?(): MagneticObject | null;
   getConvoyState?(): ConvoyBotState | null;
   getTitanState?(): TitanBotState | null;
+  /** FLUX FRONT: field node summaries for bot objective selection. */
+  getFluxState?(): FluxBotState[] | null;
   /** Flat mode-specific visual state synced to guests (NetSnapshot.ms). */
   getNetState?(): number[] | null;
   /** ZERO CURRENT: respawn override (checkpoint) for the local player. */
@@ -2022,6 +2038,434 @@ class DominionMode implements ModeRuntime {
 }
 
 // ---------------------------------------------------------------------------
+// FLUX FRONT — 3 FIELD NODEs fought over with presence + magnetized node cores.
+// Hold 2+ nodes for a CONTROL LINK (speed + score advantage). Enemies can peel a
+// node's flux core away with their magnet to trigger FIELD DISRUPTION; holding it
+// out overloads the node into a timed shutdown.
+// ---------------------------------------------------------------------------
+
+const FLUX_NODE_COUNT = 3;
+const FLUX_AUTH_R = 6.5; // authored ring radius; group.scale = map scale
+const FLUX_NEUTRAL = 0x8fa6b8;
+const FLUX_DISRUPT_COLOR = 0xff5470;
+const FLUX_LINK_SPEED = 1.12;
+
+interface FluxNode {
+  pos: THREE.Vector3;
+  radius: number;
+  group: THREE.Group;
+  ringMat: THREE.MeshBasicMaterial;
+  discMat: THREE.MeshBasicMaterial;
+  beamMat: THREE.MeshBasicMaterial;
+  progMesh: THREE.Mesh;
+  progMat: THREE.MeshBasicMaterial;
+  owner: -1 | 0 | 1;
+  prog: [number, number];
+  core: MagneticObject | null;
+  disrupted: boolean;
+  wasDisrupted: boolean;
+  disruptT: number;
+  disabledT: number;
+  progBucket: number;
+  progLeader: number;
+}
+
+class FluxFrontMode implements ModeRuntime {
+  readonly id: ModeId = 'fluxfront';
+  objective = 'Capture FIELD NODEs by standing inside them, and peel enemy node cores away with your magnet to disrupt them. Hold 2+ nodes for a CONTROL LINK.';
+  hudNote = '';
+  private host: ModeHost;
+  private nodes: FluxNode[] = [];
+  private linkLines: THREE.Line[] = [];
+  private linkMats: THREE.LineBasicMaterial[] = [];
+  private linkOn: [boolean, boolean] = [false, false];
+  private netBuf: number[] = [];
+  private fluxState: FluxBotState[] = [];
+
+  constructor(host: ModeHost) {
+    this.host = host;
+    const b = host.mapResult.bounds;
+    const sc = host.mapResult.scale ?? 1;
+    // spread the 3 nodes along the map's longer horizontal axis
+    const useX = b.maxX - b.minX >= b.maxZ - b.minZ;
+    const lo = useX ? b.minX : b.minZ;
+    const hi = useX ? b.maxX : b.maxZ;
+    const midOther = useX ? (b.minZ + b.maxZ) / 2 : (b.minX + b.maxX) / 2;
+    const fracs = [0.3, 0.5, 0.7];
+    const cy = THREE.MathUtils.clamp((host.mapResult.coreSpawn?.[1] ?? 3) * 0.8, 2.2, 6) * sc;
+    for (let i = 0; i < FLUX_NODE_COUNT; i++) {
+      const t = fracs[i];
+      const along = lo + (hi - lo) * t;
+      const x = useX ? along : midOther;
+      const z = useX ? midOther : along;
+      this.nodes.push(this.buildNode(x, cy, z, 6.5 * sc, sc));
+    }
+    this.buildLinks();
+    host.announce('FLUX FRONT — SEIZE THE FIELD NODES', '#9bf6ff');
+  }
+
+  private buildNode(x: number, cy: number, z: number, radius: number, sc: number): FluxNode {
+    const host = this.host;
+    const group = new THREE.Group();
+    group.scale.setScalar(sc);
+    const ringMat = new THREE.MeshBasicMaterial({ color: FLUX_NEUTRAL, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    const discMat = new THREE.MeshBasicMaterial({ color: FLUX_NEUTRAL, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    const progMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    const beamMat = new THREE.MeshBasicMaterial({ color: FLUX_NEUTRAL, transparent: true, opacity: 0.13, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, y: number): THREE.Mesh => {
+      const m = new THREE.Mesh(geo, mat);
+      m.rotation.x = -Math.PI / 2;
+      m.position.y = y;
+      group.add(m);
+      return m;
+    };
+    mk(new THREE.RingGeometry(FLUX_AUTH_R - 0.35, FLUX_AUTH_R, 64), ringMat, 0.5);
+    mk(new THREE.RingGeometry(FLUX_AUTH_R * 0.45, FLUX_AUTH_R * 0.45 + 0.14, 48), ringMat, 0.51);
+    mk(new THREE.CircleGeometry(FLUX_AUTH_R - 0.4, 48), discMat, 0.48);
+    const progMesh = mk(new THREE.RingGeometry(FLUX_AUTH_R + 0.22, FLUX_AUTH_R + 0.55, 64, 1, -Math.PI / 2, 0.001), progMat, 0.52);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.7, 4.6, 14, 1, true), beamMat);
+    beam.position.y = 2.4;
+    group.add(beam);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.22, 14), new THREE.MeshStandardMaterial({ color: 0x2c3a4a, metalness: 0.85, roughness: 0.3 }));
+    cap.position.y = 0.12;
+    group.add(cap);
+    group.position.set(x, 0, z);
+    host.scene.add(group);
+
+    const core = host.magnets.addObject({
+      type: 'core',
+      weight: 'light',
+      position: [x, cy, z],
+      half: [0.5, 0.5, 0.5],
+      mass: 6,
+      response: 1.7,
+      label: 'FLUX NODE',
+      color: 0xbfe9ff,
+    });
+    core.setHighlight(0.4);
+    return {
+      pos: new THREE.Vector3(x, cy, z),
+      radius,
+      group,
+      ringMat,
+      discMat,
+      beamMat,
+      progMesh,
+      progMat,
+      owner: -1,
+      prog: [0, 0],
+      core,
+      disrupted: false,
+      wasDisrupted: false,
+      disruptT: 0,
+      disabledT: 0,
+      progBucket: -1,
+      progLeader: -1,
+    };
+  }
+
+  private buildLinks(): void {
+    // static pair lines between node sockets; visibility/color driven per frame
+    for (let i = 0; i < FLUX_NODE_COUNT; i++) {
+      for (let j = i + 1; j < FLUX_NODE_COUNT; j++) {
+        const a = this.nodes[i].pos;
+        const c = this.nodes[j].pos;
+        const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(a.x, 0.6, a.z), new THREE.Vector3(c.x, 0.6, c.z)]);
+        const mat = new THREE.LineBasicMaterial({ color: 0x2fe6ff, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false });
+        const line = new THREE.Line(geo, mat);
+        line.visible = false;
+        line.frustumCulled = false;
+        this.host.scene.add(line);
+        this.linkLines.push(line);
+        this.linkMats.push(mat);
+      }
+    }
+  }
+
+  /** ms = [3, (x,y,z,r,owner,p0,p1,disrupted,disabledT01,cx,cy,cz) * 3] */
+  getNetState(): number[] | null {
+    this.netBuf.length = 0;
+    this.netBuf.push(FLUX_NODE_COUNT);
+    for (const n of this.nodes) {
+      const c = n.core?.position ?? n.pos;
+      this.netBuf.push(n.pos.x, n.pos.y, n.pos.z, n.radius, n.owner, n.prog[0], n.prog[1], n.disrupted ? 1 : 0, Math.min(1, n.disabledT / 6), c.x, c.y, c.z);
+    }
+    return this.netBuf;
+  }
+
+  getFluxState(): FluxBotState[] {
+    this.fluxState.length = 0;
+    for (const n of this.nodes) {
+      const c = n.core?.position ?? n.pos;
+      this.fluxState.push({
+        x: n.pos.x, z: n.pos.z, r: n.radius, owner: n.owner,
+        prog: [n.prog[0], n.prog[1]], disrupted: n.disrupted,
+        disabledT: n.disabledT, coreX: c.x, coreZ: c.z, coreObj: n.core,
+      });
+    }
+    return this.fluxState;
+  }
+
+  getDomState(): { x: number; z: number; r: number; owner: number }[] | null {
+    return this.nodes.map((n) => ({ x: n.pos.x, z: n.pos.z, r: n.radius, owner: n.owner }));
+  }
+
+  private countPresence(n: FluxNode): [number, number] {
+    const host = this.host;
+    const sc = host.mapResult.scale ?? 1;
+    let c0 = 0;
+    let c1 = 0;
+    for (const p of host.players) {
+      if (!p.alive || (p.team !== 0 && p.team !== 1)) continue;
+      const dx = p.position.x - n.pos.x;
+      const dz = p.position.z - n.pos.z;
+      if (dx * dx + dz * dz <= n.radius * n.radius && Math.abs(p.position.y - n.pos.y) < 6 * sc) {
+        if (p.team === 0) c0++;
+        else c1++;
+      }
+    }
+    return [c0, c1];
+  }
+
+  /** Spring the node core back toward its socket + hover bob; returns horiz dist to socket. */
+  private updateCore(n: FluxNode, dt: number, time: number): number {
+    const host = this.host;
+    const core = n.core;
+    if (!core) return 0;
+    const sc = host.mapResult.scale ?? 1;
+    const p = core.position;
+    const lv = core.body.linvel();
+    const hoverY = n.pos.y + Math.sin(time * 1.3 + n.pos.x * 0.7) * 0.3 * sc;
+    const dx = n.pos.x - p.x;
+    const dz = n.pos.z - p.z;
+    const dist = Math.max(0.001, Math.hypot(dx, dz));
+    // soft spring once the core drifts past ~45% of the capture radius
+    const over = dist - n.radius * 0.45;
+    let ax = 0;
+    let az = 0;
+    if (over > 0) {
+      const pull = Math.min(over * 9, 26);
+      ax = (dx / dist) * pull;
+      az = (dz / dist) * pull;
+    }
+    const ay = (hoverY - p.y) * 3.2 - lv.y * 1.6;
+    let vx = lv.x + ax * dt;
+    let vy = lv.y + ay * dt;
+    let vz = lv.z + az * dt;
+    const hs = Math.hypot(vx, vz);
+    if (hs > 13) {
+      vx *= 13 / hs;
+      vz *= 13 / hs;
+    }
+    vy = THREE.MathUtils.clamp(vy, -7, 7);
+    core.body.setLinvel({ x: vx, y: vy, z: vz }, true);
+    // hard containment inside the node ring
+    if (dist > n.radius * 1.02) {
+      const cx = p.x - n.pos.x;
+      const cz = p.z - n.pos.z;
+      const cd = Math.max(0.001, Math.hypot(cx, cz));
+      core.body.setTranslation({ x: n.pos.x + (cx / cd) * n.radius * 1.02, y: p.y, z: n.pos.z + (cz / cd) * n.radius * 1.02 }, true);
+      const lv2 = core.body.linvel();
+      core.body.setLinvel({ x: -lv2.x * 0.4, y: lv2.y, z: -lv2.z * 0.4 }, true);
+    }
+    return dist;
+  }
+
+  update(dt: number, time: number): void {
+    const host = this.host;
+    const sc = host.mapResult.scale ?? 1;
+
+    for (const n of this.nodes) {
+      const dCore = this.updateCore(n, dt, time);
+      const live = n.disabledT <= 0;
+      n.disabledT = Math.max(0, n.disabledT - dt);
+
+      // ---- FIELD DISRUPTION: core peeled past 80% of the ring
+      const far = dCore > n.radius * 0.8;
+      if (far && live) {
+        if (!n.disrupted) {
+          n.disrupted = true;
+          n.wasDisrupted = true;
+          host.announce('FIELD DISRUPTION — NODE CORE PEELED', '#ff8f6b');
+          host.effects.ring(new THREE.Vector3(n.pos.x, 0.5 * sc, n.pos.z), FLUX_DISRUPT_COLOR, n.radius * 1.4, 0.6);
+          host.audio.metalImpact(0.7);
+        }
+        n.disruptT += dt;
+        if (n.disruptT > 3.5) {
+          // OVERLOAD: snap the core home and lock the node down
+          n.disruptT = 0;
+          n.disrupted = false;
+          n.disabledT = 6;
+          n.prog = [0, 0];
+          if (n.core) {
+            n.core.body.setTranslation({ x: n.pos.x, y: n.pos.y, z: n.pos.z }, true);
+            n.core.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          }
+          host.announce('NODE OVERLOAD — SYSTEM OFFLINE', '#ff5470');
+          host.effects.flash(new THREE.Vector3(n.pos.x, n.pos.y, n.pos.z), FLUX_DISRUPT_COLOR, 90, 0.6);
+          host.effects.burst(new THREE.Vector3(n.pos.x, n.pos.y, n.pos.z), FLUX_DISRUPT_COLOR, { count: 60, speed: 12, size: 0.2, life: 0.9, gravity: -4 });
+          host.audio.explosion();
+        }
+      } else {
+        if (n.disrupted) {
+          n.disrupted = false;
+          host.announce('NODE RESTORED', '#9bf6ff');
+          host.effects.ring(new THREE.Vector3(n.pos.x, 0.5 * sc, n.pos.z), FLUX_NEUTRAL, n.radius, 0.5);
+        }
+        n.disruptT = Math.max(0, n.disruptT - dt * 2);
+      }
+
+      // ---- presence capture (frozen while disrupted / disabled)
+      const [c0, c1] = this.countPresence(n);
+      const step = dt;
+      const frozen = n.disrupted || n.disabledT > 0;
+      if (!frozen) {
+        if (c0 > 0 && c1 === 0 && n.owner !== 0) {
+          n.prog[0] = Math.min(1, n.prog[0] + step * 0.38 * (1 + 0.25 * Math.min(2, c0 - 1)));
+          n.prog[1] = Math.max(0, n.prog[1] - step * 0.5);
+        } else if (c1 > 0 && c0 === 0 && n.owner !== 1) {
+          n.prog[1] = Math.min(1, n.prog[1] + step * 0.38 * (1 + 0.25 * Math.min(2, c1 - 1)));
+          n.prog[0] = Math.max(0, n.prog[0] - step * 0.5);
+        } else if (c0 === 0 && c1 === 0) {
+          n.prog[0] = Math.max(0, n.prog[0] - step * 0.3);
+          n.prog[1] = Math.max(0, n.prog[1] - step * 0.3);
+        } else {
+          n.prog[0] = Math.max(0, n.prog[0] - step * 0.16);
+          n.prog[1] = Math.max(0, n.prog[1] - step * 0.16);
+        }
+        for (const team of [0, 1] as const) {
+          if (n.prog[team] >= 1 && n.owner !== team) {
+            const first = n.owner === -1;
+            n.owner = team;
+            n.prog[team] = 1;
+            n.prog[1 - team] = 0;
+            host.addScore(team, first ? 2 : 1);
+            host.attribute(team, first ? 'NODE SEIZED' : 'NODE FLIPPED', first ? 2 : 1);
+            host.effects.ring(new THREE.Vector3(n.pos.x, 0.5 * sc, n.pos.z), teamColor(team), n.radius * 1.5, 0.7);
+            host.effects.burst(new THREE.Vector3(n.pos.x, n.pos.y, n.pos.z), teamColor(team), { count: 40, speed: 10, size: 0.18, life: 0.8, gravity: -3 });
+            host.audio.score();
+            host.announce(`${teamName(team)} ${first ? 'SEIZED' : 'FLIPPED'} NODE ${this.nodes.indexOf(n) + 1}`, team === 0 ? '#2fe6ff' : '#ffa42e');
+          }
+        }
+        if (n.owner !== -1 && n.prog[1 - n.owner] >= 1) {
+          n.owner = (1 - n.owner) as 0 | 1;
+          n.prog[0] = 0;
+          n.prog[1] = 0;
+        }
+      }
+
+      // ---- scoring: each live owned node ticks
+      if (n.owner !== -1 && !n.disrupted && n.disabledT <= 0) {
+        host.addScore(n.owner, 0.4 * dt);
+      }
+
+      // ---- node visuals
+      const ownerCol = n.owner === -1 ? FLUX_NEUTRAL : teamColor(n.owner);
+      const col = n.disabledT > 0 ? 0x5a6470 : n.disrupted ? FLUX_DISRUPT_COLOR : ownerCol;
+      n.ringMat.color.setHex(col);
+      n.discMat.color.setHex(col);
+      n.beamMat.color.setHex(col);
+      const flicker = n.disrupted ? 0.55 + Math.sin(time * 18) * 0.3 : 0;
+      n.ringMat.opacity = n.disabledT > 0 ? 0.22 : n.owner !== -1 ? 0.7 + Math.sin(time * 4) * 0.16 : 0.5 + Math.sin(time * 2.2) * 0.15;
+      n.discMat.opacity = n.disabledT > 0 ? 0.03 : n.owner !== -1 ? 0.13 : 0.08;
+      n.beamMat.opacity = n.disabledT > 0 ? 0.05 : 0.12 + flicker * 0.2;
+      n.group.rotation.y = time * 0.1 + n.pos.x * 0.01;
+      if (n.core) n.core.setHighlight(n.disrupted ? 0.9 : n.disabledT > 0 ? 0.1 : n.owner !== -1 ? 0.55 : 0.3);
+      // progress arc: leader's progress, rebuilt only when the bucket changes
+      const lead = Math.max(n.prog[0], n.prog[1]);
+      const leader = n.prog[0] >= n.prog[1] ? 0 : 1;
+      const bucket = Math.round(lead * 20);
+      if (bucket !== n.progBucket || leader !== n.progLeader || (bucket === 0 && n.progBucket !== 0)) {
+        n.progBucket = bucket;
+        n.progLeader = leader;
+        const ri = FLUX_AUTH_R + 0.22;
+        const ro = FLUX_AUTH_R + 0.55;
+        n.progMesh.geometry.dispose();
+        n.progMesh.geometry = new THREE.RingGeometry(ri, ro, 64, 1, -Math.PI / 2, Math.max(0.001, lead * Math.PI * 2));
+      }
+      const showArc = !frozen && lead > 0.02;
+      n.progMat.opacity = showArc ? 0.85 : 0;
+      if (showArc) n.progMat.color.setHex(leader === 0 ? 0x2fe6ff : 0xffa42e);
+      else if (n.disabledT > 0) n.progMat.color.setHex(0x5a6470);
+    }
+
+    // ---- CONTROL LINK: 2+ live owned nodes per team
+    const owned: [number, number] = [0, 0];
+    for (const n of this.nodes) {
+      if (n.owner !== -1 && !n.disrupted && n.disabledT <= 0) owned[n.owner]++;
+    }
+    const nextLink: [boolean, boolean] = [owned[0] >= 2, owned[1] >= 2];
+    for (let t = 0 as 0 | 1; t < 2; t = (t + 1) as 0 | 1) {
+      if (nextLink[t] !== this.linkOn[t]) {
+        this.linkOn[t] = nextLink[t];
+        host.announce(nextLink[t] ? `${teamName(t)} CONTROL LINK ESTABLISHED` : `${teamName(t)} CONTROL LINK LOST`, t === 0 ? '#2fe6ff' : '#ffa42e');
+        if (nextLink[t]) {
+          host.effects.flash(new THREE.Vector3((this.nodes[0].pos.x + this.nodes[2].pos.x) / 2, 2, (this.nodes[0].pos.z + this.nodes[2].pos.z) / 2), teamColor(t), 80, 0.5);
+          host.audio.score();
+        }
+      }
+      // FIELD ADVANTAGE: linked teams move faster
+      if (nextLink[t]) {
+        for (const p of host.players) {
+          if (p.alive && p.team === t) p.speedMultiplier *= FLUX_LINK_SPEED;
+        }
+        host.addScore(t, 0.3 * dt);
+      }
+    }
+    // link visuals: pair line visible when both ends share a live owner
+    let li = 0;
+    for (let i = 0; i < FLUX_NODE_COUNT; i++) {
+      for (let j = i + 1; j < FLUX_NODE_COUNT; j++) {
+        const a = this.nodes[i];
+        const c = this.nodes[j];
+        const line = this.linkLines[li];
+        const mat = this.linkMats[li];
+        li++;
+        const live = a.owner !== -1 && a.owner === c.owner && !a.disrupted && !c.disrupted && a.disabledT <= 0 && c.disabledT <= 0;
+        line.visible = live;
+        if (live) {
+          mat.color.setHex(teamColor(a.owner as 0 | 1));
+          mat.opacity = 0.35 + Math.sin(time * 5) * 0.15;
+        }
+      }
+    }
+
+    // ---- HUD
+    const o0 = this.nodes.filter((n) => n.owner === 0).length;
+    const o1 = this.nodes.filter((n) => n.owner === 1).length;
+    const dis = this.nodes.filter((n) => n.disrupted || n.disabledT > 0).length;
+    const linkTxt = this.linkOn[0] && this.linkOn[1] ? 'BOTH' : this.linkOn[0] ? 'CYAN' : this.linkOn[1] ? 'AMBER' : '—';
+    const mm = Math.floor(Math.max(0, host.timeLeft) / 60);
+    const ss = Math.floor(Math.max(0, host.timeLeft) % 60);
+    this.hudNote = `NODES ${o0}-${o1} · LINK ${linkTxt} · OFFLINE ${dis} · ${mm}:${ss.toString().padStart(2, '0')}`;
+    void sc;
+  }
+
+  dispose(): void {
+    for (const n of this.nodes) {
+      if (n.core) this.host.magnets.removeObject(n.core);
+      n.group.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          const mm = o.material as THREE.Material | THREE.Material[];
+          if (Array.isArray(mm)) mm.forEach((x) => x.dispose());
+          else mm.dispose();
+        }
+      });
+      n.group.removeFromParent();
+    }
+    this.nodes = [];
+    for (let i = 0; i < this.linkLines.length; i++) {
+      this.linkLines[i].geometry.dispose();
+      this.linkMats[i].dispose();
+      this.linkLines[i].removeFromParent();
+    }
+    this.linkLines = [];
+    this.linkMats = [];
+  }
+}
+
+// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // BATTLE ROYALE — drop-in royale: bundled-rail descent, loot, resources, build
@@ -3279,6 +3723,8 @@ export const createMode = (id: ModeId, host: ModeHost): ModeRuntime => {
       return new TitanMode(host);
     case 'dominion':
       return new DominionMode(host);
+    case 'fluxfront':
+      return new FluxFrontMode(host);
     case 'free':
       return new FreeMode(host);
     case 'training':
