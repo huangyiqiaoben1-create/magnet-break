@@ -197,6 +197,10 @@ export class StageEditor {
   private airY: number | null = null;
   /** Sticky air-placement toggle (H key) — clicks drop points at airY without Alt. */
   private airPlaceMode = false;
+  /** Last pointer position (client px) — paste drops the clipboard centroid here. */
+  private lastMouseX = 0;
+  private lastMouseY = 0;
+  private lastMouseSet = false;
   /** Vertical guide + height label shown while aiming an air point. */
   private airGuide: THREE.Group | null = null;
 
@@ -676,6 +680,9 @@ export class StageEditor {
   private onPointerMove = (e: PointerEvent): void => {
     const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    this.lastMouseX = e.clientX;
+    this.lastMouseY = e.clientY;
+    this.lastMouseSet = true;
     if (this.mode === 'place' && this.state.activePrefab && !this.drag) {
       const hit = this.groundHit(e);
       this.moveGhost(hit?.point ?? null, this.snapStep(e));
@@ -1196,7 +1203,17 @@ export class StageEditor {
     if (!clip?.length) return;
     if (this.partCount() + clip.length > MAX_STAGE_PARTS) { this.hooks.toast(`PART LIMIT ${MAX_STAGE_PARTS} REACHED`); return; }
     this.pushUndo();
-    const copies = clip.map((p) => ({ ...JSON.parse(JSON.stringify(p)), id: newPlacementId(), pos: [p.pos[0] + 1.5, p.pos[1], p.pos[2] + 1.5] as [number, number, number] }));
+    // drop the clipboard's XZ centroid at the cursor — heights stay exactly
+    // as copied; falls back to the old +1.5 offset when the cursor ray misses
+    let cx = 0, cz = 0;
+    for (const p of clip) { cx += p.pos[0]; cz += p.pos[2]; }
+    cx /= clip.length; cz /= clip.length;
+    let dx = 1.5, dz = 1.5;
+    const mx = this.lastMouseSet ? this.lastMouseX : window.innerWidth / 2;
+    const my = this.lastMouseSet ? this.lastMouseY : window.innerHeight / 2;
+    const hit = this.groundHit({ clientX: mx, clientY: my } as PointerEvent);
+    if (hit) { dx = hit.point.x - cx; dz = hit.point.z - cz; }
+    const copies = clip.map((p) => ({ ...JSON.parse(JSON.stringify(p)), id: newPlacementId(), pos: [p.pos[0] + dx, p.pos[1], p.pos[2] + dz] as [number, number, number] }));
     this.state.stage.placements.push(...copies);
     this.state.selected = new Set(copies.map((c) => c.id));
     this.rebuildLevel(); this.refreshAll(); this.markDirty();
