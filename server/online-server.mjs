@@ -49,7 +49,7 @@ const MODE_INFO = {
 // Co-op modes: all humans share team 0 and fight mode-driven AI enemies.
 // (TIME TRIAL stays local — its checkpoint markers are not networked.)
 const COOP_MODES = new Set(['survival', 'rush']);
-const MAPS = ['skyline', 'factory', 'ocean', 'plaza', 'summit', 'ironharbor', 'vanta', 'frostline', 'foundry',
+const MAPS = ['fluxfield', 'skyline', 'factory', 'ocean', 'plaza', 'summit', 'ironharbor', 'vanta', 'frostline', 'foundry',
   'terraces', 'clockwork', 'glasshouse', 'bazaar', 'reactor', 'canyon', 'tidal', 'metro', 'monolith', 'helios', 'abyss',
   'battleroyale', 'citycore'];
 const BATTLE_ROYALE_LOBBY_MS = 60000;

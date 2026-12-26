@@ -82,7 +82,7 @@ export type LabTestId = 'free' | 'damage' | 'trajectory' | 'magnet' | 'tuning' |
 
 export type MapId =
   | 'skyline' | 'factory' | 'ocean' | 'plaza' | 'summit' | 'ironharbor' | 'vanta' | 'frostline' | 'foundry'
-  | 'terraces' | 'clockwork' | 'glasshouse' | 'bazaar' | 'reactor' | 'canyon' | 'tidal' | 'metro' | 'monolith' | 'helios' | 'abyss' | 'battleroyale' | 'citycore' | 'custom';
+  | 'terraces' | 'clockwork' | 'glasshouse' | 'bazaar' | 'reactor' | 'canyon' | 'tidal' | 'metro' | 'monolith' | 'helios' | 'abyss' | 'fluxfield' | 'battleroyale' | 'citycore' | 'custom';
 
 export type Difficulty = 'easy' | 'normal' | 'hard' | 'expert';
 

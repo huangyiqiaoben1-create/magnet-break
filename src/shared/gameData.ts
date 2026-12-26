@@ -749,6 +749,14 @@ export const MAPS: Record<MapId, MapDef> = {
     gradient: 'linear-gradient(135deg,#1b0a33,#9b5cff 55%,#ff4d8d)',
     tag: 'MULTI-LEVEL',
   },
+  fluxfield: {
+    id: 'fluxfield',
+    name: 'FIELD GROVE',
+    jp: 'フィールドグローブ',
+    desc: 'FLUX FRONT専用の野原アリーナ。3つのノード広場が中盤に並び、双子の空中橋と側面テラスが回り込みと奇襲を生む。',
+    gradient: 'linear-gradient(135deg,#04140f,#46c98a 55%,#d8ffe9)',
+    tag: 'NODE CONTROL',
+  },
   summit: {
     id: 'summit',
     name: 'AETHER SUMMIT',
@@ -904,7 +912,7 @@ export const MAPS: Record<MapId, MapDef> = {
 };
 
 export const MAP_ORDER: MapId[] = [
-  'skyline', 'factory', 'ocean', 'plaza', 'summit', 'ironharbor', 'vanta', 'frostline', 'foundry',
+  'fluxfield', 'skyline', 'factory', 'ocean', 'plaza', 'summit', 'ironharbor', 'vanta', 'frostline', 'foundry',
   'terraces', 'clockwork', 'glasshouse', 'bazaar', 'reactor', 'canyon', 'tidal', 'metro', 'monolith', 'helios', 'abyss',
 ];
 

@@ -196,11 +196,14 @@ try {
     host.waitForSelector('.ol-vote-overlay .mode-card', { timeout: 8000, polling: 250 }),
     guest.waitForSelector('.ol-vote-overlay .mode-card', { timeout: 8000, polling: 250 }),
   ]);
-  // Guest votes DUEL IMMEDIATELY (mode phase is only 5 s — card index 3 = 'duel').
+  // Guest votes DUEL IMMEDIATELY (mode phase is only 5 s — pick by name so
+  // roster reordering can't break the test).
   // NOTE: no screenshot here — headless SwiftShader shots can take seconds and
   // would eat the whole voting window.
   await guest.evaluate(() => {
-    document.querySelectorAll('.ol-vote-overlay .mode-card')[3]?.click();
+    const card = [...document.querySelectorAll('.ol-vote-overlay .mode-card')]
+      .find((c) => c.textContent.includes('DUAL BREAK'));
+    card?.click();
   });
   await sleep(600);
   const tally = await host.evaluate(() =>
@@ -235,9 +238,11 @@ try {
   check(modeResult === 'DUAL BREAK', `mode result banner shows DUEL (got "${modeResult}")`);
   check(stageCards >= 20, `stage vote lists arenas + custom slot (${stageCards} cards)`);
 
-  // Guest votes 3rd arena card (MAP_ORDER[2] = 'ocean') — immediately, phase is 5 s
+  // Guest votes OCEAN RING by name (map roster order can shift).
   await guest.evaluate(() => {
-    document.querySelectorAll('.ol-vote-overlay .map-card')[2]?.click();
+    const card = [...document.querySelectorAll('.ol-vote-overlay .map-card')]
+      .find((c) => c.textContent.includes('OCEAN'));
+    card?.click();
   });
   await sleep(400);
   await guest.screenshot({ path: path.join(OUT, 'v02-stage-vote.png') });

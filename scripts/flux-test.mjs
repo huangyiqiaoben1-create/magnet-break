@@ -53,7 +53,7 @@ const G = (fn, arg) => page.evaluate(fn, arg);
 await G(() => {
   window.__magnetBreak.startMatch({
     mode: 'fluxfront',
-    map: 'skyline',
+    map: 'fluxfield',
     weapon: 'vector',
     secondary: 'gauntlets',
     ability: 'overload',
@@ -101,6 +101,11 @@ const simRate = await G(async () => {
 });
 console.log(`  INFO  sim rate ~${simRate.toFixed(2)}x`);
 check('flux bot state exposed', await G(() => (window.__magnetBreak.match.mode.getFluxState()?.length ?? 0) === 3));
+check('nodes spread across midfield on FIELD GROVE', await G(() => {
+  const ns = window.__magnetBreak.match.mode.nodes;
+  const xs = ns.map((n) => n.pos.x).sort((a, b) => a - b);
+  return xs[0] < -10 && Math.abs(xs[1]) < 2 && xs[2] > 10 && ns.every((n) => Math.abs(n.pos.z) < 3);
+}), await G(() => JSON.stringify(window.__magnetBreak.match.mode.nodes.map((n) => [n.pos.x.toFixed(1), n.pos.z.toFixed(1)]))));
 
 const myTeam = await G(() => window.__magnetBreak.match.local.team);
 

@@ -5614,6 +5614,152 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
   b.result.coreSpawn = null;
 }
 
+// ===========================================================================
+// FIELD GROVE — FLUX FRONT's home arena: three open node plazas across midfield,
+// twin sky bridges, side terraces and grove cover. Authored for x-major bounds
+// so the mode's node trio lands on the plazas.
+// ===========================================================================
+
+const NODE_PLAZAS_X = [-15.6, 0, 15.6] as const;
+
+const buildFluxGrove = (b: MapBuilder, disposables: (THREE.Material | THREE.Texture)[]): void => {
+  const m = b.mats;
+  void disposables;
+
+  // ---- ground deck ---------------------------------------------------------
+  b.platform(80, 52, 0, 0, 0, 2.6, m.panel, { rounded: 0.1 });
+  b.glowStrip(0, 0.03, 0, 78, 0.05, 0.16, m.accent).castShadow = false;
+  for (const x of [-26, 26]) b.glowStrip(x, 0.03, 0, 0.14, 0.05, 50, m.accentSoft).castShadow = false;
+  // under-deck roots
+  for (const [x, z] of [[-30, -18], [30, -18], [-30, 18], [30, 18], [-12, -22], [12, 22]] as const) {
+    b.cyl(1.7, 0.5, 15, x, -7.6, z, m.darkMetal, 8);
+  }
+
+  // ---- the three FIELD NODE plazas (match FluxFrontMode's 30/50/70% slots) --
+  for (const nx of NODE_PLAZAS_X) {
+    b.disc(8.6, nx, 0.16, 0, 0.34, m.panelLight, 56);
+    b.glowStrip(nx, 0.19, 0, 0.22, 0.05, 15.6, m.accent).castShadow = false;
+    b.glowStrip(nx, 0.19, 0, 15.6, 0.05, 0.22, m.accent).castShadow = false;
+    // four low pylons marking the socket
+    for (const [px, pz] of [[-5.4, -5.4], [5.4, -5.4], [-5.4, 5.4], [5.4, 5.4]] as const) {
+      b.cyl(0.32, 0.42, 1.5, nx + px * 0.9, 0.75, pz * 0.62, m.darkMetal, 8);
+      b.glowStrip(nx + px * 0.9, 1.55, pz * 0.62, 0.5, 0.1, 0.5, m.accent).castShadow = false;
+    }
+  }
+
+  // ---- midfield cover: low walls splitting the lanes -----------------------
+  for (const z of [-8.5, 8.5]) {
+    for (const [x, w] of [[-7.8, 7], [7.8, 7]] as const) {
+      b.box(w, 1.15, 0.7, x, 0.58, z, m.panelDark, { rounded: 0.05 });
+      b.glowStrip(x, 1.18, z, w * 0.9, 0.07, 0.1, m.accentSoft).castShadow = false;
+    }
+  }
+  // crate clusters between plazas
+  const crateSpots: [number, number, number][] = [
+    [-10.5, 0.45, -4.2], [-10.5, 0.45, 4.2], [10.5, 0.45, -4.2], [10.5, 0.45, 4.2],
+    [-4.5, 0.45, -11], [4.5, 0.45, 11], [-18, 0.45, 6.5], [18, 0.45, -6.5],
+  ];
+  for (const [x, y, z] of crateSpots) {
+    b.box(0.9, 0.9, 0.9, x, y, z, m.steel, { rounded: 0.06, rotY: (x * 7 + z * 3) % 0.6 });
+  }
+
+  // ---- twin sky bridges at z = ±8.5 (stairs up at both ends) ---------------
+  for (const sz of [-1, 1] as const) {
+    const z = sz * 8.5;
+    b.platform(52, 3.0, 0, 2.9, z, 0.36, m.steel, { rounded: 0.04 });
+    b.fence(-25.7, z - 1.42, 25.7, z - 1.42, 2.9, 0.95);
+    b.fence(-25.7, z + 1.42, 25.7, z + 1.42, 2.9, 0.95);
+    b.glowStrip(0, 2.72, z, 51.6, 0.07, 0.16, m.accent).castShadow = false;
+    for (const x of [-18, -6, 6, 18]) b.box(0.45, 2.9, 0.45, x, 1.45, z, m.darkMetal, { rounded: 0.05 });
+    // central staircase climbing to the bridge deck from open ground
+    const run = Math.max(2, Math.round(2.9 / 0.4)) * 0.85;
+    b.stairs(0, z + sz * (1.5 + 0.4 + run), 0, 2.9, 3.4, sz > 0 ? -1 : 1, m.panelLight);
+    // landing lip bridging stair top → deck edge (tangent at the deck edge)
+    b.platform(3.8, 1.4, 0, 2.9, z + sz * 2.2, 0.36, m.panelLight, { rounded: 0.04 });
+    // rail rides along each bridge for traversal options
+    b.rail([-24, 4.1, z], [24, 4.1, z]);
+  }
+
+  // ---- side terraces behind the outer plazas -------------------------------
+  for (const sx of [-1, 1] as const) {
+    const x = sx * 23.5;
+    b.platform(10, 13, x, 1.9, 0, 0.4, m.panelLight, { rounded: 0.07 });
+    b.glowStrip(x, 1.93, 0, 9.2, 0.05, 0.18, m.accent).castShadow = false;
+    // stairs up from both z faces (stairs() only runs along z)
+    const trun = Math.max(2, Math.round(1.9 / 0.4)) * 0.85;
+    b.stairs(x, 6.5 + 0.4 + trun, 0, 1.9, 3.0, -1, m.steel);
+    b.stairs(x, -6.5 - 0.4 - trun, 0, 1.9, 3.0, 1, m.steel);
+    b.platform(3.6, 1.6, x, 1.92, 7.2, 0.36, m.steel, { rounded: 0.04 });
+    b.platform(3.6, 1.6, x, 1.92, -7.2, 0.36, m.steel, { rounded: 0.04 });
+    // cover blocks on the terrace
+    b.box(1.4, 1.3, 1.4, x - sx * 2, 2.55, -3.4, m.panelDark, { rounded: 0.06 });
+    b.box(1.4, 1.3, 1.4, x + sx * 1.5, 2.55, 3.6, m.panelDark, { rounded: 0.06 });
+  }
+
+  // ---- grove dressing: soulwood spires + floating pollen -------------------
+  const pollen: THREE.Mesh[] = [];
+  const pollenMat = new THREE.MeshBasicMaterial({ color: 0xbfffd9, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  disposables.push(pollenMat);
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2 + 0.4;
+    const r = 30 + (i % 4) * 4;
+    const px = Math.cos(a) * r * 0.9;
+    const pz = Math.sin(a) * r * 0.62;
+    if (Math.abs(px) < 27 && Math.abs(pz) < 21) continue; // keep the field clear
+    const h = 7 + (i % 5) * 2.4;
+    b.cyl(0.4, 1.15, h, px, h / 2 - 1, pz, m.darkMetal, 7);
+    b.glowStrip(px, h - 0.6, pz, 0.9, 0.22, 0.9, m.accent).castShadow = false;
+    const mote = new THREE.Mesh(new THREE.SphereGeometry(0.28 + (i % 3) * 0.1, 8, 6), pollenMat);
+    mote.position.set(px * 0.7, 2.5 + (i % 4), pz * 0.7);
+    mote.userData.mbDynamic = true;
+    mote.userData.ph = i * 1.7;
+    b.root.add(mote);
+    pollen.push(mote);
+  }
+
+  // ---- goals / spawns / core (relay-family compatibility) ------------------
+  defaultSpawns(b, -20.5);
+  goalZone(b, 0, -16.8);
+  goalZone(b, 1, 16.8);
+  b.core(0, 1.1, 0);
+  boundary(b, 39, 25, m.panelDark);
+
+  // ---- swing anchors over plazas, bridges and terraces ---------------------
+  for (const nx of NODE_PLAZAS_X) {
+    b.anchorPoint(nx, 4.6, 0, 0, 2.4);
+    b.anchorPoint(nx * 0.55, 6.4, -7.5, 0, 2.2);
+    b.anchorPoint(nx * 0.55, 6.4, 7.5, 0, 2.2);
+  }
+  b.anchorPoint(-12, 5.4, -8.5, 0, 2.2);
+  b.anchorPoint(12, 5.4, 8.5, 0, 2.2);
+  b.anchorPoint(-23.5, 4.4, 0, 0, 2.2);
+  b.anchorPoint(23.5, 4.4, 0, 0, 2.2);
+
+  // ---- magnetic objects ----------------------------------------------------
+  b.mag({ type: 'crate', weight: 'light', position: [-8, 0.45, -3], half: [0.45, 0.45, 0.45], color: 0xbfffd9, label: 'GROVE SHARD' });
+  b.mag({ type: 'crate', weight: 'light', position: [8, 0.45, 3], half: [0.45, 0.45, 0.45], color: 0xbfffd9, label: 'GROVE SHARD' });
+  b.mag({ type: 'crate', weight: 'medium', position: [-15.6, 0.75, 4.6], half: [0.6, 0.6, 0.6], color: 0x8fd9b0, label: 'GROVE CARGO' });
+  b.mag({ type: 'crate', weight: 'medium', position: [15.6, 0.75, -4.6], half: [0.6, 0.6, 0.6], color: 0x8fd9b0, label: 'GROVE CARGO' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.12, -11], half: [0.8, 0.09, 0.8], color: 0x4dffa8, label: 'GROVE PLATE' });
+  b.mag({ type: 'plate', weight: 'light', position: [0, 0.12, 11], half: [0.8, 0.09, 0.8], color: 0x4dffa8, label: 'GROVE PLATE' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [-5.5, 0.3, 0], half: [1.8, 0.24, 1.1], color: 0x46c98a, label: 'GROVE PLATFORM' });
+  b.mag({ type: 'platform', weight: 'heavy', position: [5.5, 0.3, 0], half: [1.8, 0.24, 1.1], color: 0x46c98a, label: 'GROVE PLATFORM' });
+  b.mag({ type: 'panel', weight: 'light', position: [-4, 1.6, -17.5], half: [1.5, 0.9, 0.09], color: 0xc8ffe0, label: 'GROVE PANEL', breakable: true, hp: 55, fixed: true });
+  b.mag({ type: 'panel', weight: 'light', position: [4, 1.6, 17.5], half: [1.5, 0.9, 0.09], color: 0xc8ffe0, label: 'GROVE PANEL', breakable: true, hp: 55, fixed: true });
+  // bridge-deck cargo (reachable via stairs)
+  b.mag({ type: 'crate', weight: 'light', position: [-10, 3.35, -8.5], half: [0.45, 0.45, 0.45], color: 0xbfffd9, label: 'GROVE SHARD' });
+  b.mag({ type: 'crate', weight: 'light', position: [10, 3.35, 8.5], half: [0.45, 0.45, 0.45], color: 0xbfffd9, label: 'GROVE SHARD' });
+
+  b.sign('FIELD GROVE', 'FLUX FRONT — HOLD THE NODES', 0, 7.5, -22.5, 14, 2.2, 0, 0x4dffa8);
+
+  b.result.update = (_dt, elapsed) => {
+    for (const p of pollen) {
+      p.position.y = 2.5 + Math.sin(elapsed * 0.9 + (p.userData.ph as number)) * 0.7;
+      p.position.x += Math.sin(elapsed * 0.6 + (p.userData.ph as number)) * 0.004;
+    }
+  };
+};
+
 export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, opts?: { dropCount?: number; customStage?: import('../../shared/stage').CustomStageDefinition }): BuiltMap => {
   let result: MapBuildResult;
   let b: MapBuilder;
@@ -5775,6 +5921,22 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
       const t = kitThemes[id];
       b = new MapBuilder(scene, physics, t, t.scale, t.zs);
       buildKitMap(id, b, disposables);
+      result = b.finish();
+      break;
+    }
+    case 'fluxfield': {
+      b = new MapBuilder(scene, physics, {
+        accent: 0x46c98a,
+        sunDir: [-0.35, 0.82, 0.4],
+        ambientColor: 0x5a7a62,
+        sunColor: 0xffe8c0,
+        fogColor: 0x2a5a44,
+        fogDensity: 0.005,
+        skyTop: 0x04140f,
+        skyBottom: 0xd8ffb8,
+        killY: -10,
+      }, 1.3, 1.2);
+      buildFluxGrove(b, disposables);
       result = b.finish();
       break;
     }
