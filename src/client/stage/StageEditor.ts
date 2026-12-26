@@ -85,6 +85,15 @@ export class StageEditor {
     this.ghostMat = new THREE.MeshBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.45, depthWrite: false });
     this.scene.add(this.levelRoot);
     this.scene.background = new THREE.Color(0x05070d);
+    // state must exist before buildDom() — the palette reads activePrefab.
+    this.state = {
+      stage: this.blankStage(),
+      selected: new Set(),
+      activePrefab: null,
+      undo: [],
+      redo: [],
+      dirty: false,
+    };
     this.buildDom();
     this.bindInput();
     this.resize();
