@@ -81,6 +81,10 @@ export interface UIActions {
   onWildshiftLaunch?(): void;
   /** STAGE CREATOR: open the user stage editor. */
   onStageCreator?(): void;
+  /** True while inside a STAGE CREATOR test-play match. */
+  isStageEditorTest?: boolean;
+  /** STAGE CREATOR: leave a test-play match and reopen the editor. */
+  onBackToStageEditor?(): void;
   /** CITYCORE: enter the walkable home city. */
   onEnterCity?(): void;
   /** CITYCORE: leave an overlay screen and resume the paused city match. */
@@ -1116,6 +1120,7 @@ export class UIManager {
         online || city ? null : this.btn(this.uiT('pause.restart'), 'btn-ghost btn-wide', () => this.actions.onRestart(), wild ? '遠征を再開する' : '同じ設定でやり直す'),
         online || wild || city ? null : this.btn(this.uiT('pause.end'), 'btn-ghost btn-wide', () => this.actions.onEndSession(), 'リザルト画面へ'),
         this.actions.isStoryBase ? this.btn(this.actions.settings.data.language === 'ja' ? 'ミッションログ' : 'STORY MISSION LOG', 'btn-secondary btn-wide', () => this.actions.onStoryHub?.(), 'ZERO CURRENT — ステージ選択へ') : null,
+        this.actions.isStageEditorTest ? this.btn('STAGE CREATOR', 'btn-secondary btn-wide', () => this.actions.onBackToStageEditor?.(), 'テストをやめてエディタに戻る') : null,
         wild
           ? this.btn('EXPEDITION LOG ▸', 'btn-secondary btn-wide', () => this.actions.onEndSession(), 'VAELORA ハブへ戻る')
           : null,

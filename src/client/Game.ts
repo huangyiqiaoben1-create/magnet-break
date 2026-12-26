@@ -124,6 +124,7 @@ export class Game implements UIActions {
   private quickCallIdx = 0;
   mode: GameMode = 'boot';
   private stageEditor: StageEditor | null = null;
+  private stageTestStage: CustomStageDefinition | null = null;
   lastConfig: MatchConfig | null = null;
   audioStarted = false;
 
@@ -1296,7 +1297,25 @@ export class Game implements UIActions {
       arsenal: this.arsenalLoadout(),
     };
     this.startMatch(cfg);
+    this.stageTestStage = stage;
     if (mode === 'sandbox' && this.match) this.match.spawnPracticeTargets();
+  }
+
+  /** True while inside a match launched from STAGE CREATOR test play. */
+  get isStageEditorTest(): boolean {
+    return !!this.stageTestStage && this.mode === 'match' && !this.remoteMatch;
+  }
+
+  /** Pause-menu action: abandon the test match and reopen the editor on the same stage. */
+  onBackToStageEditor(): void {
+    const stage = this.stageTestStage;
+    this.stageTestStage = null;
+    this.ui.hide();
+    this.destroyMatch();
+    this.mode = 'menu';
+    document.body.classList.remove('in-match');
+    if (stage) this.openStageEditor(stage);
+    else this.toTitle();
   }
 
   onResume(): void {
@@ -1824,6 +1843,7 @@ export class Game implements UIActions {
     if (!this.audioStarted) this.unlockAudio();
     else this.audio.resume();
     this.lastConfig = config;
+    this.stageTestStage = null;
     this.destroyMatch();
     this.ui.hide();
 
