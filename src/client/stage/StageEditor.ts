@@ -216,6 +216,8 @@ export class StageEditor {
   /** Active touch/mouse pointers for pinch-zoom + two-finger pan. */
   private activePointers = new Map<number, { x: number; y: number }>();
   private pinch: { dist: number; midX: number; midY: number; camDist: number; target: THREE.Vector3 } | null = null;
+  /** Previous-frame gamepad button states for edge detection. */
+  private gpPrev: boolean[] = [];
   private keys = new Set<string>();
   private raf = 0;
   private disposed = false;
@@ -1525,11 +1527,14 @@ export class StageEditor {
 
   private pickObject(e: PointerEvent): string | null {
     const rect = this.canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -((e.clientY - rect.top) / rect.height) * 2 + 1,
-    );
-    this.raycaster.setFromCamera(ndc, this.activeCam());
+    const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    return this.pickObjectNdc(nx, ny);
+  }
+
+  /** Raycast a placement id at normalized device coords (also used by gamepad). */
+  private pickObjectNdc(nx: number, ny: number): string | null {
+    this.raycaster.setFromCamera(new THREE.Vector2(nx, ny), this.activeCam());
     // raycast against placement proxy boxes stored in userData
     const hits = this.raycaster.intersectObjects(this.scene.children, true)
       .filter((h) => {
@@ -4438,6 +4443,53 @@ export class StageEditor {
     });
   }
 
+  // ---- gamepad ---------------------------------------------------------------
+
+  /** Standard-mapping gamepad: left stick orbits, right stick pans/zooms,
+   *  LT/RT dolly, A = pick under reticle, B = deselect, LB/RB = undo/redo,
+   *  Start = shortcuts help. Polled every frame; absent pads are free. */
+  private pollGamepad(dt: number): void {
+    const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : null;
+    if (!pads) return;
+    let gp: Gamepad | null = null;
+    for (const p of pads) if (p && p.connected) { gp = p; break; }
+    if (!gp) { this.gpPrev = []; return; }
+    const ax = (i: number): number => { const v = gp!.axes[i] ?? 0; return Math.abs(v) > 0.18 ? v : 0; };
+    const lx = ax(0), ly = ax(1), rx = ax(2), ry = ax(3);
+    const btnVal = (i: number): number => gp!.buttons[i]?.value ?? (gp!.buttons[i]?.pressed ? 1 : 0);
+    const pressed = (i: number): boolean => !!gp!.buttons[i]?.pressed && !this.gpPrev[i];
+    this.gpPrev = gp.buttons.map((b) => b.pressed);
+
+    if (this.modal) {
+      if (pressed(0)) this.confirmModal();
+      else if (pressed(1)) this.cancelModal();
+      return;
+    }
+    // sticks — orbit + pan (same math as mouse/RMB)
+    this.camYaw -= lx * dt * 1.9;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + ly * dt * 1.5, 0.15, 1.45);
+    const fwd = new THREE.Vector3(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+    const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+    const panSpd = this.camDist * 0.9 * dt;
+    this.camTarget.addScaledVector(right, rx * panSpd).addScaledVector(fwd, -ry * panSpd);
+    // triggers dolly (LT pulls in, RT pushes out)
+    const dolly = (btnVal(7) - btnVal(6)) * dt * 1.6;
+    if (dolly) this.camDist = Math.min(160, Math.max(6, this.camDist * (1 - dolly)));
+    // buttons — edge-triggered ops
+    if (pressed(0)) {
+      const id = this.pickObjectNdc(0, 0);
+      if (id) {
+        this.state.selected = new Set([id]);
+        this.selectedRailPath = null;
+        this.refreshSelection();
+      }
+    }
+    if (pressed(1)) { this.deselectAll(); this.selectedRailPath = null; this.refreshSelection(); }
+    if (pressed(4)) this.undo();
+    if (pressed(5)) this.redo();
+    if (pressed(9)) this.toggleShortcutsHelp();
+  }
+
   // ---- translate gizmo (world-space X/Y/Z arrows) ------------------------------------
 
   private ensureTranslateGizmo(): THREE.Group {
@@ -4542,6 +4594,7 @@ export class StageEditor {
       this.sky.material.uniforms.uTime.value = this.skyTime;
     }
     this.lighting?.update(dt, this.skyTime);
+    this.pollGamepad(dt);
     // arrow-key nudge for selected
     const sp2 = 14 * dt;
     let nudged = false;
