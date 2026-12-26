@@ -881,6 +881,14 @@ export const MAPS: Record<MapId, MapDef> = {
     gradient: 'linear-gradient(135deg,#06121f,#54e0ff 55%,#b46bff)',
     tag: 'HOME CITY',
   },
+  custom: {
+    id: 'custom',
+    name: 'CUSTOM STAGE',
+    jp: 'カスタムステージ',
+    desc: 'STAGE CREATORで作ったユーザーステージ。自分だけのアリーナで戦え。',
+    gradient: 'linear-gradient(135deg,#141428,#ffc94d 55%,#2fe6ff)',
+    tag: 'USER STAGE',
+  },
 };
 
 export const MAP_ORDER: MapId[] = [

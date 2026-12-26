@@ -1037,9 +1037,18 @@ function handleMessage(peer, msg) {
       room.config.map = mode === 'battleroyale' ? 'battleroyale'
         : mode === 'city' ? 'citycore'
         : cfg.map === 'citycore' ? 'skyline'
+        : cfg.map === 'custom' && cfg.stage && typeof cfg.stage === 'object' ? 'custom'
         : MAPS.includes(cfg.map) ? cfg.map
         : room.config.map;
       room.config.difficulty = DIFFS.includes(cfg.difficulty) ? cfg.difficulty : room.config.difficulty;
+      if (room.config.map === 'custom' && cfg.stage && typeof cfg.stage === 'object') {
+        try {
+          const sz = JSON.stringify(cfg.stage).length;
+          if (sz <= 200 * 1024) room.config.stage = cfg.stage;
+        } catch { /* ignore malformed stage */ }
+      } else {
+        room.config.stage = undefined;
+      }
       if (typeof cfg.public === 'boolean') room.config.public = cfg.public;
       if (typeof cfg.fillBots === 'boolean') room.config.fillBots = cfg.fillBots;
       if (mode === 'battleroyale') {

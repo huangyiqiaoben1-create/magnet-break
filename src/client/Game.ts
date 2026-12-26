@@ -18,6 +18,8 @@ import { NetClient } from './net/NetClient';
 import { accountApi } from './net/Account';
 import type { NetLoadout, NetPracticePose, OnlineStartMsg } from '../shared/net';
 import { Hud } from './ui/Hud';
+import { StageEditor } from './stage/StageEditor';
+import type { CustomStageDefinition } from '../shared/stage';
 import { LabOverlay } from './ui/LabOverlay';
 import { UIManager, type UIActions, type MenuScreen } from './ui/UIManager';
 import { el, toast } from './ui/dom';
@@ -31,7 +33,7 @@ import { wildshiftProgress } from './wildshift/WildshiftProgress';
 import type { WildRift } from '../shared/wildshift';
 import { regionAt } from '../shared/wildshift';
 import { playArrivalCard } from './ui/WorldCinematic';
-type GameMode = 'boot' | 'menu' | 'match' | 'results' | 'wildshift';
+type GameMode = 'boot' | 'menu' | 'match' | 'results' | 'wildshift' | 'stage';
 
 const MENU_FOV = 50;
 
@@ -121,6 +123,7 @@ export class Game implements UIActions {
   private snapCostAvg = 0;
   private quickCallIdx = 0;
   mode: GameMode = 'boot';
+  private stageEditor: StageEditor | null = null;
   lastConfig: MatchConfig | null = null;
   audioStarted = false;
 
@@ -1246,6 +1249,55 @@ export class Game implements UIActions {
     this.startMatch(config);
   }
 
+  // ---- STAGE CREATOR --------------------------------------------------------
+
+  onStageCreator(): void {
+    this.openStageEditor(null);
+  }
+
+  openStageEditor(stage?: CustomStageDefinition | null): void {
+    if (this.stageEditor) return;
+    this.ui.show('none');
+    this.mode = 'stage';
+    this.audio?.startMusic?.(0);
+    const ed = new StageEditor(this.renderer.renderer, this.renderer.renderer.domElement, this.uiRoot, {
+      onTestPlay: (s) => this.testCustomStage(s),
+      onExit: () => this.closeStageEditor(),
+      toast: (m) => toast(this.uiRoot, m, 'info'),
+    });
+    this.stageEditor = ed;
+    void ed.open(stage ?? null);
+  }
+
+  closeStageEditor(): void {
+    this.stageEditor?.dispose();
+    this.stageEditor = null;
+    this.mode = 'menu';
+    this.ui.show('play');
+    this.updateMenu(0);
+  }
+
+  private testCustomStage(stage: CustomStageDefinition): void {
+    this.closeStageEditor();
+    const l = this.profile.loadout;
+    const cfg: MatchConfig = {
+      mode: 'sandbox',
+      map: 'custom',
+      customStage: stage,
+      weapon: l.primary,
+      secondary: l.secondary,
+      ability: l.ability,
+      difficulty: 'normal',
+      name: this.onlineName(),
+      aimAssist: this.settings.data.aimAssist,
+      primaryColor: this.profile.data.primaryColor,
+      secondaryColor: this.profile.data.secondaryColor,
+      arsenal: this.arsenalLoadout(),
+    };
+    this.startMatch(cfg);
+    if (this.match) this.match.spawnPracticeTargets();
+  }
+
   onResume(): void {
     this.resume();
   }
@@ -2201,6 +2253,9 @@ export class Game implements UIActions {
           active.lighting.accentLights[0].intensity = 26 + Math.sin(now * 0.002) * 8;
         }
         this.renderer.render();
+      } else if (this.mode === 'stage' && this.stageEditor) {
+        this.stageEditor.update(dt);
+        this.stageEditor.render();
       } else {
         // Menu screens: 30 fps backdrop is plenty for the slow camera drift.
         this.menuDtAccum += dt;

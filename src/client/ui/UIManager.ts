@@ -76,6 +76,8 @@ export interface UIActions {
   onEnterStoryBase?(): void;
   /** WILDSHIFT: enter / continue the VAELORA expedition. */
   onWildshiftLaunch?(): void;
+  /** STAGE CREATOR: open the user stage editor. */
+  onStageCreator?(): void;
   /** CITYCORE: enter the walkable home city. */
   onEnterCity?(): void;
   /** CITYCORE: leave an overlay screen and resume the paused city match. */
@@ -783,6 +785,7 @@ export class UIManager {
       card('♛', 'BOSS RUSH', '7 COMMANDERS · BACK-TO-BACK GAUNTLET', () => pick('rush')),
       card('≋', 'SURVIVAL ARENA', '8 WAVES · HOSTILE MACHINES', () => pick('survival')),
       card('⏱', 'TIME TRIAL', '10 CHECKPOINTS · PURE SPEED', () => pick('trial')),
+      card('▣', 'STAGE CREATOR', 'BUILD YOUR OWN ARENA · ONLINE READY', () => this.actions.onStageCreator?.()),
     );
 
     screen.append(header, el('div', { class: 'play-wrap' }, grid));

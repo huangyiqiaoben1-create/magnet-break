@@ -487,7 +487,10 @@ export class Match {
     this.scene = new THREE.Scene();
     const brMax = config.battle?.maxPlayers ?? 29;
     const dropCount = config.mode === 'battleroyale' ? Math.min(220, Math.max(120, 2 * brMax - 9)) : undefined;
-    const built = buildMap(config.map, this.scene, this.physics, dropCount ? { dropCount } : undefined);
+    const built = buildMap(config.map, this.scene, this.physics, {
+      ...(dropCount ? { dropCount } : {}),
+      ...(config.customStage ? { customStage: config.customStage } : {}),
+    });
     this.built = built;
     const mr = built.result;
     const at = config.atmo;

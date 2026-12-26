@@ -8,6 +8,8 @@ import { buildRevivalLayout } from '../../shared/revival';
 import { CITY_SPOTS } from '../../shared/city';
 import { resolveArsenalWeapon } from '../../shared/arsenal';
 import { buildWeaponModel } from '../weapons/WeaponModels';
+import { buildCustomStage, getPendingCustomStage } from '../stage/CustomMapBuilder';
+import { parseStage } from '../../shared/stage';
 
 export interface BuiltMap {
   result: MapBuildResult;
@@ -5411,7 +5413,7 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
   b.result.coreSpawn = null;
 }
 
-export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, opts?: { dropCount?: number }): BuiltMap => {
+export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, opts?: { dropCount?: number; customStage?: import('../../shared/stage').CustomStageDefinition }): BuiltMap => {
   let result: MapBuildResult;
   let b: MapBuilder;
   const disposables: (THREE.Material | THREE.Texture)[] = [];
@@ -5604,6 +5606,35 @@ export const buildMap = (id: MapId, scene: THREE.Scene, physics: PhysicsWorld, o
         killY: -22,
       }, 1);
       buildBattleRoyale(b, disposables, opts?.dropCount ?? 120);
+      result = b.finish();
+      break;
+    }
+    case 'custom': {
+      const stage = getPendingCustomStage() ?? opts?.customStage;
+      if (stage) {
+        const out = buildCustomStage(stage, scene, physics);
+        return { result: out.result, dispose: () => { scene.remove(out.builder.root); physics.clearLevel(); } };
+      }
+      const fb = parseStage({
+        id: 'fallback', schemaVersion: 1, name: 'EMPTY', description: '', author: 'SYSTEM',
+        createdAt: 0, updatedAt: 0, revision: 1,
+        bounds: { minX: -24, maxX: 24, minZ: -24, maxZ: 24 }, floorY: 0, accent: 0x2fe6ff,
+        modes: [], placements: [
+          { id: 'f1', prefab: 'floor_large', pos: [0, 0, 0], rotY: 0, scale: [12, 1, 12] },
+          { id: 'f2', prefab: 'spawn_cyan', pos: [-14, 0, 0], rotY: Math.PI / 2, scale: [1, 1, 1] },
+          { id: 'f3', prefab: 'spawn_amber', pos: [14, 0, 0], rotY: -Math.PI / 2, scale: [1, 1, 1] },
+        ],
+      });
+      if (fb) {
+        const out = buildCustomStage(fb, scene, physics);
+        return { result: out.result, dispose: () => { scene.remove(out.builder.root); physics.clearLevel(); } };
+      }
+      b = new MapBuilder(scene, physics, {
+        accent: 0x2fe6ff, sunDir: [-0.4, 0.84, 0.36], ambientColor: 0x6fa8d8,
+        sunColor: 0xfff0d8, fogColor: 0x5aa8e0, fogDensity: 0.0048,
+        skyTop: 0x071c3c, skyBottom: 0x9fe2ff, killY: -12,
+      }, 1.4, 1.5);
+      buildSkyline(b, disposables);
       result = b.finish();
       break;
     }

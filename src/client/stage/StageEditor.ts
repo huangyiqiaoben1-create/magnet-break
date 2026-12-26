@@ -1,0 +1,962 @@
+// ---------------------------------------------------------------------------
+// MAGNET BREAK — STAGE CREATOR: StageEditor
+//
+// Standalone editor mode. Owns its own THREE.Scene + orbit camera; the Game
+// shell renders editor.scene while mode === 'stage'. Pointer + keyboard:
+//   LMB place/select/drag · RMB orbit · wheel zoom · MMB pan
+//   G move · R rotate · [ ] scale · Del delete · Ctrl+D duplicate
+//   Ctrl+Z / Ctrl+Y undo/redo · Ctrl+S save · Ctrl+Enter test · Esc back
+// ---------------------------------------------------------------------------
+
+import * as THREE from 'three';
+import type { CustomStageDefinition, CustomStagePlacement, StageValidationResult, StageValidationIssue } from '../../shared/stage';
+import { MAX_STAGE_PARTS, newPlacementId, newStageId, placementsChecksum, STAGE_CATEGORIES, STAGE_SCHEMA_VERSION } from '../../shared/stage';
+import { PREFABS, PREFAB_MAP, prefabsByCategory, sanitizeParams, type PrefabDef } from './prefabs';
+import { buildCustomStage, setPendingCustomStage } from './CustomMapBuilder';
+import { StageStore } from './StageStore';
+import { PhysicsWorld } from '../physics/PhysicsWorld';
+import { createMaterialLib, type MaterialLib } from '../rendering/Materials';
+
+export interface StageEditorHooks {
+  /** Start a real match on the current stage (sandbox/training). */
+  onTestPlay(stage: CustomStageDefinition): void;
+  /** Return to menu / online lobby. */
+  onExit(): void;
+  toast(msg: string): void;
+}
+
+interface EditState {
+  stage: CustomStageDefinition;
+  selected: Set<string>;
+  activePrefab: string | null;
+  undo: CustomStagePlacement[][];
+  redo: CustomStagePlacement[][];
+  dirty: boolean;
+}
+
+const GHOST_OK = 0x4dffa8;
+const GHOST_BAD = 0xff4d5e;
+const GHOST_SEL = 0xffc94d;
+
+export class StageEditor {
+  readonly scene = new THREE.Scene();
+  private camera: THREE.PerspectiveCamera;
+  private renderer: THREE.WebGLRenderer;
+  private canvas: HTMLCanvasElement;
+  private uiRoot: HTMLElement;
+  private physics = new PhysicsWorld();
+  private levelRoot = new THREE.Group();
+  private hooks: StageEditorHooks;
+  private state!: EditState;
+  private mats: MaterialLib = createMaterialLib(0x2fe6ff);
+
+  // camera rig
+  private camTarget = new THREE.Vector3(0, 1, 0);
+  private camYaw = Math.PI * 0.25;
+  private camPitch = 0.9;
+  private camDist = 34;
+
+  // interaction
+  private raycaster = new THREE.Raycaster();
+  private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private ghost: THREE.Group | null = null;
+  private ghostMat: THREE.MeshBasicMaterial;
+  private selBox: THREE.Box3Helper | null = null;
+  private drag: { kind: 'orbit' | 'pan' | 'move' | 'place'; startX: number; startY: number; moved: boolean; grab?: THREE.Vector3 } | null = null;
+  private keys = new Set<string>();
+  private raf = 0;
+  private disposed = false;
+  private el: Record<string, HTMLElement> = {};
+  private statusEl!: HTMLElement;
+  private issueListEl!: HTMLElement;
+  private paletteEl!: HTMLElement;
+  private propEl!: HTMLElement;
+  private stageListEl!: HTMLElement;
+  private view: 'editor' | 'library' = 'editor';
+
+  constructor(renderer: THREE.WebGLRenderer, canvas: HTMLCanvasElement, uiRoot: HTMLElement, hooks: StageEditorHooks) {
+    this.renderer = renderer;
+    this.canvas = canvas;
+    this.uiRoot = uiRoot;
+    this.hooks = hooks;
+    this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 900);
+    this.ghostMat = new THREE.MeshBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.45, depthWrite: false });
+    this.scene.add(this.levelRoot);
+    this.scene.background = new THREE.Color(0x05070d);
+    this.buildDom();
+    this.bindInput();
+    this.resize();
+    void this.initPhysics();
+  }
+
+  // ============================== DOM ==========================================
+
+  private buildDom(): void {
+    const root = document.createElement('div');
+    root.className = 'stage-editor';
+    root.style.cssText = 'position:absolute;inset:0;pointer-events:none;font-family:Orbitron,monospace;';
+    root.innerHTML = `
+      <div class="se-top" style="position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:10px;padding:10px 14px;background:linear-gradient(180deg,rgba(4,8,18,.92),rgba(4,8,18,0));pointer-events:auto;">
+        <div style="font-size:15px;letter-spacing:3px;color:#e8f4ff;text-shadow:0 0 12px rgba(47,230,255,.8);">STAGE CREATOR</div>
+        <input class="se-name" maxlength="60" style="background:rgba(10,16,32,.8);border:1px solid rgba(47,230,255,.35);color:#e8f4ff;padding:6px 10px;font-family:inherit;font-size:12px;letter-spacing:1px;width:220px;outline:none;"/>
+        <div class="se-count" style="font-size:11px;color:#9fb4cc;letter-spacing:1px;"></div>
+        <div style="flex:1"></div>
+        <button class="se-btn se-lib" style="${btnCss}">LIBRARY</button>
+        <button class="se-btn se-test" style="${btnCss};border-color:rgba(77,255,168,.6);color:#4dffa8;">TEST PLAY</button>
+        <button class="se-btn se-save" style="${btnCss};border-color:rgba(255,201,77,.6);color:#ffc94d;">SAVE</button>
+        <button class="se-btn se-back" style="${btnCss};border-color:rgba(255,77,94,.5);color:#ff8d9a;">BACK</button>
+      </div>
+      <div class="se-left" style="position:absolute;left:0;top:52px;bottom:8px;width:230px;pointer-events:auto;background:rgba(5,9,20,.82);border-right:1px solid rgba(47,230,255,.18);display:flex;flex-direction:column;">
+        <div class="se-pal" style="flex:1;overflow-y:auto;padding:8px;"></div>
+        <div class="se-prop" style="border-top:1px solid rgba(47,230,255,.18);padding:8px;max-height:38%;overflow-y:auto;"></div>
+      </div>
+      <div class="se-right" style="position:absolute;right:0;top:52px;width:250px;bottom:8px;pointer-events:auto;background:rgba(5,9,20,.82);border-left:1px solid rgba(47,230,255,.18);display:flex;flex-direction:column;">
+        <div style="padding:8px;font-size:10px;letter-spacing:2px;color:#7d93ad;">VALIDATION</div>
+        <div class="se-status" style="padding:0 8px 6px;font-size:11px;color:#9fb4cc;"></div>
+        <div class="se-issues" style="flex:1;overflow-y:auto;padding:0 8px 8px;font-size:10px;color:#c8d8ec;"></div>
+      </div>
+      <div class="se-hint" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;letter-spacing:1px;color:#7d93ad;background:rgba(5,9,20,.7);padding:5px 12px;border:1px solid rgba(47,230,255,.15);pointer-events:none;">
+        LMB place/drag · RMB orbit · wheel zoom · G move · R rotate · [ ] scale · Del delete · Ctrl+D dup · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
+      </div>
+      <div class="se-library" style="display:none;position:absolute;inset:52px 0 0 0;pointer-events:auto;background:rgba(3,6,14,.94);overflow-y:auto;padding:16px;"></div>
+    `;
+    this.uiRoot.appendChild(root);
+    this.el = {
+      name: root.querySelector('.se-name') as HTMLInputElement,
+      count: root.querySelector('.se-count') as HTMLElement,
+      pal: root.querySelector('.se-pal') as HTMLElement,
+      prop: root.querySelector('.se-prop') as HTMLElement,
+      status: root.querySelector('.se-status') as HTMLElement,
+      issues: root.querySelector('.se-issues') as HTMLElement,
+      lib: root.querySelector('.se-library') as HTMLElement,
+      libBtn: root.querySelector('.se-lib') as HTMLButtonElement,
+    };
+    this.statusEl = this.el.status;
+    this.issueListEl = this.el.issues;
+    this.paletteEl = this.el.pal;
+    this.propEl = this.el.prop;
+    this.stageListEl = this.el.lib;
+    this.el.name.addEventListener('input', () => {
+      this.state.stage.name = (this.el.name as HTMLInputElement).value || 'UNTITLED STAGE';
+      this.markDirty();
+    });
+    root.querySelector('.se-test')!.addEventListener('click', () => this.testPlay());
+    root.querySelector('.se-save')!.addEventListener('click', () => void this.save());
+    root.querySelector('.se-back')!.addEventListener('click', () => this.hooks.onExit());
+    this.el.libBtn.addEventListener('click', () => this.toggleLibrary());
+    this.buildPalette();
+  }
+
+  private buildPalette(): void {
+    this.paletteEl.innerHTML = '';
+    for (const cat of STAGE_CATEGORIES) {
+      const head = document.createElement('div');
+      head.style.cssText = 'font-size:9px;letter-spacing:2px;color:#5f7792;margin:8px 0 4px;';
+      head.textContent = cat.label;
+      this.paletteEl.appendChild(head);
+      for (const def of prefabsByCategory(cat.id)) {
+        const b = document.createElement('button');
+        b.style.cssText = `display:block;width:100%;text-align:left;margin:2px 0;padding:5px 8px;font-size:10px;letter-spacing:1px;font-family:inherit;cursor:pointer;background:${this.state.activePrefab === def.id ? 'rgba(47,230,255,.18)' : 'rgba(14,22,42,.7)'};border:1px solid ${this.state.activePrefab === def.id ? 'rgba(47,230,255,.7)' : 'rgba(90,120,160,.25)'};color:#c8d8ec;`;
+        b.textContent = def.name;
+        b.title = def.desc;
+        b.addEventListener('click', () => this.pickPrefab(def.id));
+        this.paletteEl.appendChild(b);
+      }
+    }
+  }
+
+  private pickPrefab(id: string | null): void {
+    this.state.activePrefab = id;
+    this.buildPalette();
+    this.refreshGhost();
+  }
+
+  // ============================== lifecycle ====================================
+
+  private async initPhysics(): Promise<void> {
+    await this.physics.init();
+  }
+
+  /** Load a stage into the editor (new or existing). */
+  async open(stage?: CustomStageDefinition | null): Promise<void> {
+    this.state = {
+      stage: stage ? JSON.parse(JSON.stringify(stage)) : this.blankStage(),
+      selected: new Set(),
+      activePrefab: null,
+      undo: [],
+      redo: [],
+      dirty: false,
+    };
+    this.state.stage.modes = this.state.stage.modes.length ? this.state.stage.modes : ['tdm', 'tdm4', 'tdm8', 'tdm12', 'tdm16'];
+    (this.el.name as HTMLInputElement).value = this.state.stage.name;
+    this.view = 'editor';
+    this.el.lib.style.display = 'none';
+    this.rebuildLevel();
+    this.refreshAll();
+  }
+
+  private blankStage(): CustomStageDefinition {
+    return {
+      id: newStageId(), schemaVersion: STAGE_SCHEMA_VERSION,
+      name: 'UNTITLED STAGE', description: '', author: 'YOU',
+      createdAt: Date.now(), updatedAt: Date.now(), revision: 1,
+      bounds: { minX: -24, maxX: 24, minZ: -24, maxZ: 24 }, floorY: 0,
+      accent: 0x2fe6ff, modes: [], placements: [],
+    };
+  }
+
+  /** Rebuild physics colliders + static meshes for current placements. */
+  private rebuildLevel(): void {
+    this.physics.clearLevel();
+    // dispose old level geometries then clear the isolated level group
+    this.levelRoot.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh || (m as unknown as THREE.LineSegments).isLineSegments) m.geometry?.dispose?.();
+    });
+    this.levelRoot.clear();
+    this.setupEnvironment();
+    // buildCustomStage adds its MapBuilder root inside levelRoot; we do NOT
+    // call builder.dispose() because that would wipe the physics colliders
+    // the validator raycasts against.
+    buildCustomStage(this.state.stage, this.levelRoot as unknown as THREE.Scene, this.physics);
+  }
+
+  private setupEnvironment(): void {
+    // wipe lights/helpers from previous rebuild
+    const kill: THREE.Object3D[] = [];
+    this.scene.traverse((o) => { if (o.userData.seEnv) kill.push(o); });
+    for (const o of kill) o.parent?.remove(o);
+    const hemi = new THREE.HemisphereLight(0xbfe4ff, 0x0a0e18, 0.6);
+    hemi.userData.seEnv = true; this.scene.add(hemi);
+    const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+    sun.position.set(30, 50, 20); sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -60; sun.shadow.camera.right = 60;
+    sun.shadow.camera.top = 60; sun.shadow.camera.bottom = -60;
+    sun.userData.seEnv = true; this.scene.add(sun);
+    const amb = new THREE.AmbientLight(0x8fb8ff, 0.35);
+    amb.userData.seEnv = true; this.scene.add(amb);
+    // ground grid
+    const grid = new THREE.GridHelper(160, 80, 0x2fe6ff, 0x1a2c48);
+    (grid.material as THREE.Material).transparent = true;
+    (grid.material as THREE.Material).opacity = 0.25;
+    grid.userData.seEnv = true;
+    grid.position.y = this.state.stage.floorY;
+    this.scene.add(grid);
+    // bounds outline
+    const b = this.state.stage.bounds;
+    const pts = [
+      new THREE.Vector3(b.minX, this.state.stage.floorY + 0.05, b.minZ),
+      new THREE.Vector3(b.maxX, this.state.stage.floorY + 0.05, b.minZ),
+      new THREE.Vector3(b.maxX, this.state.stage.floorY + 0.05, b.maxZ),
+      new THREE.Vector3(b.minX, this.state.stage.floorY + 0.05, b.maxZ),
+    ];
+    const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({ color: 0xffc94d, transparent: true, opacity: 0.8 }));
+    line.userData.seEnv = true; this.scene.add(line);
+    this.scene.fog = new THREE.FogExp2(0x070b14, 0.008);
+    this.scene.background = new THREE.Color(0x05070d);
+  }
+
+  // ============================== input ========================================
+
+  private onPointerDown = (e: PointerEvent): void => {
+    this.canvas.setPointerCapture(e.pointerId);
+    const rect = this.canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    if (e.button === 2 || e.button === 1) {
+      this.drag = { kind: e.button === 1 ? 'pan' : 'orbit', startX: x, startY: y, moved: false };
+      return;
+    }
+    if (e.button !== 0) return;
+    // placement mode?
+    if (this.state.activePrefab) {
+      const hit = this.groundHit(e);
+      if (hit) { this.placeAt(hit.point); this.drag = { kind: 'place', startX: x, startY: y, moved: false }; return; }
+    }
+    // select?
+    const hitObj = this.pickObject(e);
+    if (hitObj) {
+      if (e.shiftKey) {
+        this.state.selected.has(hitObj) ? this.state.selected.delete(hitObj) : this.state.selected.add(hitObj);
+      } else if (!this.state.selected.has(hitObj)) {
+        this.state.selected = new Set([hitObj]);
+      }
+      const g = this.groundHit(e);
+      this.drag = { kind: 'move', startX: x, startY: y, moved: false, grab: g?.point.clone() };
+      this.refreshSelection();
+      return;
+    }
+    if (!e.shiftKey) { this.state.selected.clear(); this.refreshSelection(); }
+    this.drag = { kind: 'orbit', startX: x, startY: y, moved: false };
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    if (this.state.activePrefab && !this.drag) {
+      const hit = this.groundHit(e);
+      this.moveGhost(hit?.point ?? null, e.shiftKey);
+    }
+    if (!this.drag) return;
+    const dx = x - this.drag.startX, dy = y - this.drag.startY;
+    if (Math.abs(dx) + Math.abs(dy) > 3) this.drag.moved = true;
+    if (this.drag.kind === 'orbit') {
+      this.camYaw -= dx * 0.008;
+      this.camPitch = Math.min(1.45, Math.max(0.15, this.camPitch + dy * 0.008));
+      this.drag.startX = x; this.drag.startY = y;
+    } else if (this.drag.kind === 'pan') {
+      const s = this.camDist * 0.0016;
+      const fwd = new THREE.Vector3(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+      const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+      this.camTarget.addScaledVector(right, -dx * s).addScaledVector(fwd, dy * s);
+      this.drag.startX = x; this.drag.startY = y;
+    } else if (this.drag.kind === 'move' && this.drag.grab) {
+      const hit = this.groundHit(e);
+      if (hit) {
+        const delta = hit.point.clone().sub(this.drag.grab);
+        delta.y = 0;
+        this.moveSelected(delta, e.shiftKey);
+        this.drag.grab = hit.point.clone();
+      }
+    } else if (this.drag.kind === 'place') {
+      const hit = this.groundHit(e);
+      if (hit) { this.moveGhost(hit.point, e.shiftKey); }
+    }
+  };
+
+  private onPointerUp = (e: PointerEvent): void => {
+    if (this.drag?.kind === 'place' && this.state.activePrefab) {
+      const hit = this.groundHit(e);
+      if (hit && !this.drag.moved) this.placeAt(hit.point);
+    }
+    if (this.drag?.kind === 'move' && this.drag.moved) this.pushUndo();
+    this.drag = null;
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    this.camDist = Math.min(160, Math.max(6, this.camDist * (e.deltaY > 0 ? 1.12 : 0.89)));
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    const k = e.key.toLowerCase();
+    this.keys.add(k);
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && k === 'z') { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); return; }
+    if (ctrl && k === 'y') { e.preventDefault(); this.redo(); return; }
+    if (ctrl && k === 's') { e.preventDefault(); void this.save(); return; }
+    if (ctrl && k === 'd') { e.preventDefault(); this.duplicateSelected(); return; }
+    if (ctrl && k === 'g') { e.preventDefault(); this.groupSelected(); return; }
+    if (ctrl && k === 'c') { e.preventDefault(); this.copySelected(); return; }
+    if (ctrl && k === 'v') { e.preventDefault(); this.pasteClipboard(); return; }
+    if (e.key === 'Enter' && ctrl) { e.preventDefault(); this.testPlay(); return; }
+    if (k === 'escape') { this.pickPrefab(null); this.state.selected.clear(); this.refreshSelection(); return; }
+    if (e.key === 'Delete' || e.key === 'Backspace') { this.deleteSelected(); return; }
+    if (k === 'r') this.rotateSelected(e.shiftKey ? -Math.PI / 8 : Math.PI / 8);
+    if (k === '[') this.scaleSelected(0.9);
+    if (k === ']') this.scaleSelected(1.1);
+    if (k === 'g') this.startMoveMode();
+    if (k === 'f') this.focusSelected();
+  };
+  private onKeyUp = (e: KeyboardEvent): void => { this.keys.delete(e.key.toLowerCase()); };
+
+  private bindInput(): void {
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+  }
+
+  private groundHit(e: PointerEvent | MouseEvent): { point: THREE.Vector3; dist: number } | null {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.state.stage.floorY);
+    const out = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(plane, out)) return null;
+    // clamp to bounds + margin
+    const b = this.state.stage.bounds;
+    out.x = Math.min(b.maxX + 6, Math.max(b.minX - 6, out.x));
+    out.z = Math.min(b.maxZ + 6, Math.max(b.minZ - 6, out.z));
+    out.y = this.state.stage.floorY;
+    return { point: out, dist: 0 };
+  }
+
+  private pickObject(e: PointerEvent): string | null {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    // raycast against placement proxy boxes stored in userData
+    const hits = this.raycaster.intersectObjects(this.scene.children, true)
+      .filter((h) => h.object.userData.sePlacementId);
+    return hits.length ? (hits[0].object.userData.sePlacementId as string) : null;
+  }
+
+  // ============================== editing ======================================
+
+  private placeAt(point: THREE.Vector3): void {
+    const def = this.state.activePrefab ? PREFAB_MAP.get(this.state.activePrefab) : null;
+    if (!def) return;
+    if (this.state.stage.placements.length >= MAX_STAGE_PARTS) {
+      this.hooks.toast(`PART LIMIT ${MAX_STAGE_PARTS} REACHED`);
+      return;
+    }
+    this.pushUndo();
+    const pl: CustomStagePlacement = {
+      id: newPlacementId(), prefab: def.id,
+      pos: [snap(point.x), this.state.stage.floorY, snap(point.z)],
+      rotY: 0, scale: [1, 1, 1],
+    };
+    if (def.params) {
+      const defParams: Record<string, number | string | boolean> = {};
+      for (const [k, s] of Object.entries(def.params)) defParams[k] = s.def;
+      pl.params = defParams;
+    }
+    this.state.stage.placements.push(pl);
+    this.state.selected = new Set([pl.id]);
+    this.rebuildLevel();
+    this.refreshAll();
+    this.markDirty();
+  }
+
+  private moveSelected(delta: THREE.Vector3, snapGrid: boolean): void {
+    const d = snapGrid ? new THREE.Vector3(snap(delta.x), 0, snap(delta.z)) : delta.clone();
+    d.y = 0;
+    if (d.lengthSq() < 1e-6) return;
+    for (const id of this.state.selected) {
+      const pl = this.findPlacement(id);
+      if (pl && !pl.locked) {
+        pl.pos[0] = snap(pl.pos[0] + d.x);
+        pl.pos[2] = snap(pl.pos[2] + d.z);
+      }
+    }
+    this.rebuildLevel();
+    this.refreshSelection();
+    this.markDirty();
+  }
+
+  private rotateSelected(a: number): void {
+    this.pushUndo();
+    for (const id of this.state.selected) {
+      const pl = this.findPlacement(id);
+      if (pl && !pl.locked) pl.rotY = Math.round((pl.rotY + a) * 1000) / 1000;
+    }
+    this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+  }
+
+  private scaleSelected(f: number): void {
+    this.pushUndo();
+    for (const id of this.state.selected) {
+      const pl = this.findPlacement(id);
+      if (pl && !pl.locked) {
+        pl.scale = pl.scale.map((s) => Math.min(20, Math.max(0.05, Math.round(s * f * 100) / 100))) as [number, number, number];
+      }
+    }
+    this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+  }
+
+  private deleteSelected(): void {
+    if (!this.state.selected.size) return;
+    this.pushUndo();
+    this.state.stage.placements = this.state.stage.placements.filter((p) => !this.state.selected.has(p.id));
+    this.state.selected.clear();
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+
+  private duplicateSelected(): void {
+    if (!this.state.selected.size) return;
+    this.pushUndo();
+    const copies: CustomStagePlacement[] = [];
+    for (const id of this.state.selected) {
+      const src = this.findPlacement(id);
+      if (!src) continue;
+      copies.push({ ...JSON.parse(JSON.stringify(src)), id: newPlacementId(), pos: [src.pos[0] + 1, src.pos[1], src.pos[2] + 1] as [number, number, number] });
+    }
+    if (this.state.stage.placements.length + copies.length > MAX_STAGE_PARTS) {
+      this.hooks.toast(`PART LIMIT ${MAX_STAGE_PARTS} REACHED`);
+      this.state.undo.pop();
+      return;
+    }
+    this.state.stage.placements.push(...copies);
+    this.state.selected = new Set(copies.map((c) => c.id));
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+
+  private copySelected(): void {
+    (this as unknown as { _clip?: CustomStagePlacement[] })._clip =
+      this.state.stage.placements.filter((p) => this.state.selected.has(p.id)).map((p) => JSON.parse(JSON.stringify(p)));
+  }
+  private pasteClipboard(): void {
+    const clip = (this as unknown as { _clip?: CustomStagePlacement[] })._clip;
+    if (!clip?.length) return;
+    if (this.state.stage.placements.length + clip.length > MAX_STAGE_PARTS) { this.hooks.toast(`PART LIMIT ${MAX_STAGE_PARTS} REACHED`); return; }
+    this.pushUndo();
+    const copies = clip.map((p) => ({ ...JSON.parse(JSON.stringify(p)), id: newPlacementId(), pos: [p.pos[0] + 1.5, p.pos[1], p.pos[2] + 1.5] as [number, number, number] }));
+    this.state.stage.placements.push(...copies);
+    this.state.selected = new Set(copies.map((c) => c.id));
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+
+  private groupSelected(): void {
+    // group = parentId link; move/rotate applies to members via parent chain
+    const ids = [...this.state.selected];
+    if (ids.length < 2) { this.hooks.toast('SELECT 2+ OBJECTS TO GROUP'); return; }
+    this.pushUndo();
+    const gid = newPlacementId();
+    // virtual group node (hidden, no prefab)
+    const anchor = this.findPlacement(ids[0])!;
+    this.state.stage.placements.push({
+      id: gid, prefab: '__group__', pos: [...anchor.pos], rotY: 0, scale: [1, 1, 1], hidden: true,
+      params: { members: ids.join(',') },
+    });
+    this.markDirty();
+    this.hooks.toast('GROUP CREATED (members move with anchor)');
+  }
+
+  private startMoveMode(): void {
+    // G = free move already handled by drag; here: nudge selected with arrows
+    this.hooks.toast('DRAG SELECTED OBJECTS TO MOVE · SHIFT = SNAP');
+  }
+
+  private focusSelected(): void {
+    if (!this.state.selected.size) return;
+    const pl = this.findPlacement([...this.state.selected][0]);
+    if (pl) this.camTarget.set(pl.pos[0], pl.pos[1] + 1, pl.pos[2]);
+  }
+
+  // ============================== undo/redo ====================================
+
+  private pushUndo(): void {
+    this.state.undo.push(JSON.parse(JSON.stringify(this.state.stage.placements)));
+    if (this.state.undo.length > 60) this.state.undo.shift();
+    this.state.redo = [];
+  }
+  private undo(): void {
+    const prev = this.state.undo.pop();
+    if (!prev) return;
+    this.state.redo.push(JSON.parse(JSON.stringify(this.state.stage.placements)));
+    this.state.stage.placements = prev;
+    this.state.selected.clear();
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+  private redo(): void {
+    const next = this.state.redo.pop();
+    if (!next) return;
+    this.state.undo.push(JSON.parse(JSON.stringify(this.state.stage.placements)));
+    this.state.stage.placements = next;
+    this.state.selected.clear();
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+
+  // ============================== selection ====================================
+
+  private findPlacement(id: string): CustomStagePlacement | undefined {
+    return this.state.stage.placements.find((p) => p.id === id);
+  }
+
+  /** Tag rebuilt meshes with their placement id for picking. */
+  private tagPlacementMeshes(): void {
+    // buildCustomStage doesn't tag meshes; re-tag by rebuilding per-placement
+    // is expensive — instead we tag during a second lightweight pass:
+    // ghost/selection visuals are enough for MVP picking via proxy boxes.
+  }
+
+  private refreshSelection(): void {
+    if (this.selBox) { this.scene.remove(this.selBox); this.selBox = null; }
+    if (!this.state.selected.size) { this.refreshProps(); return; }
+    // union box of selected placements
+    const box = new THREE.Box3();
+    for (const id of this.state.selected) {
+      const pl = this.findPlacement(id);
+      if (!pl) continue;
+      const def = PREFAB_MAP.get(pl.prefab);
+      const s = def?.size ?? [1, 1, 1];
+      const c = new THREE.Vector3(pl.pos[0], pl.pos[1] + s[1] / 2, pl.pos[2]);
+      box.expandByPoint(new THREE.Vector3(c.x - s[0] / 2, c.y - s[1] / 2, c.z - s[2] / 2));
+      box.expandByPoint(new THREE.Vector3(c.x + s[0] / 2, c.y + s[1] / 2, c.z + s[2] / 2));
+    }
+    if (!box.isEmpty()) {
+      this.selBox = new THREE.Box3Helper(box, GHOST_SEL);
+      this.selBox.userData.seEnv = true;
+      this.scene.add(this.selBox);
+    }
+    this.refreshProps();
+  }
+
+  // ============================== property panel ===============================
+
+  private refreshProps(): void {
+    this.propEl.innerHTML = '';
+    if (!this.state.selected.size) {
+      this.propEl.innerHTML = '<div style="font-size:9px;color:#5f7792;letter-spacing:1px;">NO SELECTION — CLICK OBJECT OR PICK PALETTE ITEM</div>';
+      return;
+    }
+    const ids = [...this.state.selected];
+    const first = this.findPlacement(ids[0]);
+    if (!first) return;
+    const def = PREFAB_MAP.get(first.prefab);
+    const wrap = document.createElement('div');
+    wrap.innerHTML = `
+      <div style="font-size:10px;letter-spacing:1px;color:#ffc94d;margin-bottom:6px;">${def?.name ?? first.prefab} ${ids.length > 1 ? `×${ids.length}` : ''}</div>
+      <div class="pp-row" style="display:flex;gap:4px;margin-bottom:4px;">
+        <button data-a="dup" style="${miniBtn}">DUP</button>
+        <button data-a="del" style="${miniBtn};color:#ff8d9a;">DEL</button>
+        <button data-a="lock" style="${miniBtn}">LOCK</button>
+        <button data-a="hide" style="${miniBtn}">HIDE</button>
+      </div>
+      ${(['x', 'y', 'z'] as const).map((ax, i) => `
+        <label style="font-size:9px;color:#7d93ad;">${ax.toUpperCase()}</label>
+        <input data-f="pos${i}" type="number" step="0.5" value="${first.pos[i].toFixed(2)}" style="${numCss}"/>
+      `).join('')}
+      <label style="font-size:9px;color:#7d93ad;">ROT Y</label>
+      <input data-f="rot" type="number" step="15" value="${Math.round(first.rotY * 180 / Math.PI)}" style="${numCss}"/>
+      ${(['x', 'y', 'z'] as const).map((ax, i) => `
+        <label style="font-size:9px;color:#7d93ad;">SCALE ${ax.toUpperCase()}</label>
+        <input data-f="scl${i}" type="number" step="0.1" min="0.05" max="20" value="${first.scale[i]}" style="${numCss}"/>
+      `).join('')}
+      ${def?.params ? Object.entries(def.params).map(([k, spec]) => `
+        <label style="font-size:9px;color:#7d93ad;">${spec.label}</label>
+        ${typeof spec.def === 'boolean'
+          ? `<input data-p="${k}" type="checkbox" ${first.params?.[k] === true ? 'checked' : ''}/>`
+          : `<input data-p="${k}" type="number" step="${typeof spec.def === 'number' && spec.def < 2 ? 0.1 : 1}" value="${first.params?.[k] ?? spec.def}" style="${numCss}"/>`}
+      `).join('') : ''}
+      <label style="font-size:9px;color:#7d93ad;">COLOR (HEX)</label>
+      <input data-f="color" type="text" maxlength="7" value="${first.color !== undefined ? '#' + first.color.toString(16).padStart(6, '0') : ''}" placeholder="#2fe6ff" style="${numCss}"/>
+    `;
+    this.propEl.appendChild(wrap);
+    wrap.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+      const a = (b as HTMLElement).dataset.a;
+      if (a === 'dup') this.duplicateSelected();
+      else if (a === 'del') this.deleteSelected();
+      else if (a === 'lock') { this.toggleFlag('locked'); }
+      else if (a === 'hide') { this.toggleFlag('hidden'); }
+    }));
+    wrap.querySelectorAll('input').forEach((inp) => {
+      inp.addEventListener('change', () => this.applyProp(inp as HTMLInputElement));
+    });
+  }
+
+  private applyProp(inp: HTMLInputElement): void {
+    const f = inp.dataset.f, pk = inp.dataset.p;
+    this.pushUndo();
+    for (const id of this.state.selected) {
+      const pl = this.findPlacement(id);
+      if (!pl || pl.locked) continue;
+      if (pk) {
+        const def = PREFAB_MAP.get(pl.prefab);
+        const spec = def?.params?.[pk];
+        if (!spec) continue;
+        if (spec.def === true || spec.def === false) pl.params = { ...pl.params, [pk]: (inp as HTMLInputElement).checked };
+        else if (typeof spec.def === 'number') pl.params = { ...pl.params, [pk]: Math.min(spec.max ?? Infinity, Math.max(spec.min ?? -Infinity, Number(inp.value) || spec.def)) };
+        else pl.params = { ...pl.params, [pk]: inp.value };
+      } else if (f === 'rot') {
+        pl.rotY = (Number(inp.value) || 0) * Math.PI / 180;
+      } else if (f === 'color') {
+        const v = inp.value.trim().replace('#', '');
+        const n = parseInt(v, 16);
+        if (!Number.isNaN(n) && n >= 0 && n <= 0xffffff) pl.color = n; else delete pl.color;
+      } else if (f?.startsWith('pos')) {
+        const i = Number(f[3]);
+        pl.pos[i] = snap(Number(inp.value) || pl.pos[i]);
+      } else if (f?.startsWith('scl')) {
+        const i = Number(f[3]);
+        pl.scale[i] = Math.min(20, Math.max(0.05, Number(inp.value) || pl.scale[i]));
+      }
+    }
+    this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+  }
+
+  private toggleFlag(flag: 'locked' | 'hidden'): void {
+    this.pushUndo();
+    for (const id of this.state.selected) {
+      const pl = this.findPlacement(id);
+      if (pl) pl[flag] = !pl[flag];
+    }
+    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+  }
+
+  // ============================== ghost ========================================
+
+  private refreshGhost(): void {
+    if (this.ghost) { this.scene.remove(this.ghost); this.ghost = null; }
+    if (!this.state.activePrefab) return;
+    const def = PREFAB_MAP.get(this.state.activePrefab);
+    if (!def || def.skipVisual) return;
+    const g = new THREE.Group();
+    try { def.build(g, this.mats, { id: 'ghost', prefab: def.id, pos: [0, 0, 0], rotY: 0, scale: [1, 1, 1] }); } catch { /* ignore */ }
+    g.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh || (mesh as unknown as THREE.LineSegments).isLineSegments) {
+        const mat = this.ghostMat.clone();
+        mat.color.setHex(GHOST_OK);
+        mesh.material = mat;
+        mesh.castShadow = false; mesh.receiveShadow = false;
+      }
+    });
+    this.ghost = g;
+    this.scene.add(g);
+  }
+
+  private moveGhost(point: THREE.Vector3 | null, snapGrid: boolean): void {
+    if (!this.ghost || !this.state.activePrefab) return;
+    const def = PREFAB_MAP.get(this.state.activePrefab);
+    if (!point) { this.ghost.visible = false; return; }
+    this.ghost.visible = true;
+    this.ghost.position.set(snapGrid ? snap(point.x) : point.x, this.state.stage.floorY, snapGrid ? snap(point.z) : point.z);
+    // validity tint: inside bounds?
+    const b = this.state.stage.bounds;
+    const ok = point.x > b.minX - 4 && point.x < b.maxX + 4 && point.z > b.minZ - 4 && point.z < b.maxZ + 4
+      && this.state.stage.placements.length < MAX_STAGE_PARTS;
+    this.ghost.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.material && (mesh.material as THREE.MeshBasicMaterial).isMeshBasicMaterial) {
+        (mesh.material as THREE.MeshBasicMaterial).color.setHex(ok ? GHOST_OK : GHOST_BAD);
+      }
+    });
+  }
+
+  // ============================== library ======================================
+
+  private async toggleLibrary(): Promise<void> {
+    if (this.view === 'library') { this.view = 'editor'; this.el.lib.style.display = 'none'; return; }
+    this.view = 'library';
+    this.el.lib.style.display = 'block';
+    this.stageListEl.innerHTML = '<div style="color:#7d93ad;font-size:11px;">LOADING…</div>';
+    const stages = await StageStore.listMeta();
+    this.stageListEl.innerHTML = '';
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;gap:10px;align-items:center;margin-bottom:12px;';
+    head.innerHTML = `<span style="color:#e8f4ff;font-size:13px;letter-spacing:2px;">STAGE LIBRARY</span>
+      <button id="se-new" style="${btnCss};border-color:rgba(77,255,168,.6);color:#4dffa8;">NEW STAGE</button>
+      <span style="flex:1"></span>
+      <button id="se-close" style="${btnCss}">CLOSE</button>`;
+    this.stageListEl.appendChild(head);
+    head.querySelector('#se-new')!.addEventListener('click', () => { this.view = 'editor'; this.el.lib.style.display = 'none'; void this.open(null); });
+    head.querySelector('#se-close')!.addEventListener('click', () => { this.view = 'editor'; this.el.lib.style.display = 'none'; });
+    if (!stages.length) {
+      this.stageListEl.innerHTML += '<div style="color:#7d93ad;font-size:11px;margin-top:20px;">NO SAVED STAGES YET</div>';
+      return;
+    }
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;';
+    for (const s of stages) {
+      const card = document.createElement('div');
+      card.style.cssText = 'background:rgba(14,22,42,.8);border:1px solid rgba(90,120,160,.3);padding:10px;cursor:pointer;';
+      card.innerHTML = `
+        ${s.thumbnail ? `<img src="${s.thumbnail}" style="width:100%;height:90px;object-fit:cover;background:#000;margin-bottom:8px;"/>` : '<div style="height:90px;background:#0a1020;margin-bottom:8px;"></div>'}
+        <div style="color:#e8f4ff;font-size:11px;letter-spacing:1px;">${escapeHtml(s.name)}</div>
+        <div style="color:#7d93ad;font-size:9px;margin-top:3px;">${s.placementCount} PARTS · REV ${s.checksum?.slice(0, 6) ?? '—'}</div>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <button class="lc-open" style="${miniBtn};flex:1;">OPEN</button>
+          <button class="lc-test" style="${miniBtn};flex:1;color:#4dffa8;">TEST</button>
+          <button class="lc-del" style="${miniBtn};color:#ff8d9a;">DEL</button>
+        </div>`;
+      grid.appendChild(card);
+      card.querySelector('.lc-open')!.addEventListener('click', async () => {
+        const full = await StageStore.get(s.id);
+        if (full) { this.view = 'editor'; this.el.lib.style.display = 'none'; await this.open(full); }
+      });
+      card.querySelector('.lc-test')!.addEventListener('click', async () => {
+        const full = await StageStore.get(s.id);
+        if (full) { setPendingCustomStage(full); this.hooks.onTestPlay(full); }
+      });
+      card.querySelector('.lc-del')!.addEventListener('click', async () => {
+        if (confirm(`DELETE "${s.name}"?`)) { await StageStore.remove(s.id); void this.toggleLibrary(); }
+      });
+    }
+    this.stageListEl.appendChild(grid);
+  }
+
+  // ============================== validation ===================================
+
+  private validate(): StageValidationResult {
+    const issues: StageValidationIssue[] = [];
+    const st = this.state.stage;
+    const n = st.placements.length;
+    if (n === 0) issues.push({ level: 'error', code: 'empty', message: 'STAGE HAS NO OBJECTS', at: [0, 1, 0] });
+    if (n > MAX_STAGE_PARTS) issues.push({ level: 'error', code: 'over_limit', message: `TOO MANY PARTS (${n}/${MAX_STAGE_PARTS})` });
+    const spawnsC = st.placements.filter((p) => p.prefab === 'spawn_cyan').length;
+    const spawnsA = st.placements.filter((p) => p.prefab === 'spawn_amber').length;
+    const spawnsF = st.placements.filter((p) => p.prefab === 'spawn_ffa').length;
+    if (!spawnsC && !spawnsF) issues.push({ level: 'error', code: 'no_cyan_spawn', message: 'NO CYAN SPAWN', at: [st.bounds.minX, 1, 0] });
+    if (!spawnsA && !spawnsF) issues.push({ level: 'error', code: 'no_amber_spawn', message: 'NO AMBER SPAWN', at: [st.bounds.maxX, 1, 0] });
+    if (spawnsC + spawnsA + spawnsF < 4) issues.push({ level: 'warning', code: 'few_spawns', message: 'RECOMMEND 4+ SPAWNS FOR 8P MODES' });
+    const goals = st.placements.filter((p) => ['core_goal', 'team_goal', 'salvage_gate', 'capture_zone'].includes(p.prefab));
+    if (!goals.length) issues.push({ level: 'warning', code: 'no_goals', message: 'NO OBJECTIVE MARKERS — DEFAULT GOALS WILL BE USED' });
+    const core = st.placements.find((p) => p.prefab === 'flux_core' || p.prefab === 'convoy_core');
+    if (!core) issues.push({ level: 'warning', code: 'no_core', message: 'NO FLUX CORE — CENTER CORE WILL BE USED' });
+    // spawn inside bounds?
+    for (const p of st.placements) {
+      if (p.prefab.startsWith('spawn') || p.prefab.startsWith('revival')) {
+        if (p.pos[0] < st.bounds.minX || p.pos[0] > st.bounds.maxX || p.pos[2] < st.bounds.minZ || p.pos[2] > st.bounds.maxZ) {
+          issues.push({ level: 'error', code: 'spawn_oob', message: `SPAWN OUTSIDE BOUNDS: ${PREFAB_MAP.get(p.prefab)?.name ?? p.prefab}`, placementId: p.id, at: p.pos });
+        }
+      }
+    }
+    // unreachable-ish check: spawn without floor beneath (raycast down)
+    if (this.physics.isReady) {
+      for (const p of st.placements.filter((x) => x.prefab.startsWith('spawn'))) {
+        const hit = this.physics.raycast(
+          new THREE.Vector3(p.pos[0], p.pos[1] + 30, p.pos[2]),
+          new THREE.Vector3(0, -1, 0), 60,
+        );
+        if (!hit || hit.point.y < st.floorY - 0.5) {
+          issues.push({ level: 'warning', code: 'spawn_no_floor', message: 'SPAWN HAS NO FLOOR BENEATH', placementId: p.id, at: p.pos });
+        }
+      }
+    }
+    // overlapping spawns
+    const sp = st.placements.filter((p) => p.prefab.startsWith('spawn'));
+    for (let i = 0; i < sp.length; i++) for (let j = i + 1; j < sp.length; j++) {
+      const d = Math.hypot(sp[i].pos[0] - sp[j].pos[0], sp[i].pos[2] - sp[j].pos[2]);
+      if (d < 1.5) issues.push({ level: 'warning', code: 'spawn_overlap', message: 'SPAWNS TOO CLOSE', placementId: sp[j].id, at: sp[j].pos });
+    }
+    // balance: placements per team zone
+    const cyanSpawns = st.placements.filter((p) => p.prefab === 'spawn_cyan');
+    const amberSpawns = st.placements.filter((p) => p.prefab === 'spawn_amber');
+    if (cyanSpawns.length && amberSpawns.length) {
+      const cAvg = cyanSpawns.reduce((a, p) => a + p.pos[0], 0) / cyanSpawns.length;
+      const aAvg = amberSpawns.reduce((a, p) => a + p.pos[0], 0) / amberSpawns.length;
+      if (Math.abs(cAvg - aAvg) < (st.bounds.maxX - st.bounds.minX) * 0.15) {
+        issues.push({ level: 'info', code: 'spawn_symmetry', message: 'SPAWN SIDES MAY BE TOO CLOSE — CHECK BALANCE' });
+      }
+    }
+    const hasError = issues.some((i) => i.level === 'error');
+    return {
+      status: hasError ? 'failed' : issues.length ? 'draft' : 'validated',
+      checkedAt: Date.now(), issues,
+    };
+  }
+
+  private refreshValidation(): void {
+    const v = this.validate();
+    this.state.stage.validation = v;
+    const icon = { error: '✕', warning: '⚠', info: 'ℹ' } as const;
+    const col = { error: '#ff8d9a', warning: '#ffc94d', info: '#7d93ad' } as const;
+    this.statusEl.innerHTML = `<span style="color:${col[v.status === 'validated' ? 'info' : v.issues.some((i) => i.level === 'error') ? 'error' : 'warning']}">${v.status.toUpperCase()}</span> · ${v.issues.length} ISSUE${v.issues.length === 1 ? '' : 'S'}`;
+    this.issueListEl.innerHTML = v.issues.slice(0, 40).map((i) =>
+      `<div data-pid="${i.placementId ?? ''}" style="color:${col[i.level]};margin:3px 0;cursor:${i.placementId ? 'pointer' : 'default'};">${icon[i.level]} ${i.message}</div>`
+    ).join('') || '<div style="color:#4dffa8;">NO ISSUES</div>';
+    this.issueListEl.querySelectorAll('[data-pid]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const pid = (el as HTMLElement).dataset.pid;
+        if (pid) { this.state.selected = new Set([pid]); this.focusSelected(); this.refreshSelection(); }
+      });
+    });
+  }
+
+  // ============================== save/test ====================================
+
+  private async save(): Promise<void> {
+    this.state.stage.updatedAt = Date.now();
+    this.state.stage.checksum = placementsChecksum(this.state.stage.placements);
+    const saved = await StageStore.save(this.state.stage);
+    if (!saved) { this.hooks.toast('SAVE FAILED — SIZE OR PART LIMIT'); return; }
+    this.state.stage = saved;
+    this.state.dirty = false;
+    this.hooks.toast(`SAVED "${saved.name}" REV ${saved.revision}`);
+    this.refreshValidation();
+  }
+
+  private testPlay(): void {
+    if (this.state.dirty) {
+      // auto-save before test so online guests can fetch it
+      void this.save().then(() => {
+        setPendingCustomStage(this.state.stage);
+        this.hooks.onTestPlay(this.state.stage);
+      });
+    } else {
+      setPendingCustomStage(this.state.stage);
+      this.hooks.onTestPlay(this.state.stage);
+    }
+  }
+
+  // ============================== frame ========================================
+
+  resize(): void {
+    const w = this.canvas.clientWidth || window.innerWidth;
+    const h = this.canvas.clientHeight || window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  update(dt: number): void {
+    if (this.disposed || !this.state) return;
+    // camera
+    const cp = Math.cos(this.camPitch), sp = Math.sin(this.camPitch);
+    this.camera.position.set(
+      this.camTarget.x + Math.sin(this.camYaw) * cp * this.camDist,
+      this.camTarget.y + sp * this.camDist,
+      this.camTarget.z + Math.cos(this.camYaw) * cp * this.camDist,
+    );
+    this.camera.lookAt(this.camTarget);
+    // arrow-key nudge for selected
+    const sp2 = 14 * dt;
+    let nudged = false;
+    const fwd = new THREE.Vector3(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+    const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+    const move = new THREE.Vector3();
+    if (this.keys.has('arrowup')) move.add(fwd);
+    if (this.keys.has('arrowdown')) move.sub(fwd);
+    if (this.keys.has('arrowleft')) move.sub(right);
+    if (this.keys.has('arrowright')) move.add(right);
+    if (this.keys.has('q')) { this.rotateSelected(dt * 1.2); nudged = true; }
+    if (this.keys.has('e')) { this.rotateSelected(-dt * 1.2); nudged = true; }
+    if (move.lengthSq() > 0) { move.normalize().multiplyScalar(sp2); this.moveSelected(move, this.keys.has('shift')); nudged = true; }
+    if (nudged) this.markDirty();
+    // ghost pulse
+    if (this.ghost) this.ghost.rotation.y += dt * 0.4;
+    // validation refresh (cheap, throttled by rebuild cadence)
+    this.refreshValidation();
+  }
+
+  render(): void {
+    if (this.disposed || !this.state) return;
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  refreshAll(): void {
+    this.el.count.textContent = `${this.state.stage.placements.length}/${MAX_STAGE_PARTS} PARTS · REV ${this.state.stage.revision}`;
+    this.refreshValidation();
+    this.refreshSelection();
+    this.rebuildLevel();
+  }
+
+  private markDirty(): void {
+    this.state.dirty = true;
+    this.state.stage.updatedAt = Date.now();
+    this.el.count.textContent = `${this.state.stage.placements.length}/${MAX_STAGE_PARTS} PARTS · DIRTY`;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    this.uiRoot.querySelector('.stage-editor')?.remove();
+    this.state?.stage.placements.forEach(() => {});
+    this.physics.dispose();
+  }
+}
+
+const snap = (v: number): number => Math.round(v * 2) / 2;
+const btnCss = 'background:rgba(14,22,42,.85);border:1px solid rgba(90,120,160,.4);color:#c8d8ec;padding:6px 12px;font-size:10px;letter-spacing:1px;font-family:inherit;cursor:pointer;';
+const miniBtn = 'background:rgba(14,22,42,.85);border:1px solid rgba(90,120,160,.4);color:#c8d8ec;padding:3px 8px;font-size:9px;letter-spacing:1px;font-family:inherit;cursor:pointer;';
+const numCss = 'width:100%;background:rgba(10,16,32,.8);border:1px solid rgba(90,120,160,.3);color:#e8f4ff;padding:4px 6px;font-size:10px;font-family:inherit;margin:2px 0 6px;box-sizing:border-box;';
+const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));

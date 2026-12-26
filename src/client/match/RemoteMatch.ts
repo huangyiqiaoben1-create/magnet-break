@@ -441,7 +441,10 @@ export class RemoteMatch implements HudHost {
     this.scene = new THREE.Scene();
     const brMax = this.modeId === 'battleroyale' ? Math.min(99, Math.max(29, Math.round(deps.start.config.maxPlayers ?? 29))) : 0;
     const dropCount = this.modeId === 'battleroyale' ? Math.min(220, Math.max(120, 2 * brMax - 9)) : undefined;
-    this.built = buildMap(this.mapId, this.scene, deps.physics, dropCount ? { dropCount } : undefined);
+    this.built = buildMap(this.mapId, this.scene, deps.physics, {
+      ...(dropCount ? { dropCount } : {}),
+      ...(deps.start.config.stage ? { customStage: deps.start.config.stage } : {}),
+    });
     const mr = this.built.result;
     this.scene.fog = new THREE.FogExp2(mr.fogColor, mr.fogDensity);
     const sunDir = new THREE.Vector3(mr.sunDir[0], mr.sunDir[1], mr.sunDir[2]);

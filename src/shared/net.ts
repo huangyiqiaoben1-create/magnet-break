@@ -92,6 +92,8 @@ export interface OnlineConfig {
   cpu?: number;
   /** BATTLE ROYALE: two-team battle instead of free-for-all. */
   brTeams?: boolean;
+  /** STAGE CREATOR: embedded custom stage (map === 'custom'). Host-only. */
+  stage?: import('./stage').CustomStageDefinition;
 }
 
 export interface OnlineMemberView {

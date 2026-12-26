@@ -82,7 +82,7 @@ export type LabTestId = 'free' | 'damage' | 'trajectory' | 'magnet' | 'tuning' |
 
 export type MapId =
   | 'skyline' | 'factory' | 'ocean' | 'plaza' | 'summit' | 'ironharbor' | 'vanta' | 'frostline' | 'foundry'
-  | 'terraces' | 'clockwork' | 'glasshouse' | 'bazaar' | 'reactor' | 'canyon' | 'tidal' | 'metro' | 'monolith' | 'helios' | 'abyss' | 'battleroyale' | 'citycore';
+  | 'terraces' | 'clockwork' | 'glasshouse' | 'bazaar' | 'reactor' | 'canyon' | 'tidal' | 'metro' | 'monolith' | 'helios' | 'abyss' | 'battleroyale' | 'citycore' | 'custom';
 
 export type Difficulty = 'easy' | 'normal' | 'hard' | 'expert';
 
@@ -204,6 +204,8 @@ export interface MapBuildResult {
 export interface MatchConfig {
   mode: ModeId;
   map: MapId;
+  /** STAGE CREATOR: embedded custom stage definition (map === 'custom'). */
+  customStage?: import('./stage').CustomStageDefinition;
   weapon: WeaponId;
   secondary: WeaponId;
   ability: AbilityId;
