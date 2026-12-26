@@ -55,10 +55,15 @@ export interface CustomStagePlacement {
   scale: [number, number, number];
   /** Optional colour override (hex int). */
   color?: number;
+  /** Optional material overrides — metalness/roughness 0..1. Applied to a
+   *  per-placement material clone; shared library materials stay untouched. */
+  mat?: { metal?: number; rough?: number };
   /** Prefab-specific parameters (validated per prefab). */
   params?: Record<string, number | string | boolean>;
   locked?: boolean;
   hidden?: boolean;
+  /** Optional collection name — editor-side grouping only, no gameplay effect. */
+  collection?: string;
 }
 
 /** One control point of a rail path (world-space position of the rail line). */
@@ -243,6 +248,13 @@ export function sanitizePlacements(raw: unknown): CustomStagePlacement[] | null 
       scale: [clamp(scale[0], 0.05, 20), clamp(scale[1], 0.05, 20), clamp(scale[2], 0.05, 20)],
     };
     if (isNum(p.color) && p.color >= 0 && p.color <= 0xffffff) pl.color = Math.floor(p.color);
+    const pm = p.mat as Record<string, unknown> | undefined;
+    if (pm && typeof pm === 'object') {
+      const mat: { metal?: number; rough?: number } = {};
+      if (isNum(pm.metal)) mat.metal = clamp(pm.metal, 0, 1);
+      if (isNum(pm.rough)) mat.rough = clamp(pm.rough, 0, 1);
+      if (mat.metal !== undefined || mat.rough !== undefined) pl.mat = mat;
+    }
     if (p.params && typeof p.params === 'object' && !Array.isArray(p.params)) {
       const params: Record<string, number | string | boolean> = {};
       for (const [k, v] of Object.entries(p.params as Record<string, unknown>)) {
@@ -255,6 +267,7 @@ export function sanitizePlacements(raw: unknown): CustomStagePlacement[] | null 
     }
     if (p.locked === true) pl.locked = true;
     if (p.hidden === true) pl.hidden = true;
+    if (typeof p.collection === 'string' && p.collection) pl.collection = p.collection.slice(0, 40);
     out.push(pl);
   }
   return out.length <= MAX_STAGE_PARTS ? out : null;

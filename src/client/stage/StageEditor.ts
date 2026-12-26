@@ -14,7 +14,7 @@ import { MAX_RAIL_PATHS, MAX_RAIL_POINTS, MAX_STAGE_PARTS, RAIL_TYPES, newPlacem
 import { sampleRailPath, railPathPointAt } from '../../shared/railPath';
 import { createRailPathVisual } from './RailPathVisuals';
 import { PREFABS, PREFAB_MAP, prefabsByCategory, sanitizeParams, type PrefabDef } from './prefabs';
-import { buildCustomStage, buildStageColliders, setPendingCustomStage } from './CustomMapBuilder';
+import { buildCustomStage, buildPlacementVisual, buildStageColliders, setPendingCustomStage } from './CustomMapBuilder';
 import { StageStore } from './StageStore';
 import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { createMaterialLib, type MaterialLib } from '../rendering/Materials';
@@ -253,6 +253,8 @@ export class StageEditor {
   private snapEnabled = true;
   /** Viewport helper visibility — persisted per user, applied without rebuild. */
   private viewToggles = { grid: true, bounds: true, rails: true };
+  /** Collection names hidden via the outliner — a view pref, not stage data. */
+  private hiddenCollections = new Set<string>();
   /** Grid step for move/place snapping. */
   private gridSize = 0.5;
   /** Rotation snap step in degrees (0 = FREE). */
@@ -299,6 +301,8 @@ export class StageEditor {
           if (typeof saved[k] === 'boolean') this.viewToggles[k] = saved[k];
         }
       }
+      const hc = JSON.parse(localStorage.getItem('mb.se.collhide') ?? '[]');
+      if (Array.isArray(hc)) for (const n of hc) if (typeof n === 'string') this.hiddenCollections.add(n);
     } catch { /* corrupt prefs must not break the editor */ }
     this.ghostMat = new THREE.MeshBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.45, depthWrite: false });
     this.scene.add(this.levelRoot);
@@ -614,6 +618,10 @@ export class StageEditor {
     const out = buildCustomStage(this.state.stage, this.levelRoot as unknown as THREE.Scene, this.physics, { perObject: true });
     this.placementGroups = out.objectGroups ?? new Map();
     this.addSkipVisualProxies();
+    for (const pl of this.state.stage.placements) {
+      const g = this.placementGroups.get(pl.id);
+      if (g) g.visible = !this.collectionHidden(pl);
+    }
     if (!this.viewToggles.rails) {
       this.levelRoot.traverse((o) => { if (o.userData.seRailPathId) o.visible = false; });
     }
@@ -658,6 +666,23 @@ export class StageEditor {
     }
   }
 
+  /** True when the placement's collection is hidden in the outliner. */
+  private collectionHidden(pl: CustomStagePlacement): boolean {
+    return !!pl.collection && this.hiddenCollections.has(pl.collection);
+  }
+
+  private toggleCollectionHidden(name: string): void {
+    if (this.hiddenCollections.has(name)) this.hiddenCollections.delete(name);
+    else this.hiddenCollections.add(name);
+    try { localStorage.setItem('mb.se.collhide', JSON.stringify([...this.hiddenCollections])); } catch { /* private mode */ }
+    for (const pl of this.state.stage.placements) {
+      const g = this.placementGroups.get(pl.id);
+      if (g) g.visible = !this.collectionHidden(pl);
+    }
+    this.refreshOutliner();
+    this.hooks.toast(`COLLECTION ${name.toUpperCase()} ${this.hiddenCollections.has(name) ? 'HIDDEN' : 'SHOWN'}`);
+  }
+
   /** Push a placement's data transform into its live scene subtree — the
    *  cheap per-object update used by every drag/modal instead of
    *  rebuildLevel(). Missing group (skipVisual/hidden edge cases) is a no-op. */
@@ -667,6 +692,36 @@ export class StageEditor {
     g.position.set(pl.pos[0], pl.pos[1], pl.pos[2]);
     g.rotation.set(0, pl.rotY, 0);
     g.scale.set(pl.scale[0], pl.scale[1], pl.scale[2]);
+    g.visible = !this.collectionHidden(pl);
+  }
+
+  /** Rebuild ONE placement's visual subtree after a material/colour/param
+   *  change — disposes the old group's owned resources, swaps in a fresh
+   *  buildPlacementVisual group. skipVisual proxies are left untouched. */
+  private rebuildPlacementVisual(pl: CustomStagePlacement): void {
+    const def = PREFAB_MAP.get(pl.prefab);
+    if (!def || def.skipVisual || pl.hidden || pl.prefab === '__group__') return;
+    const old = this.placementGroups.get(pl.id);
+    if (old) {
+      old.parent?.remove(old);
+      old.traverse((o) => {
+        const m = o as THREE.Mesh;
+        const isGeo = m.isMesh || (m as unknown as THREE.LineSegments).isLineSegments;
+        if (!isGeo) return;
+        m.geometry?.dispose?.();
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of mats) {
+          if (mat && !(mat.userData as { mbShared?: boolean })?.mbShared) mat.dispose();
+        }
+      });
+      this.placementGroups.delete(pl.id);
+    }
+    const g = buildPlacementVisual(pl, this.mats);
+    if (g) {
+      this.levelRoot.add(g);
+      this.placementGroups.set(pl.id, g);
+      g.visible = !this.collectionHidden(pl);
+    }
   }
 
   /** Rebuild ONLY physics colliders after committed transforms — visuals are
@@ -1392,7 +1447,14 @@ export class StageEditor {
     this.raycaster.setFromCamera(ndc, this.activeCam());
     // raycast against placement proxy boxes stored in userData
     const hits = this.raycaster.intersectObjects(this.scene.children, true)
-      .filter((h) => h.object.userData.sePlacementId);
+      .filter((h) => {
+        const id = h.object.userData.sePlacementId as string | undefined;
+        if (!id) return false;
+        const pl = this.findPlacement(id);
+        // collection-hidden objects are visible=false but still raycast —
+        // treat them as unpickable like pl.hidden
+        return !!pl && !this.collectionHidden(pl);
+      });
     return hits.length ? (hits[0].object.userData.sePlacementId as string) : null;
   }
 
@@ -2099,6 +2161,17 @@ export class StageEditor {
     const first = this.findPlacement(ids[0]);
     if (!first) return;
     const def = PREFAB_MAP.get(first.prefab);
+    // multi-select: fields that differ across the selection show MIXED and
+    // stay blank — typing a value applies it to every selected object
+    const selAll = ids.map((id) => this.findPlacement(id)).filter((p): p is CustomStagePlacement => !!p && !p.locked);
+    const mixed = (get: (p: CustomStagePlacement) => unknown): boolean =>
+      selAll.length > 1 && selAll.some((p) => get(p) !== get(first));
+    const numField = (raw: string): string => (raw === '' ? '' : raw);
+    const vPos = [0, 1, 2].map((i) => (mixed((p) => p.pos[i]) ? '' : numField(first.pos[i].toFixed(2))));
+    const vScl = [0, 1, 2].map((i) => (mixed((p) => p.scale[i]) ? '' : numField(String(first.scale[i]))));
+    const vRot = mixed((p) => p.rotY) ? '' : String(Math.round(first.rotY * 180 / Math.PI));
+    const vCol = mixed((p) => p.color ?? -1) ? '' : (first.color !== undefined ? '#' + first.color.toString(16).padStart(6, '0') : '');
+    const vColl = mixed((p) => p.collection ?? '') ? '' : (first.collection ?? '');
     const wrap = document.createElement('div');
     wrap.innerHTML = `
       <div style="font-size:10px;letter-spacing:1px;color:#ffc94d;margin-bottom:6px;">${def?.name ?? first.prefab} ${ids.length > 1 ? `×${ids.length}` : ''}</div>
@@ -2110,22 +2183,31 @@ export class StageEditor {
       </div>
       ${(['x', 'y', 'z'] as const).map((ax, i) => `
         <label style="font-size:9px;color:#7d93ad;">${ax.toUpperCase()}</label>
-        <input data-f="pos${i}" type="number" step="0.5" value="${first.pos[i].toFixed(2)}" style="${numCss}"/>
+        <input data-f="pos${i}" type="number" step="0.5" value="${vPos[i]}" placeholder="mixed" style="${numCss}"/>
       `).join('')}
       <label style="font-size:9px;color:#7d93ad;">ROT Y</label>
-      <input data-f="rot" type="number" step="15" value="${Math.round(first.rotY * 180 / Math.PI)}" style="${numCss}"/>
+      <input data-f="rot" type="number" step="15" value="${vRot}" placeholder="mixed" style="${numCss}"/>
       ${(['x', 'y', 'z'] as const).map((ax, i) => `
         <label style="font-size:9px;color:#7d93ad;">SCALE ${ax.toUpperCase()}</label>
-        <input data-f="scl${i}" type="number" step="0.1" min="0.05" max="20" value="${first.scale[i]}" style="${numCss}"/>
+        <input data-f="scl${i}" type="number" step="0.1" min="0.05" max="20" value="${vScl[i]}" placeholder="mixed" style="${numCss}"/>
       `).join('')}
-      ${def?.params ? Object.entries(def.params).map(([k, spec]) => `
+      <label style="font-size:9px;color:#7d93ad;">COLLECTION</label>
+      <input data-f="collection" type="text" maxlength="40" value="${vColl}" placeholder="mixed / none" style="${numCss}"/>
+      ${def?.params ? Object.entries(def.params).map(([k, spec]) => {
+        const pMixed = mixed((p) => p.params?.[k] ?? spec.def);
+        const pVal = pMixed ? '' : String(first.params?.[k] ?? spec.def);
+        return `
         <label style="font-size:9px;color:#7d93ad;">${spec.label}</label>
         ${typeof spec.def === 'boolean'
           ? `<input data-p="${k}" type="checkbox" ${first.params?.[k] === true ? 'checked' : ''}/>`
-          : `<input data-p="${k}" type="number" step="${typeof spec.def === 'number' && spec.def < 2 ? 0.1 : 1}" value="${first.params?.[k] ?? spec.def}" style="${numCss}"/>`}
-      `).join('') : ''}
+          : `<input data-p="${k}" type="number" step="${typeof spec.def === 'number' && spec.def < 2 ? 0.1 : 1}" value="${pVal}" placeholder="mixed" style="${numCss}"/>`}
+      `; }).join('') : ''}
       <label style="font-size:9px;color:#7d93ad;">COLOR (HEX)</label>
-      <input data-f="color" type="text" maxlength="7" value="${first.color !== undefined ? '#' + first.color.toString(16).padStart(6, '0') : ''}" placeholder="#2fe6ff" style="${numCss}"/>
+      <input data-f="color" type="text" maxlength="7" value="${vCol}" placeholder="#2fe6ff / mixed" style="${numCss}"/>
+      <label style="font-size:9px;color:#7d93ad;">METALNESS (0-1)</label>
+      <input data-f="matM" type="number" step="0.1" min="0" max="1" value="${mixed((p) => p.mat?.metal ?? -1) ? '' : (first.mat?.metal ?? '')}" placeholder="mixed" style="${numCss}"/>
+      <label style="font-size:9px;color:#7d93ad;">ROUGHNESS (0-1)</label>
+      <input data-f="matR" type="number" step="0.1" min="0" max="1" value="${mixed((p) => p.mat?.rough ?? -1) ? '' : (first.mat?.rough ?? '')}" placeholder="mixed" style="${numCss}"/>
     `;
     this.propEl.appendChild(wrap);
     wrap.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
@@ -2237,11 +2319,15 @@ export class StageEditor {
     const f = inp.dataset.f, pk = inp.dataset.p;
     this.pushUndo();
     const touched: CustomStagePlacement[] = [];
+    // colour/material/param edits change baked materials — those objects get
+    // a single-subtree visual rebuild instead of just a transform sync
+    const needsVisualRebuild = new Set<string>();
     for (const id of this.state.selected) {
       const pl = this.findPlacement(id);
       if (!pl || pl.locked) continue;
       touched.push(pl);
       if (pk) {
+        needsVisualRebuild.add(pl.id);
         const def = PREFAB_MAP.get(pl.prefab);
         const spec = def?.params?.[pk];
         if (!spec) continue;
@@ -2253,9 +2339,27 @@ export class StageEditor {
       } else if (f === 'rot') {
         pl.rotY = this.parseNum(inp.value, pl.rotY * 180 / Math.PI) * Math.PI / 180;
       } else if (f === 'color') {
+        needsVisualRebuild.add(pl.id);
         const v = inp.value.trim().replace('#', '');
         const n = parseInt(v, 16);
         if (!Number.isNaN(n) && n >= 0 && n <= 0xffffff) pl.color = n; else delete pl.color;
+      } else if (f === 'collection') {
+        const v = inp.value.trim().slice(0, 40);
+        if (v) pl.collection = v; else delete pl.collection;
+      } else if (f === 'matM' || f === 'matR') {
+        needsVisualRebuild.add(pl.id);
+        const raw = inp.value.trim();
+        const mat = { ...(pl.mat ?? {}) };
+        if (raw === '') {
+          if (f === 'matM') delete mat.metal; else delete mat.rough;
+        } else {
+          const n = this.parseNum(raw, NaN);
+          if (Number.isFinite(n)) {
+            const c = Math.min(1, Math.max(0, n));
+            if (f === 'matM') mat.metal = c; else mat.rough = c;
+          }
+        }
+        if (mat.metal !== undefined || mat.rough !== undefined) pl.mat = mat; else delete pl.mat;
       } else if (f?.startsWith('pos')) {
         const i = Number(f[3]);
         pl.pos[i] = snap(this.parseNum(inp.value, pl.pos[i]));
@@ -2264,8 +2368,12 @@ export class StageEditor {
         pl.scale[i] = Math.min(20, Math.max(0.05, this.parseNum(inp.value, pl.scale[i])));
       }
     }
-    // per-object sync — no full stage rebuild for a property tweak
-    for (const pl of touched) this.syncPlacementVisual(pl);
+    // transform-only edits sync the live subtree; material/param edits get a
+    // single-object visual rebuild (still no full-stage rebuild)
+    for (const pl of touched) {
+      if (needsVisualRebuild.has(pl.id)) this.rebuildPlacementVisual(pl);
+      else this.syncPlacementVisual(pl);
+    }
     this.flushPhysics();
     this.refreshSelection();
     this.markDirty();
@@ -3480,7 +3588,7 @@ export class StageEditor {
 
   private selectablePlacementIds(): string[] {
     return this.state.stage.placements
-      .filter((p) => !p.hidden && p.prefab !== '__group__')
+      .filter((p) => !p.hidden && p.prefab !== '__group__' && !this.collectionHidden(p))
       .map((p) => p.id);
   }
 
@@ -3535,12 +3643,13 @@ export class StageEditor {
     const q = (this.outlinerSearchEl?.value ?? '').trim().toLowerCase();
     // skip DOM rebuild when nothing the outliner displays has changed —
     // refreshSelection fires per-mousemove during transforms
-    const sig = `${this.selectedRailPath}|${[...this.state.selected].sort().join(',')}|${this.state.stage.placements.length}|${this.state.stage.placements.map((p) => (p.hidden ? '1' : '0')).join('')}|${q}`;
+    const sig = `${this.selectedRailPath}|${[...this.state.selected].sort().join(',')}|${this.state.stage.placements.length}|${this.state.stage.placements.map((p) => (p.hidden ? '1' : '0')).join('')}|${this.state.stage.placements.map((p) => p.collection ?? '').join(',')}|${[...this.hiddenCollections].sort().join(',')}|${q}`;
     if (sig === this.outlinerSig && list.children.length) return;
     this.outlinerSig = sig;
     list.innerHTML = '';
     const mkRow = (id: string, label: string, icon: string, color: string,
-      isSel: boolean, isHidden: boolean, onEye: (() => void) | null): void => {
+      isSel: boolean, isHidden: boolean, onEye: (() => void) | null,
+      parent: HTMLElement = list): void => {
       if (q && !label.toLowerCase().includes(q)) return;
       const row = document.createElement('div');
       row.style.cssText = `display:flex;align-items:center;gap:5px;padding:2px 6px;font-size:10px;cursor:pointer;letter-spacing:1px;${isSel ? 'background:rgba(47,230,255,.15);color:#e8f4ff;' : 'color:#9fb4cc;'}`;
@@ -3564,7 +3673,7 @@ export class StageEditor {
         this.refreshSelection();
         this.refreshOutliner();
       });
-      list.appendChild(row);
+      parent.appendChild(row);
     };
     // rail paths first (synthetic rows — rail selection is a separate channel)
     for (const rp of this.railPaths()) {
@@ -3580,20 +3689,86 @@ export class StageEditor {
       });
       list.appendChild(row);
     }
+    // group placements by collection — header rows carry a visibility eye
     const placements = this.state.stage.placements.filter((p) => p.prefab !== '__group__');
-    placements.forEach((pl, i) => {
-      const def = PREFAB_MAP.get(pl.prefab);
-      const icon = (def?.name ?? pl.prefab).slice(0, 1).toUpperCase();
-      mkRow(pl.id, `${def?.name ?? pl.prefab} #${i + 1}`, icon, pl.hidden ? '#5f7792' : '#7fd8ff',
-        this.state.selected.has(pl.id), !!pl.hidden, () => {
-          this.pushUndo();
-          pl.hidden = !pl.hidden;
-          this.refreshAll(); this.markDirty();
-        });
-    });
+    const groups = new Map<string, CustomStagePlacement[]>();
+    for (const pl of placements) {
+      const key = pl.collection ?? '';
+      const arr = groups.get(key) ?? [];
+      arr.push(pl);
+      groups.set(key, arr);
+    }
+    const groupNames = [...groups.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
+    for (const gname of groupNames) {
+      const members = groups.get(gname)!;
+      if (gname) {
+        const hid = this.hiddenCollections.has(gname);
+        const head = document.createElement('div');
+        head.style.cssText = `display:flex;align-items:center;gap:5px;padding:3px 6px 1px;font-size:9px;letter-spacing:1px;color:${hid ? '#5f7792' : '#ffc94d'};`;
+        head.innerHTML = `<span style="width:14px;text-align:center;">▸</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(gname.toUpperCase())} · ${members.length}</span>`;
+        const eye = document.createElement('span');
+        eye.textContent = hid ? '⊘' : '👁';
+        eye.style.cssText = 'flex-shrink:0;opacity:.6;font-size:9px;';
+        eye.title = hid ? 'Show collection' : 'Hide collection';
+        eye.addEventListener('click', (ev) => { ev.stopPropagation(); this.toggleCollectionHidden(gname); });
+        head.appendChild(eye);
+        list.appendChild(head);
+      }
+      members.forEach((pl) => {
+        const def = PREFAB_MAP.get(pl.prefab);
+        const icon = (def?.name ?? pl.prefab).slice(0, 1).toUpperCase();
+        const holder = document.createElement('div');
+        holder.style.paddingLeft = gname ? '12px' : '0';
+        list.appendChild(holder);
+        mkRow(pl.id, `${def?.name ?? pl.prefab} #${placements.indexOf(pl) + 1}`, icon,
+          pl.hidden ? '#5f7792' : '#7fd8ff',
+          this.state.selected.has(pl.id), !!pl.hidden || this.collectionHidden(pl), () => {
+            this.pushUndo();
+            pl.hidden = !pl.hidden;
+            this.refreshAll(); this.markDirty();
+          }, holder);
+      });
+    }
     if (!list.children.length) {
       list.innerHTML = '<div style="font-size:9px;color:#5f7792;padding:4px 6px;">EMPTY STAGE</div>';
     }
+  }
+
+  // ---- collections -------------------------------------------------------------
+
+  private collectionNames(): string[] {
+    const s = new Set<string>();
+    for (const p of this.state.stage.placements) if (p.collection) s.add(p.collection);
+    return [...s].sort((a, b) => a.localeCompare(b));
+  }
+
+  /** Assign (or clear with '') the collection of every selected placement.
+   *  Visibility follows immediately via syncPlacementVisual — no rebuild. */
+  private assignCollection(name: string): void {
+    const touched: CustomStagePlacement[] = [];
+    for (const id of this.state.selected) {
+      const pl = this.findPlacement(id);
+      if (pl && !pl.locked) touched.push(pl);
+    }
+    if (!touched.length) { this.hooks.toast('SELECT OBJECTS FIRST'); return; }
+    this.pushUndo();
+    for (const pl of touched) {
+      if (name) pl.collection = name; else delete pl.collection;
+      this.syncPlacementVisual(pl);
+    }
+    this.refreshOutliner();
+    this.markDirty();
+    this.hooks.toast(name ? `COLLECTION → ${name.toUpperCase()}` : 'COLLECTION CLEARED');
+  }
+
+  private selectCollection(name: string): void {
+    const ids = this.state.stage.placements.filter((p) => p.collection === name).map((p) => p.id);
+    if (!ids.length) return;
+    this.state.selected = new Set(ids);
+    this.selectedRailPath = null;
+    this.refreshSelection();
+    this.refreshOutliner();
+    this.hooks.toast(`${ids.length} OBJECTS IN ${name.toUpperCase()}`);
   }
 
   // ---- array / align / distribute ----------------------------------------------
@@ -3683,6 +3858,36 @@ export class StageEditor {
   }
 
   // ---- form dialog ---------------------------------------------------------------
+
+  /** Single-line text prompt (collection names etc.) — same overlay style
+   *  as openFormDialog but returns a string. */
+  private openTextDialog(title: string, def: string, onOk: (v: string) => void): void {
+    const ov = document.createElement('div');
+    ov.style.cssText = 'position:absolute;inset:0;background:rgba(2,4,10,.6);display:flex;align-items:center;justify-content:center;pointer-events:auto;z-index:9;';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:rgba(8,14,28,.97);border:1px solid rgba(47,230,255,.4);padding:14px;width:280px;font-family:inherit;';
+    box.innerHTML = `<div style="font-size:11px;letter-spacing:2px;color:#e8f4ff;margin-bottom:10px;">${escapeHtml(title)}</div>`;
+    const inp = document.createElement('input');
+    inp.type = 'text'; inp.maxLength = 40; inp.value = def;
+    inp.style.cssText = 'width:100%;box-sizing:border-box;background:rgba(10,16,32,.8);border:1px solid rgba(47,230,255,.3);color:#e8f4ff;padding:6px 8px;font-family:inherit;font-size:11px;letter-spacing:1px;outline:none;';
+    box.appendChild(inp);
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;margin-top:12px;justify-content:flex-end;';
+    const ok = document.createElement('button');
+    ok.textContent = 'OK'; ok.style.cssText = `${miniBtn};color:#4dffa8;`;
+    const cancel = document.createElement('button');
+    cancel.textContent = 'CANCEL'; cancel.style.cssText = miniBtn;
+    row.appendChild(cancel); row.appendChild(ok);
+    box.appendChild(row);
+    ov.appendChild(box);
+    this.uiRoot.appendChild(ov);
+    const close = (): void => ov.remove();
+    cancel.addEventListener('click', close);
+    ov.addEventListener('pointerdown', (ev) => { if (ev.target === ov) close(); });
+    ok.addEventListener('click', () => { const v = inp.value.trim(); close(); onOk(v); });
+    inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { const v = inp.value.trim(); close(); onOk(v); } if (ev.key === 'Escape') close(); });
+    inp.focus(); inp.select();
+  }
 
   private openFormDialog(title: string,
     fields: { key: string; label: string; def: number; step?: number; allowEmpty?: boolean }[],
@@ -3808,6 +4013,15 @@ export class StageEditor {
       C('Unhide All (Alt+H)', '', () => this.unhideAll()),
       C('Group (Ctrl+G)', 'make selection a movable group', () => this.groupSelected()),
       C('Ungroup (Ctrl+Shift+G)', '', () => this.ungroupSelected()),
+      // collections
+      C('Collection: Assign Selection To…', 'name a group for the outliner', () => {
+        this.openTextDialog('ASSIGN COLLECTION', '', (v) => { if (v) this.assignCollection(v); });
+      }),
+      C('Collection: Clear Selection\'s Collection', '', () => this.assignCollection('')),
+      ...this.collectionNames().flatMap((n) => [
+        C(`Collection: Select "${n}"`, 'select every member', () => this.selectCollection(n)),
+        C(`Collection: ${this.hiddenCollections.has(n) ? 'Show' : 'Hide'} "${n}"`, 'outliner visibility toggle', () => this.toggleCollectionHidden(n)),
+      ]),
       // arrays / organize
       C('Array: Linear…', 'count + offset repeats', () => this.openArrayDialog('linear')),
       C('Array: Circular…', 'ring of copies', () => this.openArrayDialog('circular')),

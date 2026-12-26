@@ -16,7 +16,8 @@ import type { MapTheme } from '../maps/MapBuilder';
 import { MapBuilder } from '../maps/MapBuilder';
 import { prefabById, type ColliderPart, type GameplayContribution } from './prefabs';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
-import type { CustomStageDefinition } from '../../shared/stage';
+import type { CustomStageDefinition, CustomStagePlacement } from '../../shared/stage';
+import type { MaterialLib } from '../rendering/Materials';
 import { sampleRailPath, resolveRailLinks } from '../../shared/railPath';
 import { buildRevivalLayout } from '../../shared/revival';
 import { createRailPathVisual } from './RailPathVisuals';
@@ -126,6 +127,16 @@ export function buildCustomStage(
 
     // ---- visuals (skip for magnet prefabs — MagneticObject renders them) ----
     if (!def.skipVisual) {
+      if (opts?.perObject) {
+        // editor mode: keep the placement as a live scene subtree so a
+        // transform only touches this group's matrix — no re-bake, no
+        // geometry clones, no full-stage rebuild per mousemove.
+        const g = buildPlacementVisual(pl, mats);
+        if (g) {
+          b.root.add(g);
+          objectGroups?.set(pl.id, g);
+        }
+      } else {
       const g = new THREE.Group();
       try {
         def.build(g, mats, pl);
@@ -136,31 +147,7 @@ export function buildCustomStage(
         g.position.set(pl.pos[0], pl.pos[1], pl.pos[2]);
         g.rotation.y = pl.rotY;
         g.scale.set(pl.scale[0], pl.scale[1], pl.scale[2]);
-        if (opts?.perObject) {
-          // editor mode: keep the placement as a live scene subtree so a
-          // transform only touches this group's matrix — no re-bake, no
-          // geometry clones, no full-stage rebuild per mousemove.
-          g.userData.sePlacementId = pl.id;
-          g.traverse((o) => {
-            const mesh = o as THREE.Mesh;
-            const isLine = (mesh as unknown as THREE.LineSegments).isLineSegments === true;
-            if (!mesh.isMesh && !isLine) return;
-            mesh.userData.mbStatic = true;
-            mesh.userData.sePlacementId = pl.id;
-            if (pl.color !== undefined && mesh.isMesh) {
-              const src = (mesh as THREE.Mesh).material as THREE.Material;
-              const tinted = src.clone();
-              // clone() inherits userData — the copy is per-placement, so it
-              // must NOT carry the shared-library tag (else it leaks)
-              delete (tinted.userData as { mbShared?: boolean }).mbShared;
-              if ('color' in tinted) (tinted as THREE.MeshStandardMaterial).color.setHex(pl.color);
-              if ('emissive' in tinted) (tinted as THREE.MeshStandardMaterial).emissive.setHex(pl.color);
-              (mesh as THREE.Mesh).material = tinted;
-            }
-          });
-          b.root.add(g);
-          objectGroups?.set(pl.id, g);
-        } else {
+        {
           g.updateMatrixWorld(true);
           for (const child of [...g.children]) {
             const mesh = child as THREE.Mesh;
@@ -173,17 +160,23 @@ export function buildCustomStage(
             baked.scale.set(1, 1, 1);
             baked.userData.mbStatic = true;
             baked.userData.sePlacementId = pl.id;
-            if (pl.color !== undefined && mesh.isMesh) {
+            if ((pl.color !== undefined || pl.mat) && mesh.isMesh) {
               const src = (baked as THREE.Mesh).material as THREE.Material;
               const tinted = src.clone();
               delete (tinted.userData as { mbShared?: boolean }).mbShared;
-              if ('color' in tinted) (tinted as THREE.MeshStandardMaterial).color.setHex(pl.color);
-              if ('emissive' in tinted) (tinted as THREE.MeshStandardMaterial).emissive.setHex(pl.color);
+              const std = tinted as THREE.MeshStandardMaterial;
+              if (pl.color !== undefined) {
+                if ('color' in std) std.color.setHex(pl.color);
+                if ('emissive' in std) std.emissive.setHex(pl.color);
+              }
+              if (pl.mat?.metal !== undefined && 'metalness' in std) std.metalness = pl.mat.metal;
+              if (pl.mat?.rough !== undefined && 'roughness' in std) std.roughness = pl.mat.rough;
               baked.material = tinted;
             }
             b.root.add(baked);
           }
         }
+      }
       }
     }
 
@@ -385,6 +378,55 @@ export function buildCustomStage(
     objectGroups,
     dispose: () => b.dispose(),
   };
+}
+
+// -- single-placement visual (editor live rebuild) ------------------------------
+
+/** Build ONE placement's scene subtree exactly like buildCustomStage's
+ *  perObject branch — used by the editor to rebuild a single object after a
+ *  material/param change without touching the rest of the stage. Returns
+ *  null for hidden/group/missing/skipVisual placements. */
+export function buildPlacementVisual(
+  pl: CustomStagePlacement,
+  mats: MaterialLib,
+): THREE.Group | null {
+  if (pl.hidden || pl.prefab === '__group__') return null;
+  const def = prefabById(pl.prefab);
+  if (!def || def.skipVisual) return null;
+  const g = new THREE.Group();
+  try {
+    def.build(g, mats, pl);
+  } catch {
+    return null;
+  }
+  if (!g.children.length) return null;
+  g.position.set(pl.pos[0], pl.pos[1], pl.pos[2]);
+  g.rotation.y = pl.rotY;
+  g.scale.set(pl.scale[0], pl.scale[1], pl.scale[2]);
+  g.userData.sePlacementId = pl.id;
+  g.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    const isLine = (mesh as unknown as THREE.LineSegments).isLineSegments === true;
+    if (!mesh.isMesh && !isLine) return;
+    mesh.userData.mbStatic = true;
+    mesh.userData.sePlacementId = pl.id;
+    if ((pl.color !== undefined || pl.mat) && mesh.isMesh) {
+      const src = (mesh as THREE.Mesh).material as THREE.Material;
+      const tinted = src.clone();
+      // clone() inherits userData — the copy is per-placement, so it
+      // must NOT carry the shared-library tag (else it leaks)
+      delete (tinted.userData as { mbShared?: boolean }).mbShared;
+      const std = tinted as THREE.MeshStandardMaterial;
+      if (pl.color !== undefined) {
+        if ('color' in std) std.color.setHex(pl.color);
+        if ('emissive' in std) std.emissive.setHex(pl.color);
+      }
+      if (pl.mat?.metal !== undefined && 'metalness' in std) std.metalness = pl.mat.metal;
+      if (pl.mat?.rough !== undefined && 'roughness' in std) std.roughness = pl.mat.rough;
+      (mesh as THREE.Mesh).material = tinted;
+    }
+  });
+  return g;
 }
 
 // -- collider-only rebuild (editor live transforms) ------------------------------
