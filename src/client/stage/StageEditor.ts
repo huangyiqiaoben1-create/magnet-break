@@ -1155,7 +1155,9 @@ export class StageEditor {
     // a fresh path pushes its own undo; an edited path already pushed one
     // when editRailPath() removed the original
     if (!d.editingId) this.pushUndo();
-    const def: RailPathDef = { id: d.editingId ?? newPlacementId(), points: pts };
+    // editing keeps the original path's gameplay/visual props
+    const base = d.editingId && this._railEditBackup ? this._railEditBackup : null;
+    const def: RailPathDef = { ...(base ?? {}), id: d.editingId ?? newPlacementId(), points: pts };
     this._railEditBackup = null;
     this.railPaths().push(def);
     this.selectedRailPath = def.id;
