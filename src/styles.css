@@ -7738,3 +7738,46 @@ body.reduce-motion .story-detail-ov { transition: none; }
 .shop-card-jp { font-size: 10px; color: #7d93a6; }
 .shop-card-price { font-size: 11px; font-weight: 800; color: #ffd27a; }
 .shop-card-owned { font-size: 11px; font-weight: 800; color: #4dffa8; }
+
+/* ---- online lobby: deploy-wizard card styles, compacted for the side column */
+.ol-card .mode-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
+  gap: 8px;
+}
+.ol-card .map-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(215px, 100%), 1fr));
+  gap: 8px;
+}
+.ol-card .mode-card {
+  padding: 9px 11px;
+  gap: 9px;
+}
+.ol-card .mode-ico {
+  width: 34px;
+  height: 34px;
+}
+.ol-card .mode-name {
+  font-size: 12px;
+}
+.ol-card .mode-jp {
+  font-size: 10.5px;
+}
+.ol-card .mode-desc {
+  margin: 2px 0 5px;
+  font-size: 12px;
+}
+.ol-card .map-preview {
+  height: 52px;
+}
+.mode-card:disabled,
+.map-card:disabled,
+.diff-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.mode-card:disabled:hover,
+.map-card:disabled:hover,
+.diff-chip:disabled:hover {
+  transform: none;
+  border-color: rgba(100, 180, 220, 0.22);
+}
