@@ -558,6 +558,7 @@ export class UIManager {
       this.btn('ZERO CURRENT', 'btn-secondary btn-story', () => this.enterStoryHub(), 'STORY — ' + STORY_STAGES.length + ' STAGES · MAGNET BREAK: ZERO CURRENT'),
       this.btn('WILDSHIFT', 'btn-secondary btn-wild', () => this.enterWildshiftHub(), 'OPEN WORLD — VAELORA · THE LIVING FIELD'),
       this.btn('BATTLE ROYALE', 'btn-secondary btn-br', () => this.enterBattleRoyale(), 'ONLINE ONLY — LAST ONE STANDING · UP TO 99'),
+      this.btn('STAGE CREATOR', 'btn-secondary btn-stage', () => this.actions.onStageCreator?.(), 'BUILD YOUR OWN ARENA — 80+ PARTS · ONLINE READY'),
       this.btn(this.uiT('nav.loadout'), 'btn-secondary', () => this.show('loadout'), 'ASSAULT / TACTICAL / ABILITY'),
       this.btn(this.uiT('nav.operator'), 'btn-ghost', () => this.show('collection'), 'カスタマイズ・実績・統計'),
       this.btn('ACCOUNT', 'btn-ghost', () => this.show('account'), 'メール連携・クラウドセーブ・特典'),
@@ -790,7 +791,6 @@ export class UIManager {
       card('♛', 'BOSS RUSH', '7 COMMANDERS · BACK-TO-BACK GAUNTLET', () => pick('rush')),
       card('≋', 'SURVIVAL ARENA', '8 WAVES · HOSTILE MACHINES', () => pick('survival')),
       card('⏱', 'TIME TRIAL', '10 CHECKPOINTS · PURE SPEED', () => pick('trial')),
-      card('▣', 'STAGE CREATOR', 'BUILD YOUR OWN ARENA · ONLINE READY', () => this.actions.onStageCreator?.()),
     );
 
     screen.append(header, el('div', { class: 'play-wrap' }, grid));

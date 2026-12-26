@@ -40,6 +40,68 @@ const GHOST_OK = 0x4dffa8;
 const GHOST_BAD = 0xff4d5e;
 const GHOST_SEL = 0xffc94d;
 
+// ---- prefab preview thumbnails (module-level cache, rendered once per session)
+const previewCache = new Map<string, string>();
+let previewRenderer: THREE.WebGLRenderer | null = null;
+const previewCam = new THREE.PerspectiveCamera(38, 1, 0.05, 300);
+const previewMats = createMaterialLib(0x2fe6ff);
+
+function renderPrefabPreview(def: PrefabDef): string | null {
+  const cached = previewCache.get(def.id);
+  if (cached) return cached;
+  try {
+    if (!previewRenderer) {
+      previewRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+      previewRenderer.setSize(96, 96, false);
+      previewRenderer.setClearColor(0x000000, 0);
+    }
+    const g = new THREE.Group();
+    const dummy: CustomStagePlacement = { id: 'pv', prefab: def.id, pos: [0, 0, 0], rotY: 0, scale: [1, 1, 1] };
+    if (def.params) {
+      dummy.params = {};
+      for (const [k, s] of Object.entries(def.params)) dummy.params[k] = s.def;
+    }
+    if (def.skipVisual) {
+      // magnetic/gimmick prefabs render their own mesh in-game — show a
+      // footprint proxy so the palette still communicates size/type.
+      const [w, h, d] = def.size;
+      const proxy = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({ color: 0x8fb8ff, metalness: 0.7, roughness: 0.4, transparent: true, opacity: 0.8 }),
+      );
+      proxy.position.y = h / 2;
+      g.add(proxy);
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(proxy.geometry),
+        new THREE.LineBasicMaterial({ color: 0x2fe6ff, transparent: true, opacity: 0.9 }),
+      );
+      edges.position.copy(proxy.position);
+      g.add(edges);
+    } else {
+      try { def.build(g, previewMats, dummy); } catch { /* ignore */ }
+    }
+    g.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(g);
+    if (box.isEmpty()) return null;
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const r = Math.max(0.35, sphere.radius);
+    const dir = new THREE.Vector3(0.85, 0.6, 0.85).normalize();
+    previewCam.position.copy(sphere.center).addScaledVector(dir, r * 2.7);
+    previewCam.lookAt(sphere.center);
+    previewCam.updateProjectionMatrix();
+    previewRenderer.render(g, previewCam);
+    const url = previewRenderer.domElement.toDataURL('image/png');
+    previewCache.set(def.id, url);
+    g.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) m.geometry.dispose();
+    });
+    return url;
+  } catch {
+    return null;
+  }
+}
+
 export class StageEditor {
   readonly scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
@@ -62,6 +124,8 @@ export class StageEditor {
   private raycaster = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private ghost: THREE.Group | null = null;
+  private ghostRotY = 0;
+  private lastGhostPoint: THREE.Vector3 | null = null;
   private ghostMat: THREE.MeshBasicMaterial;
   private selBox: THREE.Box3Helper | null = null;
   private drag: { kind: 'orbit' | 'pan' | 'move' | 'place'; startX: number; startY: number; moved: boolean; grab?: THREE.Vector3 } | null = null;
@@ -128,7 +192,7 @@ export class StageEditor {
         <div class="se-issues" style="flex:1;overflow-y:auto;padding:0 8px 8px;font-size:10px;color:#c8d8ec;"></div>
       </div>
       <div class="se-hint" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;letter-spacing:1px;color:#7d93ad;background:rgba(5,9,20,.7);padding:5px 12px;border:1px solid rgba(47,230,255,.15);pointer-events:none;">
-        LMB place/drag · RMB orbit · wheel zoom · G move · R rotate · [ ] scale · Del delete · Ctrl+D dup · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
+        LMB place/select · RMB orbit · wheel zoom · R rotate ghost/sel · Shift/Alt snap · [ ] scale · Del delete · Ctrl+D dup · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
       </div>
       <div class="se-library" style="display:none;position:absolute;inset:52px 0 0 0;pointer-events:auto;background:rgba(3,6,14,.94);overflow-y:auto;padding:16px;"></div>
     `;
@@ -162,24 +226,56 @@ export class StageEditor {
 
   private buildPalette(): void {
     this.paletteEl.innerHTML = '';
+    this.previewQueue = [];
     for (const cat of STAGE_CATEGORIES) {
       const head = document.createElement('div');
       head.style.cssText = 'font-size:9px;letter-spacing:2px;color:#5f7792;margin:8px 0 4px;';
       head.textContent = cat.label;
       this.paletteEl.appendChild(head);
       for (const def of prefabsByCategory(cat.id)) {
+        const active = this.state.activePrefab === def.id;
         const b = document.createElement('button');
-        b.style.cssText = `display:block;width:100%;text-align:left;margin:2px 0;padding:5px 8px;font-size:10px;letter-spacing:1px;font-family:inherit;cursor:pointer;background:${this.state.activePrefab === def.id ? 'rgba(47,230,255,.18)' : 'rgba(14,22,42,.7)'};border:1px solid ${this.state.activePrefab === def.id ? 'rgba(47,230,255,.7)' : 'rgba(90,120,160,.25)'};color:#c8d8ec;`;
-        b.textContent = def.name;
+        b.style.cssText = `display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin:2px 0;padding:4px 6px;font-size:10px;letter-spacing:1px;font-family:inherit;cursor:pointer;background:${active ? 'rgba(47,230,255,.18)' : 'rgba(14,22,42,.7)'};border:1px solid ${active ? 'rgba(47,230,255,.7)' : 'rgba(90,120,160,.25)'};color:#c8d8ec;`;
+        const img = document.createElement('img');
+        img.dataset.pv = def.id;
+        img.style.cssText = 'width:44px;height:44px;object-fit:contain;background:rgba(8,14,28,.8);flex-shrink:0;';
+        img.alt = '';
+        const label = document.createElement('span');
+        label.style.cssText = 'flex:1;line-height:1.25;';
+        label.textContent = def.name;
+        b.appendChild(img);
+        b.appendChild(label);
         b.title = def.desc;
         b.addEventListener('click', () => this.pickPrefab(def.id));
         this.paletteEl.appendChild(b);
+        if (!previewCache.has(def.id)) this.previewQueue.push(def);
       }
     }
+    this.processPreviewQueue();
+  }
+
+  private previewQueue: PrefabDef[] = [];
+  private previewBusy = false;
+
+  /** Render queued prefab thumbnails in small batches so the UI stays responsive. */
+  private processPreviewQueue(): void {
+    if (this.previewBusy || !this.previewQueue.length) return;
+    this.previewBusy = true;
+    const batch = this.previewQueue.splice(0, 6);
+    for (const def of batch) {
+      const url = renderPrefabPreview(def);
+      if (url) {
+        const img = this.paletteEl.querySelector<HTMLImageElement>(`img[data-pv="${def.id}"]`);
+        if (img) img.src = url;
+      }
+    }
+    this.previewBusy = false;
+    if (this.previewQueue.length) window.setTimeout(() => this.processPreviewQueue(), 12);
   }
 
   private pickPrefab(id: string | null): void {
     this.state.activePrefab = id;
+    this.ghostRotY = 0;
     this.buildPalette();
     this.refreshGhost();
   }
@@ -285,7 +381,7 @@ export class StageEditor {
     // placement mode?
     if (this.state.activePrefab) {
       const hit = this.groundHit(e);
-      if (hit) { this.placeAt(hit.point); this.drag = { kind: 'place', startX: x, startY: y, moved: false }; return; }
+      if (hit) { this.placeAt(hit.point, e); this.drag = { kind: 'place', startX: x, startY: y, moved: false }; return; }
     }
     // select?
     const hitObj = this.pickObject(e);
@@ -309,7 +405,7 @@ export class StageEditor {
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
     if (this.state.activePrefab && !this.drag) {
       const hit = this.groundHit(e);
-      this.moveGhost(hit?.point ?? null, e.shiftKey);
+      this.moveGhost(hit?.point ?? null, this.snapStep(e));
     }
     if (!this.drag) return;
     const dx = x - this.drag.startX, dy = y - this.drag.startY;
@@ -334,14 +430,14 @@ export class StageEditor {
       }
     } else if (this.drag.kind === 'place') {
       const hit = this.groundHit(e);
-      if (hit) { this.moveGhost(hit.point, e.shiftKey); }
+      if (hit) { this.moveGhost(hit.point, this.snapStep(e)); }
     }
   };
 
   private onPointerUp = (e: PointerEvent): void => {
     if (this.drag?.kind === 'place' && this.state.activePrefab) {
       const hit = this.groundHit(e);
-      if (hit && !this.drag.moved) this.placeAt(hit.point);
+      if (hit && !this.drag.moved) this.placeAt(hit.point, e);
     }
     if (this.drag?.kind === 'move' && this.drag.moved) this.pushUndo();
     this.drag = null;
@@ -368,7 +464,15 @@ export class StageEditor {
     if (e.key === 'Enter' && ctrl) { e.preventDefault(); this.testPlay(); return; }
     if (k === 'escape') { this.pickPrefab(null); this.state.selected.clear(); this.refreshSelection(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { this.deleteSelected(); return; }
-    if (k === 'r') this.rotateSelected(e.shiftKey ? -Math.PI / 8 : Math.PI / 8);
+    if (k === 'r') {
+      if (this.state.activePrefab && !this.state.selected.size) {
+        this.ghostRotY = (this.ghostRotY + (e.shiftKey ? -Math.PI / 8 : Math.PI / 8)) % (Math.PI * 2);
+        this.moveGhost(this.lastGhostPoint, 0.5);
+      } else {
+        this.rotateSelected(e.shiftKey ? -Math.PI / 8 : Math.PI / 8);
+      }
+      return;
+    }
     if (k === '[') this.scaleSelected(0.9);
     if (k === ']') this.scaleSelected(1.1);
     if (k === 'g') this.startMoveMode();
@@ -386,22 +490,34 @@ export class StageEditor {
     window.addEventListener('keyup', this.onKeyUp);
   }
 
-  private groundHit(e: PointerEvent | MouseEvent): { point: THREE.Vector3; dist: number } | null {
+  private groundHit(e: PointerEvent | MouseEvent): { point: THREE.Vector3; dist: number; snapped: boolean } | null {
     const rect = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(
       ((e.clientX - rect.left) / rect.width) * 2 - 1,
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
     this.raycaster.setFromCamera(ndc, this.camera);
+    const b = this.state.stage.bounds;
+    // 1) physics raycast — lets users drop parts onto platforms/floors, not
+    //    just the ground plane. Skip hits below the floor level.
+    if (this.physics.isReady) {
+      const ray = this.raycaster.ray;
+      const hit = this.physics.raycast(ray.origin, ray.direction, 400);
+      if (hit && hit.point.y >= this.state.stage.floorY - 0.4) {
+        const p = hit.point;
+        p.x = Math.min(b.maxX + 6, Math.max(b.minX - 6, p.x));
+        p.z = Math.min(b.maxZ + 6, Math.max(b.minZ - 6, p.z));
+        return { point: p, dist: hit.distance, snapped: true };
+      }
+    }
+    // 2) ground plane fallback
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.state.stage.floorY);
     const out = new THREE.Vector3();
     if (!this.raycaster.ray.intersectPlane(plane, out)) return null;
-    // clamp to bounds + margin
-    const b = this.state.stage.bounds;
     out.x = Math.min(b.maxX + 6, Math.max(b.minX - 6, out.x));
     out.z = Math.min(b.maxZ + 6, Math.max(b.minZ - 6, out.z));
     out.y = this.state.stage.floorY;
-    return { point: out, dist: 0 };
+    return { point: out, dist: 0, snapped: false };
   }
 
   private pickObject(e: PointerEvent): string | null {
@@ -419,7 +535,17 @@ export class StageEditor {
 
   // ============================== editing ======================================
 
-  private placeAt(point: THREE.Vector3): void {
+  /** Grid step from modifier keys: Alt = free, Shift = fine (0.25), default 0.5. */
+  private snapStep(e?: PointerEvent | MouseEvent | KeyboardEvent): number {
+    if (e?.altKey) return 0;
+    if (e?.shiftKey) return 0.25;
+    return 0.5;
+  }
+  private snapTo(v: number, step: number): number {
+    return step > 0 ? Math.round(v / step) * step : v;
+  }
+
+  private placeAt(point: THREE.Vector3, e?: PointerEvent | MouseEvent): void {
     const def = this.state.activePrefab ? PREFAB_MAP.get(this.state.activePrefab) : null;
     if (!def) return;
     if (this.state.stage.placements.length >= MAX_STAGE_PARTS) {
@@ -427,10 +553,11 @@ export class StageEditor {
       return;
     }
     this.pushUndo();
+    const step = this.snapStep(e);
     const pl: CustomStagePlacement = {
       id: newPlacementId(), prefab: def.id,
-      pos: [snap(point.x), this.state.stage.floorY, snap(point.z)],
-      rotY: 0, scale: [1, 1, 1],
+      pos: [this.snapTo(point.x, step), point.y, this.snapTo(point.z, step)],
+      rotY: this.ghostRotY, scale: [1, 1, 1],
     };
     if (def.params) {
       const defParams: Record<string, number | string | boolean> = {};
@@ -722,12 +849,14 @@ export class StageEditor {
     this.scene.add(g);
   }
 
-  private moveGhost(point: THREE.Vector3 | null, snapGrid: boolean): void {
+  private moveGhost(point: THREE.Vector3 | null, step: number): void {
     if (!this.ghost || !this.state.activePrefab) return;
     const def = PREFAB_MAP.get(this.state.activePrefab);
     if (!point) { this.ghost.visible = false; return; }
     this.ghost.visible = true;
-    this.ghost.position.set(snapGrid ? snap(point.x) : point.x, this.state.stage.floorY, snapGrid ? snap(point.z) : point.z);
+    this.lastGhostPoint = point.clone();
+    this.ghost.position.set(this.snapTo(point.x, step), point.y, this.snapTo(point.z, step));
+    this.ghost.rotation.y = this.ghostRotY;
     // validity tint: inside bounds?
     const b = this.state.stage.bounds;
     const ok = point.x > b.minX - 4 && point.x < b.maxX + 4 && point.z > b.minZ - 4 && point.z < b.maxZ + 4
@@ -973,7 +1102,7 @@ export class StageEditor {
     if (move.lengthSq() > 0) { move.normalize().multiplyScalar(sp2); this.moveSelected(move, this.keys.has('shift')); nudged = true; }
     if (nudged) this.markDirty();
     // ghost pulse
-    if (this.ghost) this.ghost.rotation.y += dt * 0.4;
+    // ghost rotation is driven by ghostRotY (R key), not auto-spin
     // validation refresh (cheap, throttled by rebuild cadence)
     this.refreshValidation();
   }
