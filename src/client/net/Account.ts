@@ -180,6 +180,74 @@ export class AccountApi {
     return this.req('/api/save');
   }
 
+  // ---- auto-merge ----------------------------------------------------------
+
+  /** localStorage key recording the cloud save timestamp we last synced with. */
+  private static readonly MERGED_KEY = 'mb_save_cloud_merged_v1';
+
+  /** Timestamp of the most recent local save commit (mb_save_meta_v2). */
+  static localSaveUpdatedAt(): number {
+    try {
+      const raw = localStorage.getItem('mb_save_meta_v2');
+      if (!raw) return 0;
+      const meta = JSON.parse(raw) as { updatedAt?: unknown };
+      return typeof meta.updatedAt === 'number' ? meta.updatedAt : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private static mergedAt(): number {
+    try {
+      return Number(localStorage.getItem(AccountApi.MERGED_KEY) ?? 0) || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private static markMerged(at: number): void {
+    try {
+      localStorage.setItem(AccountApi.MERGED_KEY, String(at));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /**
+   * Auto-merge local ↔ cloud save on login/session restore. Whole-blob
+   * "newer wins": the side with the later timestamp is kept.
+   *
+   * - cloud newer  → cloud blob is written to localStorage, returns 'cloud'
+   *                  (caller should reload so every system picks it up)
+   * - local newer/equal → local snapshot is pushed, returns 'local'
+   * - no cloud save → local snapshot is pushed when one exists, returns 'none'
+   *
+   * The merged-marker prevents a save we just pushed (whose server timestamp is
+   * "now", i.e. newer than the local commit time) from looking newer than the
+   * local save on the next boot and triggering a spurious restore loop.
+   */
+  async autoSyncSave(): Promise<'cloud' | 'local' | 'none'> {
+    if (!this.token) return 'none';
+    try {
+      const cloud = await this.pullSave();
+      const cloudAt = cloud.updatedAt ?? 0;
+      const localAt = AccountApi.localSaveUpdatedAt();
+      const mergedAt = AccountApi.mergedAt();
+      if (cloud.data && cloudAt > localAt && cloudAt > mergedAt) {
+        AccountApi.restoreSave(cloud.data);
+        AccountApi.markMerged(cloudAt);
+        return 'cloud';
+      }
+      if (localAt > 0 || cloud.data) {
+        const pushed = await this.pushSave().catch(() => null);
+        if (pushed) AccountApi.markMerged(pushed);
+      }
+      return cloud.data ? 'local' : 'none';
+    } catch {
+      return 'none';
+    }
+  }
+
   // ---- feedback ------------------------------------------------------------
 
   async sendFeedback(text: string, category: string, name: string): Promise<{ id: string }> {

@@ -2206,7 +2206,18 @@ export class UIManager {
             const email = (wrap.querySelector('#acc-email') as HTMLInputElement).value.trim();
             const password = (wrap.querySelector('#acc-pass') as HTMLInputElement).value;
             void accountApi.login(email, password)
-              .then(() => { toast(this.root, ja ? 'ログインしました' : 'Logged in', 'good'); this.show('account'); })
+              .then(async () => {
+                // Auto-merge: newer of local/cloud save wins. Cloud restore
+                // needs a reload to take effect.
+                const sync = await accountApi.autoSyncSave().catch(() => 'none' as const);
+                if (sync === 'cloud') {
+                  toast(this.root, ja ? 'クラウドセーブが新しいため復元しました——再読み込みします' : 'Cloud save was newer — restored, reloading', 'good');
+                  setTimeout(() => location.reload(), 800);
+                  return;
+                }
+                toast(this.root, ja ? 'ログインしました' : 'Logged in', 'good');
+                this.show('account');
+              })
               .catch((e) => toast(this.root, String(e?.message || e), 'warn'));
           }),
           this.btn(ja ? '新規登録' : 'REGISTER', 'btn-secondary', () => {
@@ -2214,7 +2225,11 @@ export class UIManager {
             const password = (wrap.querySelector('#acc-pass') as HTMLInputElement).value;
             const name = (wrap.querySelector('#acc-name') as HTMLInputElement).value.trim();
             void accountApi.register(email, password, name || a.profile.data.name || 'PILOT')
-              .then(() => { toast(this.root, ja ? '登録完了！特典を受け取りました' : 'Registered — perk granted!', 'good'); this.show('account'); })
+              .then(async () => {
+                await accountApi.autoSyncSave().catch(() => 'none' as const);
+                toast(this.root, ja ? '登録完了！特典を受け取りました' : 'Registered — perk granted!', 'good');
+                this.show('account');
+              })
               .catch((e) => toast(this.root, String(e?.message || e), 'warn'));
           }),
         ),

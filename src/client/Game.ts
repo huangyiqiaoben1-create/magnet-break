@@ -193,7 +193,14 @@ export class Game implements UIActions {
     }
 
     // Account: restore session; while logged in, periodically push a cloud save.
-    void accountApi.restore();
+    // On session restore, auto-merge local ↔ cloud (newer wins). If the cloud
+    // save was newer it has been written to localStorage — reload once so all
+    // systems pick it up (safe here: no match is running yet).
+    void accountApi.restore().then(async (acc) => {
+      if (!acc) return;
+      const sync = await accountApi.autoSyncSave().catch(() => 'none' as const);
+      if (sync === 'cloud') setTimeout(() => location.reload(), 400);
+    });
     setInterval(() => {
       if (accountApi.account && !this.match && !this.remoteMatch) {
         void accountApi.pushSave().catch(() => { /* offline */ });
