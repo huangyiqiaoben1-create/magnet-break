@@ -277,6 +277,8 @@ export class StageEditor {
   private leftPanelEl: HTMLElement | null = null;
   private rightPanelEl: HTMLElement | null = null;
   private panelToggles: HTMLElement | null = null;
+  private panelWidths = { left: 230, right: 250 };
+  private panelHandles: HTMLElement[] = [];
   private panelOpen = { left: false, right: false };
   /** World-space translate gizmo (X/Y/Z arrows) shown over the selection. */
   private translateGizmo: THREE.Group | null = null;
@@ -303,6 +305,11 @@ export class StageEditor {
       }
       const hc = JSON.parse(localStorage.getItem('mb.se.collhide') ?? '[]');
       if (Array.isArray(hc)) for (const n of hc) if (typeof n === 'string') this.hiddenCollections.add(n);
+      const pw = JSON.parse(localStorage.getItem('mb.se.panels') ?? 'null');
+      if (pw && typeof pw === 'object') {
+        if (typeof pw.left === 'number') this.panelWidths.left = Math.min(480, Math.max(140, pw.left));
+        if (typeof pw.right === 'number') this.panelWidths.right = Math.min(480, Math.max(140, pw.right));
+      }
     } catch { /* corrupt prefs must not break the editor */ }
     this.ghostMat = new THREE.MeshBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.45, depthWrite: false });
     this.scene.add(this.levelRoot);
@@ -415,6 +422,7 @@ export class StageEditor {
     this.panelToggles = root.querySelector('.se-ptoggles') as HTMLElement;
     root.querySelector('.se-ptog-l')!.addEventListener('click', () => this.togglePanel('left'));
     root.querySelector('.se-ptog-r')!.addEventListener('click', () => this.togglePanel('right'));
+    this.buildPanelResizeHandles(root);
     this.applyViewportLayout();
     this.buildSnapBar(root.querySelector('.se-snapbar') as HTMLElement);
     this.buildViewGizmo(root.querySelector('.se-viewgizmo') as HTMLElement);
@@ -3067,12 +3075,13 @@ export class StageEditor {
     if (this.panelToggles) this.panelToggles.style.display = narrow ? 'flex' : 'none';
     if (!this.leftPanelEl || !this.rightPanelEl) return;
     if (!narrow) {
-      this.leftPanelEl.style.width = '230px';
-      this.rightPanelEl.style.width = '250px';
+      this.leftPanelEl.style.width = `${this.panelWidths.left}px`;
+      this.rightPanelEl.style.width = `${this.panelWidths.right}px`;
       this.leftPanelEl.style.zIndex = '';
       this.rightPanelEl.style.zIndex = '';
       this.leftPanelEl.style.display = '';
       this.rightPanelEl.style.display = '';
+      for (const h of this.panelHandles) h.style.display = 'block';
       return;
     }
     const w = 'min(80vw,300px)';
@@ -3082,6 +3091,7 @@ export class StageEditor {
     this.rightPanelEl.style.zIndex = '7';
     this.leftPanelEl.style.display = this.panelOpen.left ? 'flex' : 'none';
     this.rightPanelEl.style.display = this.panelOpen.right ? 'flex' : 'none';
+    for (const h of this.panelHandles) h.style.display = 'none';
     // keep the hint bar inside tiny screens
     if (this.hintEl) {
       this.hintEl.style.maxWidth = narrow ? '94vw' : '';
@@ -3094,6 +3104,43 @@ export class StageEditor {
   private togglePanel(side: 'left' | 'right'): void {
     this.panelOpen[side] = !this.panelOpen[side];
     this.applyViewportLayout();
+  }
+
+  /** Drag handles on the inner edges of both side panels — width persists. */
+  private buildPanelResizeHandles(root: HTMLElement): void {
+    const mk = (side: 'left' | 'right'): HTMLElement => {
+      const h = document.createElement('div');
+      h.className = 'se-rz';
+      h.style.cssText = `position:absolute;top:52px;bottom:8px;width:6px;cursor:ew-resize;z-index:8;pointer-events:auto;` +
+        (side === 'left' ? `left:${this.panelWidths.left - 3}px;` : `right:${this.panelWidths.right - 3}px;`);
+      h.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        h.setPointerCapture(e.pointerId);
+        const rect = root.getBoundingClientRect();
+        const move = (ev: PointerEvent): void => {
+          const w = side === 'left'
+            ? ev.clientX - rect.left
+            : rect.right - ev.clientX;
+          this.panelWidths[side] = Math.min(480, Math.max(140, Math.round(w)));
+          if (this.leftPanelEl) this.leftPanelEl.style.width = `${this.panelWidths.left}px`;
+          if (this.rightPanelEl) this.rightPanelEl.style.width = `${this.panelWidths.right}px`;
+          const hl = this.panelHandles[0], hr = this.panelHandles[1];
+          if (hl) { hl.style.left = `${this.panelWidths.left - 3}px`; hl.style.right = 'auto'; }
+          if (hr) { hr.style.right = `${this.panelWidths.right - 3}px`; hr.style.left = 'auto'; }
+        };
+        const up = (): void => {
+          h.removeEventListener('pointermove', move);
+          h.removeEventListener('pointerup', up);
+          try { localStorage.setItem('mb.se.panels', JSON.stringify(this.panelWidths)); } catch { /* ignore */ }
+        };
+        h.addEventListener('pointermove', move);
+        h.addEventListener('pointerup', up);
+      });
+      root.appendChild(h);
+      this.panelHandles.push(h);
+      return h;
+    };
+    mk('left'); mk('right');
   }
 
   private buildSnapBar(el: HTMLElement): void {
