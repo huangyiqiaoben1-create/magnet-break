@@ -349,7 +349,8 @@ export class StageEditor {
       </div>
       <div class="se-right" style="position:absolute;right:0;top:52px;width:250px;bottom:8px;pointer-events:auto;background:rgba(5,9,20,.82);border-left:1px solid rgba(47,230,255,.18);display:flex;flex-direction:column;">
         <div class="se-out-head" style="display:flex;align-items:center;gap:6px;padding:8px 8px 4px;">
-          <span style="font-size:10px;letter-spacing:2px;color:#7d93ad;flex:1;">OUTLINER</span>
+          <span class="se-out-title" style="font-size:10px;letter-spacing:2px;color:#7d93ad;flex:1;">OUTLINER</span>
+          <span class="se-selcount" style="font-size:9px;color:#ffc94d;letter-spacing:1px;"></span>
           <input class="se-out-search" placeholder="filter" style="width:90px;background:rgba(10,16,32,.8);border:1px solid rgba(47,230,255,.25);color:#e8f4ff;padding:3px 6px;font-size:10px;font-family:inherit;outline:none;"/>
         </div>
         <div class="se-out-list" style="max-height:32%;overflow-y:auto;padding:0 4px 6px;border-bottom:1px solid rgba(47,230,255,.12);"></div>
@@ -1631,6 +1632,7 @@ export class StageEditor {
 
   private focusSelected(): void {
     if (!this.state.selected.size) return;
+    this.pushViewHistory();
     const pl = this.findPlacement([...this.state.selected][0]);
     if (pl) this.camTarget.set(pl.pos[0], pl.pos[1] + 1, pl.pos[2]);
   }
@@ -2019,6 +2021,8 @@ export class StageEditor {
   }
 
   private refreshSelection(): void {
+    const sc = this.uiRoot.querySelector('.se-selcount') as HTMLElement | null;
+    if (sc) sc.textContent = this.selectedRailPath ? '1 RAIL' : this.state.selected.size ? `${this.state.selected.size} SEL` : '';
     if (this.selBox) { this.scene.remove(this.selBox); this.selBox = null; }
     this.refreshRailHandles();
     if (!this.state.selected.size) {
@@ -3333,12 +3337,48 @@ export class StageEditor {
     this.resize();
   }
 
+  // ---- view history (discrete jumps only — orbit drags don't spam it) --------
+
+  private viewHistory: { yaw: number; pitch: number; dist: number; t: number[]; ortho: boolean }[] = [];
+  private viewHistIdx = -1;
+
+  private pushViewHistory(): void {
+    const s = { yaw: this.camYaw, pitch: this.camPitch, dist: this.camDist, t: this.camTarget.toArray(), ortho: this.ortho };
+    const top = this.viewHistory[this.viewHistIdx];
+    if (top && Math.abs(top.yaw - s.yaw) < 1e-4 && Math.abs(top.pitch - s.pitch) < 1e-4
+      && Math.abs(top.dist - s.dist) < 1e-3 && top.t.every((v, i) => Math.abs(v - s.t[i]) < 1e-3) && top.ortho === s.ortho) return;
+    this.viewHistory = this.viewHistory.slice(0, this.viewHistIdx + 1);
+    this.viewHistory.push(s);
+    if (this.viewHistory.length > 32) this.viewHistory.shift();
+    this.viewHistIdx = this.viewHistory.length - 1;
+  }
+
+  private stepViewHistory(dir: 1 | -1): void {
+    const next = this.viewHistIdx + dir;
+    const s = this.viewHistory[next];
+    if (!s) { this.hooks.toast(dir < 0 ? 'NO PREVIOUS VIEW' : 'NO NEXT VIEW'); return; }
+    this.viewHistIdx = next;
+    this.camYaw = s.yaw; this.camPitch = s.pitch; this.camDist = s.dist;
+    this.camTarget.fromArray(s.t);
+    this.toggleOrthoQuiet(s.ortho);
+    this.hooks.toast(dir < 0 ? 'PREVIOUS VIEW' : 'NEXT VIEW');
+  }
+
+  private toggleOrthoQuiet(on: boolean): void {
+    if (this.ortho === on) return;
+    this.ortho = on;
+    if (on && !this.orthoCam) this.orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 3000);
+    this.resize();
+  }
+
   private setViewPreset(yaw: number, pitch: number): void {
+    this.pushViewHistory();
     this.camYaw = yaw;
     this.camPitch = Math.min(1.45, Math.max(-1.45, pitch));
   }
 
   private frameAll(): void {
+    this.pushViewHistory();
     const b = this.state.stage.bounds;
     const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
     this.camTarget.set(cx, this.state.stage.floorY + 2, cz);
@@ -3720,6 +3760,8 @@ export class StageEditor {
       C('Toggle Orthographic (Numpad5)', '', () => this.toggleOrtho()),
       C('Frame Selected (Numpad.)', '', () => this.focusSelected()),
       C('Frame All (Numpad0)', '', () => this.frameAll()),
+      C('View: Previous', 'step back through view jumps', () => this.stepViewHistory(-1)),
+      C('View: Next', 'step forward through view jumps', () => this.stepViewHistory(1)),
       // viewport layers
       C('View: Toggle Grid', 'workspace grid visibility', () => this.toggleViewLayer('grid')),
       C('View: Toggle Bounds Outline', 'build-bounds rectangle', () => this.toggleViewLayer('bounds')),
