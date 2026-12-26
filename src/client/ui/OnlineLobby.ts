@@ -269,7 +269,9 @@ export class OnlineLobbyView {
     }
     // AUTO-CONNECT: opening the lobby with a saved server URL kicks off one
     // connect attempt so players land in a live room browser, not a dead form.
-    // Skipped while NetClient's own reconnect backoff is running.
+    // Deferred a tick so invite-URL flows (which connect() right after show())
+    // win the race; runs silently in the background — never touches `busy`,
+    // so it can't wedge the lobby buttons if a second connect() supersedes it.
     if (
       !room &&
       want === 'entry' &&
@@ -279,7 +281,12 @@ export class OnlineLobbyView {
       !this.autoConnectTried
     ) {
       this.autoConnectTried = true;
-      void this.ensureConnected();
+      const target = (this.state.serverUrlDraft || net.url).trim();
+      window.setTimeout(() => {
+        if (net.state === 'disconnected' && !net.reconnecting) {
+          void net.connect(target || undefined).catch(() => { /* chip shows OFFLINE/ERROR */ });
+        }
+      }, 0);
     }
     if (room) this.updateRoom(room);
     else this.updateEntry();

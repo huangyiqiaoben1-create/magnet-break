@@ -150,6 +150,12 @@ try {
     window.__magnetBreak.net.setReady(true);
     window.__magnetBreak.net.sendChat('READY TO DUEL!');
   });
+  await sleep(1200);
+  const chatDiag = await Promise.all([
+    host.evaluate(() => ({ state: window.__magnetBreak.net.state, log: window.__magnetBreak.net.chatLog.map((c) => c.text), room: !!window.__magnetBreak.net.room })),
+    guest.evaluate(() => ({ state: window.__magnetBreak.net.state, log: window.__magnetBreak.net.chatLog.map((c) => c.text), room: !!window.__magnetBreak.net.room, ready: window.__magnetBreak.net.room?.members?.map((m) => m.ready) })),
+  ]);
+  console.log('  chat diag host:', JSON.stringify(chatDiag[0]), 'guest:', JSON.stringify(chatDiag[1]));
   await host.waitForFunction(
     () => window.__magnetBreak.net.chatLog.some((c) => c.text === 'READY TO DUEL!'),
     { timeout: 6000 },

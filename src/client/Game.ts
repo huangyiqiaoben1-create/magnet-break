@@ -31,8 +31,6 @@ import { wildshiftProgress } from './wildshift/WildshiftProgress';
 import type { WildRift } from '../shared/wildshift';
 import { regionAt } from '../shared/wildshift';
 import { playArrivalCard } from './ui/WorldCinematic';
-import { matchIntro } from './cinematic/MatchIntro';
-
 type GameMode = 'boot' | 'menu' | 'match' | 'results' | 'wildshift';
 
 const MENU_FOV = 50;
@@ -1019,7 +1017,7 @@ export class Game implements UIActions {
     this.renderer.setScene(rm.scene);
     this.renderer.applySettings(this.settings.data);
     rm.effects.setViewport(window.innerHeight, this.settings.data.fov);
-    // Same deployment cinematic as the host — local playback, inputs held.
+    // No deployment cinematic — reveal as soon as the host's sim streams.
     this.hud.setVisible(false);
     this.input.setEnabled(false);
     this.input.settings = this.settings.data;
@@ -1036,31 +1034,10 @@ export class Game implements UIActions {
     document.body.classList.add('in-match');
     this.fpsAccum = 0;
     rm.paused = true;
-    if (start.config.mode === 'battleroyale') {
-      // BATTLE ROYALE skips the deployment movie — the in-world bundle descent
-      // is the intro. Reveal as soon as the host's sim is streaming.
-      void this.awaitHostLive(rm).then(() => this.revealRemoteMatch(rm));
-    } else {
-      void matchIntro
-        .play(
-          {
-            mode: start.config.mode as MatchConfig['mode'],
-            map: start.config.map,
-            online: true,
-            battle: null,
-          },
-          this.settings.data.language,
-          Promise.resolve(),
-          motionReduced(this.settings.data),
-        )
-        .then(() => {
-          if (this.remoteMatch !== rm) return;
-          // Start-sync: the host's sim is the authority — it stays frozen (and
-          // stops sending snapshots) until ITS cinematic ends. Hold the reveal
-          // until fresh snapshots flow so every client deploys together.
-          void this.awaitHostLive(rm).then(() => this.revealRemoteMatch(rm));
-        });
-    }
+    // Start-sync: the host's sim is the authority — it stays frozen (and stops
+    // sending snapshots) until ITS reveal. Hold until fresh snapshots flow so
+    // every client deploys together.
+    void this.awaitHostLive(rm).then(() => this.revealRemoteMatch(rm));
   }
 
   /** Wait until the host's simulation is actually streaming snapshots.
@@ -1113,14 +1090,6 @@ export class Game implements UIActions {
   }
 
   private onGlobalKey(e: KeyboardEvent): void {
-    // Deployment cinematic is modal: swallow keys, offer skip on the usual keys.
-    if (matchIntro.active) {
-      if (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter') {
-        e.preventDefault();
-        matchIntro.skip();
-      }
-      return;
-    }
     if (e.code === 'KeyT' && this.mode === 'match' && this.isOnlineMatch && !this.ui.isOpen && !e.repeat) {
       const calls = ['PUSH!', 'DEFEND!', 'GET THE CORE!', 'GG!'];
       const msg = calls[this.quickCallIdx++ % calls.length];
@@ -1174,20 +1143,35 @@ export class Game implements UIActions {
     }
   }
 
+  /** True while the CURRENT session owns pointer lock. Cleared on match
+   *  teardown so a stale unlock event can't pause the match that just
+   *  deployed (exitPointerLock's change event is delivered asynchronously,
+   *  after the new match is already live). */
+  private lockOwned = false;
+
   private onPointerLock(locked: boolean): void {
-    if (this.mode === 'wildshift' && !locked && this.wildshift) {
+    if (locked) {
+      this.lockOwned = true;
+      this.lockHint.classList.remove('show');
+      return;
+    }
+    const wasOwned = this.lockOwned;
+    this.lockOwned = false;
+    // Only a lock WE held counts as a user "click-out" — stale unlocks from a
+    // previous match's teardown arrive after lockOwned was reset.
+    if (!wasOwned) return;
+    if (this.mode === 'wildshift' && this.wildshift) {
       if (!this.ui.isOpen && !this.wsMapOpen && !this.wsJournalOpen && !this.touchActive) {
         this.pauseWildshift();
       }
     }
-    if (this.mode === 'match' && !this.touchActive && !locked) {
+    if (this.mode === 'match' && !this.touchActive) {
       if (this.match && !this.match.paused && !this.match.finished && !this.match.isOnline) {
         this.pause();
       } else if (this.isOnlineMatch && !this.ui.isOpen) {
         this.pause();
       }
     }
-    if (locked) this.lockHint.classList.remove('show');
   }
 
   applySettings(): void {
@@ -1803,21 +1787,17 @@ export class Game implements UIActions {
     this.renderer.applySettings(this.settings.data);
     match.effects.setViewport(window.innerHeight, this.settings.data.fov);
 
-    // DEPLOYMENT CINEMATIC: arena matches open behind the match-loading
-    // cinematic — sim frozen, HUD/input hidden until the sequence resolves.
-    // Excluded: BUILD LAB ranges, the STORY BASE hub, and lobby practice.
-    const introCine = !config.lab && config.mode !== 'base' && config.mode !== 'city' && config.mode !== 'sandbox' && config.mode !== 'battleroyale';
-    this.hud.setVisible(!introCine);
-    this.input.setEnabled(!introCine);
+    this.hud.setVisible(true);
+    this.input.setEnabled(true);
     this.input.settings = this.settings.data;
     if (this.touchActive) {
       if (!this.touch) this.touch = new TouchControls(this.uiRoot, this.input, this.settings.data);
       this.touch.applySettings(this.settings.data);
-      this.touch.setVisible(!introCine);
+      this.touch.setVisible(true);
       if (this.settings.data.gyroEnabled) this.input.enableGyro();
     } else {
       this.touch?.setVisible(false);
-      if (!introCine) this.input.requestLock();
+      this.input.requestLock();
     }
     const mapIdx = Math.max(0, MAP_ORDER.indexOf(config.map as MapId));
     // ZERO CURRENT: every campaign stage gets its own score (theme = stage index)
@@ -1833,39 +1813,6 @@ export class Game implements UIActions {
     const snap = match.getHudSnapshot();
     this.hud.update(snap, match.getHudExtra(), match, 0);
     this.touch?.updateCombat(snap.ability, snap.abilityActive);
-    if (introCine) {
-      match.paused = true;
-      void matchIntro
-        .play(
-          {
-            mode: config.mode,
-            map: config.map,
-            online: !!config.online,
-            story: config.story,
-            battle: config.battle ?? null,
-          },
-          this.settings.data.language,
-          Promise.resolve(),
-          motionReduced(this.settings.data),
-        )
-        .then(() => this.revealDeployment(match, config));
-    } else {
-      this.showStoryStageCard(config);
-    }
-  }
-
-  /** Post-cinematic reveal: unfreeze the sim, show HUD, hand over input. */
-  private revealDeployment(match: Match, config: MatchConfig): void {
-    if (this.match !== match) return; // match was torn down mid-cinematic
-    match.paused = false;
-    this.hud.setVisible(true);
-    this.input.setEnabled(true);
-    if (this.touchActive) {
-      this.touch?.setVisible(true);
-    } else {
-      this.touch?.setVisible(false);
-      this.input.requestLock();
-    }
     this.showStoryStageCard(config);
   }
 
@@ -2098,7 +2045,7 @@ export class Game implements UIActions {
   }
 
   private destroyMatch(): void {
-    matchIntro.cancel();
+    this.lockOwned = false;
     this.cityOverlay = null;
     this.destroyPracticeHolograms();
     this.hidePracticeOverlay();
