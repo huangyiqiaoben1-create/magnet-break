@@ -1486,6 +1486,15 @@ export class Game implements UIActions {
 
   /** District terminal activated inside the city — route to the right system. */
   onCityAction(id: string): void {
+    // cityAction fires from inside the city match's fixed-step simulation
+    // (E-key interact). Destroying/rebuilding the match synchronously would
+    // leave the old stepSim running against a torn-down physics world — a
+    // Rapier "recursive use" panic that poisons the shared world for good.
+    // Defer the transition until the current frame has fully unwound.
+    queueMicrotask(() => this.dispatchCityAction(id));
+  }
+
+  private dispatchCityAction(id: string): void {
     switch (id) {
       case 'shop':
         this.openCityOverlay('shop');
