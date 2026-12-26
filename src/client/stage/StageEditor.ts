@@ -184,6 +184,8 @@ export class StageEditor {
   } | null = null;
   private _railEditBackup: RailPathDef | null = null;
   private railHandles: THREE.Group | null = null;
+  /** Height used by Alt+click air placement in RAIL mode (null = uninitialized). */
+  private airY: number | null = null;
 
   constructor(renderer: THREE.WebGLRenderer, canvas: HTMLCanvasElement, uiRoot: HTMLElement, hooks: StageEditorHooks) {
     this.renderer = renderer;
@@ -238,7 +240,7 @@ export class StageEditor {
         <div class="se-issues" style="flex:1;overflow-y:auto;padding:0 8px 8px;font-size:10px;color:#c8d8ec;"></div>
       </div>
       <div class="se-hint" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;letter-spacing:1px;color:#7d93ad;background:rgba(5,9,20,.7);padding:5px 12px;border:1px solid rgba(47,230,255,.15);pointer-events:none;">
-        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point, ENTER/RMB=done, ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · Shift/Alt snap · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
+        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point · ALT+click=air point (PgUp/PgDn height) · ENTER/RMB=done · ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · Shift/Alt snap · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
       </div>
       <div class="se-library" style="display:none;position:absolute;inset:52px 0 0 0;pointer-events:auto;background:rgba(3,6,14,.94);overflow-y:auto;padding:16px;"></div>
     `;
@@ -550,9 +552,10 @@ export class StageEditor {
       return;
     }
     if (e.button !== 0) return;
-    // RAIL mode: click drops a control point (first click = start point)
+    // RAIL mode: click drops a control point (first click = start point).
+    // Alt+click places the point at the air-build height instead of a surface.
     if (this.mode === 'rail') {
-      const hit = this.groundHit(e);
+      const hit = e.altKey ? (this.airHit(e) ?? this.groundHit(e)) : this.groundHit(e);
       if (hit) this.railAddPoint(hit.point, e);
       return;
     }
@@ -566,7 +569,13 @@ export class StageEditor {
     if (this.mode === 'select') {
       const h = this.pickRailPoint(e);
       if (h) {
-        this.drag = { kind: 'railpoint', startX: x, startY: y, moved: false, railPathId: h.pathId, railPointIdx: h.idx, undoPushed: false };
+        const rp0 = this.railPaths().find((r) => r.id === h.pathId);
+        const gp = rp0?.points[h.idx];
+        this.drag = {
+          kind: 'railpoint', startX: x, startY: y, moved: false,
+          railPathId: h.pathId, railPointIdx: h.idx, undoPushed: false,
+          grab: gp ? new THREE.Vector3(gp[0], gp[1], gp[2]) : undefined,
+        };
         return;
       }
     }
@@ -645,7 +654,7 @@ export class StageEditor {
       this.moveGhost(hit?.point ?? null, this.snapStep(e));
     }
     if (this.mode === 'rail' && this.railDraft && !this.drag) {
-      const hit = this.groundHit(e);
+      const hit = e.altKey ? (this.airHit(e) ?? this.groundHit(e)) : this.groundHit(e);
       this.railDraft.cursor = hit ? hit.point.clone() : null;
       this.refreshRailPreview();
     }
@@ -699,16 +708,38 @@ export class StageEditor {
       }
       this.rebuildLevel(); this.refreshSelection(); this.markDirty();
     } else if (this.drag.kind === 'railpoint') {
-      const hit = this.groundHit(e);
-      if (hit && this.drag.railPathId !== undefined && this.drag.railPointIdx !== undefined) {
-        const rp = this.state.stage.railPaths?.find((r) => r.id === this.drag!.railPathId);
-        if (rp && this.drag.railPointIdx < rp.points.length) {
+      const rp = this.state.stage.railPaths?.find((r) => r.id === this.drag!.railPathId);
+      if (!rp || this.drag.railPointIdx === undefined || this.drag.railPointIdx >= rp.points.length) return;
+      // Alt+drag = free screen-space move (ray ∩ view plane through the grab
+      // point) so control points can be lifted into the air precisely.
+      if (e.altKey && this.drag.grab) {
+        const rect = this.canvas.getBoundingClientRect();
+        const ndc = new THREE.Vector2(
+          ((e.clientX - rect.left) / rect.width) * 2 - 1,
+          -((e.clientY - rect.top) / rect.height) * 2 + 1,
+        );
+        this.raycaster.setFromCamera(ndc, this.camera);
+        const n = this.camera.getWorldDirection(new THREE.Vector3());
+        const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, this.drag.grab);
+        const hitP = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(plane, hitP)) {
           const step = this.snapStep(e);
-          rp.points[this.drag.railPointIdx] = [this.snapTo(hit.point.x, step), hit.point.y, this.snapTo(hit.point.z, step)];
-          this.refreshRailPathVisual(this.drag.railPathId);
+          rp.points[this.drag.railPointIdx] = [
+            this.snapTo(hitP.x, step), hitP.y, this.snapTo(hitP.z, step),
+          ];
+          this.refreshRailPathVisual(rp.id);
           this.refreshRailHandles();
           this.markDirty();
         }
+        return;
+      }
+      const hit = this.groundHit(e);
+      if (hit) {
+        const step = this.snapStep(e);
+        rp.points[this.drag.railPointIdx] = [this.snapTo(hit.point.x, step), hit.point.y, this.snapTo(hit.point.z, step)];
+        this.refreshRailPathVisual(rp.id);
+        this.refreshRailHandles();
+        this.markDirty();
       }
     } else if (this.drag.kind === 'railpath' && this.drag.grab) {
       const hit = this.groundHit(e);
@@ -767,6 +798,15 @@ export class StageEditor {
     if (ctrl && k === 'g') { e.preventDefault(); e.shiftKey ? this.ungroupSelected() : this.groupSelected(); return; }
     if (ctrl && k === 'c') { e.preventDefault(); this.copySelected(); return; }
     if (ctrl && k === 'v') { e.preventDefault(); this.pasteClipboard(); return; }
+    // RAIL mode: PageUp/PageDown set the air-build height for Alt+click points
+    if ((e.key === 'PageUp' || e.key === 'PageDown') && this.mode === 'rail') {
+      e.preventDefault();
+      if (this.airY === null) this.airY = this.state.stage.floorY + 3;
+      const d = (e.key === 'PageUp' ? 1 : -1) * (e.shiftKey ? 2 : 0.5);
+      this.airY = Math.min(this.state.stage.floorY + 60, Math.max(this.state.stage.floorY - 10, this.airY + d));
+      this.hooks.toast(`AIR HEIGHT Y=${this.airY.toFixed(1)} — ALT+CLICK TO PLACE POINTS`);
+      return;
+    }
     if (e.key === 'Enter' && !ctrl && this.mode === 'rail' && this.railDraft) { e.preventDefault(); this.finishRailDraft(); return; }
     if (e.key === 'Enter' && ctrl) { e.preventDefault(); this.testPlay(); return; }
     if (k === 'escape') {
@@ -835,6 +875,25 @@ export class StageEditor {
     out.x = Math.min(b.maxX + 6, Math.max(b.minX - 6, out.x));
     out.z = Math.min(b.maxZ + 6, Math.max(b.minZ - 6, out.z));
     out.y = this.state.stage.floorY;
+    return { point: out, dist: 0, snapped: false };
+  }
+
+  /** Ray ∩ horizontal plane at the air-build height — Alt+click placement. */
+  private airHit(e: PointerEvent | MouseEvent): { point: THREE.Vector3; dist: number; snapped: boolean } | null {
+    if (this.airY === null) this.airY = this.state.stage.floorY + 3;
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.airY);
+    const out = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(plane, out)) return null;
+    const b = this.state.stage.bounds;
+    out.x = Math.min(b.maxX + 6, Math.max(b.minX - 6, out.x));
+    out.z = Math.min(b.maxZ + 6, Math.max(b.minZ - 6, out.z));
+    out.y = this.airY;
     return { point: out, dist: 0, snapped: false };
   }
 
@@ -1537,7 +1596,7 @@ export class StageEditor {
         <label style="font-size:9px;color:#7d93ad;display:flex;gap:4px;align-items:center;"><input data-rp="closed" type="checkbox" ${rp.closed ? 'checked' : ''}/> LOOP</label>
         <label style="font-size:9px;color:#7d93ad;display:flex;gap:4px;align-items:center;"><input data-rp="reverse" type="checkbox" ${rp.reverse ? 'checked' : ''}/> REVERSE</label>
       </div>
-      <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">DRAG POINT HANDLES TO RESHAPE · DRAG TUBE TO MOVE · EDIT PTS: CLICK NEAR A POINT TO DELETE IT · ENTER/RMB DONE</div>`;
+      <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">DRAG POINT HANDLES TO RESHAPE (ALT+DRAG = FREE AIR MOVE) · DRAG TUBE TO MOVE · EDIT PTS: CLICK NEAR A POINT TO DELETE IT · PGUP/PGDN = AIR HEIGHT · ENTER/RMB DONE</div>`;
     this.propEl.appendChild(wrap);
     wrap.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
       const a = (b as HTMLElement).dataset.a;
