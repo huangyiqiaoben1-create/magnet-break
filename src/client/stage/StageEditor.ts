@@ -140,6 +140,9 @@ export class StageEditor {
   // autosave
   private autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   private saving = false;
+  /** Serializes saves — a manual SAVE landing mid-autosave must not race
+   *  IndexedDB writes (last-writer-wins could drop the newer revision). */
+  private saveChain: Promise<void> = Promise.resolve();
 
   // camera rig
   private camTarget = new THREE.Vector3(0, 1, 0);
@@ -2347,7 +2350,12 @@ export class StageEditor {
 
   private async save(): Promise<void> {
     if (this.autosaveTimer) { clearTimeout(this.autosaveTimer); this.autosaveTimer = null; }
-    await this.saveInternal(false);
+    this.saving = true;
+    try {
+      await this.enqueueSave(false);
+    } finally {
+      this.saving = false;
+    }
   }
 
   private async saveInternal(quiet: boolean): Promise<void> {
@@ -2520,12 +2528,18 @@ export class StageEditor {
     this.autosaveTimer = setTimeout(() => { void this.autosave(); }, 3000);
   }
 
+  private enqueueSave(quiet: boolean): Promise<void> {
+    const p = this.saveChain.then(() => this.saveInternal(quiet));
+    this.saveChain = p.catch(() => {});
+    return p;
+  }
+
   private async autosave(): Promise<void> {
     if (!this.state.dirty) return;
     if (this.saving) { this.scheduleAutosave(); return; }
     this.saving = true;
     try {
-      await this.saveInternal(true);
+      await this.enqueueSave(true);
     } finally {
       this.saving = false;
     }
@@ -2537,7 +2551,7 @@ export class StageEditor {
     cancelAnimationFrame(this.raf);
     if (this.autosaveTimer) { clearTimeout(this.autosaveTimer); this.autosaveTimer = null; }
     // flush a final quiet save so closing the editor never loses the last edits
-    if (this.state?.dirty && !this.saving) void this.saveInternal(true);
+    if (this.state?.dirty) void this.enqueueSave(true);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);

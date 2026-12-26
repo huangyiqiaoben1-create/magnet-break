@@ -19,6 +19,7 @@ import { accountApi } from './net/Account';
 import type { NetLoadout, NetPracticePose, OnlineStartMsg } from '../shared/net';
 import { Hud } from './ui/Hud';
 import { StageEditor } from './stage/StageEditor';
+import { StageStore } from './stage/StageStore';
 import { MapNetwork } from './ui/MapNetwork';
 import type { CustomStageDefinition } from '../shared/stage';
 import { LabOverlay } from './ui/LabOverlay';
@@ -1338,6 +1339,17 @@ export class Game implements UIActions {
     return !!this.stageTestStage && this.mode === 'match' && !this.remoteMatch;
   }
 
+  /** Reopen the editor on the stage that was test-played. Prefers the
+   *  persisted copy in StageStore so the editor always reflects the last
+   *  SAVED state (autosave/test-save), never a stale in-memory object. */
+  private reopenStageEditor(stage: CustomStageDefinition | null): void {
+    if (!stage) { this.toTitle(); return; }
+    const fallback = stage;
+    void StageStore.get(stage.id).then((saved) => {
+      this.openStageEditor(saved ?? fallback);
+    });
+  }
+
   /** CITYCORE → STAGE CREATOR: leave the city match and open the arena editor. */
   private startCityStageCreator(): void {
     this.cityOverlay = null;
@@ -1347,7 +1359,7 @@ export class Game implements UIActions {
     this.destroyMatch();
     this.mode = 'menu';
     document.body.classList.remove('in-match');
-    this.openStageEditor(stage ?? null);
+    this.reopenStageEditor(stage);
   }
 
   /** Pause-menu action: abandon the test match and reopen the editor on the same stage. */
@@ -1358,8 +1370,7 @@ export class Game implements UIActions {
     this.destroyMatch();
     this.mode = 'menu';
     document.body.classList.remove('in-match');
-    if (stage) this.openStageEditor(stage);
-    else this.toTitle();
+    this.reopenStageEditor(stage);
   }
 
   onResume(): void {
