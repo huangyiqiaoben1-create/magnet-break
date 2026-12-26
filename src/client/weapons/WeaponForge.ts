@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ArsenalClassId, ArsenalModel } from '../../shared/arsenal';
 import { box, cyl, torus, mat, rubber, ceramic, copper, steel } from './WeaponModels';
+import { dkBolt, dkSeam, dkVent, dkBoltCircle } from '../rendering/DetailKit';
 
 // ==========================================================================
 // WEAPON FORGE — 16 classes × 4 individual weapons = 64 unique procedural
@@ -805,6 +806,58 @@ const dressForgeShape = (g: THREE.Group, m: ArsenalModel, accent: number): void 
 };
 
 /**
+ * Shared hardware pass — bolts, seams, vents, grip wraps and a muzzle crown
+ * applied to every forge weapon so the 64 individual models all carry the
+ * same machined construction language. Melee weapons get grip/guard detail
+ * only (blade furniture would look wrong on a sword).
+ */
+export const dressWeaponHardware = (g: THREE.Group, accent: number, melee: boolean): void => {
+  const boltMat = MATS.light();
+  const slotMat = MATS.dark();
+  if (melee) {
+    // grip wrap rings + guard bolts — subtle, silhouette-safe
+    for (let i = 0; i < 3; i++) {
+      const ring = torus(0.036, 0.006, rubber(), 0, -0.05 - i * 0.03, -0.02);
+      ring.rotation.x = Math.PI / 2;
+      g.add(ring);
+    }
+    for (const sx of [-1, 1]) {
+      g.add(dkBolt(boltMat, slotMat, 0.005, sx * 0.05, -0.02, 0.14, 'y'));
+    }
+    return;
+  }
+  // receiver side bolts (proud of the widest slim body, sunk in fat ones)
+  for (const sx of [-1, 1]) {
+    g.add(dkBolt(boltMat, slotMat, 0.006, sx * 0.062, 0.07, -0.02, 'x'));
+  }
+  // top cover seam + rear stock bolt
+  g.add(dkSeam(slotMat, 0.16, 'z', 0, 0.088, 0.04));
+  g.add(dkBolt(boltMat, slotMat, 0.006, 0, -0.03, -0.26, 'y'));
+  // grip wrap rings (rubber suggestion around the vertical grip)
+  for (let i = 0; i < 3; i++) {
+    const ring = torus(0.037, 0.006, rubber(), 0, -0.05 - i * 0.03, -0.02);
+    ring.rotation.x = Math.PI / 2;
+    g.add(ring);
+  }
+  // receiver side vent
+  const vent = dkVent(MATS.dark(), slotMat, 0.075, 0.05, 3);
+  vent.position.set(0.065, -0.02, 0.05);
+  vent.rotation.y = Math.PI / 2;
+  g.add(vent);
+  // magazine well seam
+  g.add(dkSeam(slotMat, 0.09, 'x', 0, -0.08, 0.03));
+  // muzzle crown — ring + bolt circle at the actual muzzle point
+  const mz = g.userData.muzzle as THREE.Vector3 | undefined;
+  if (mz) {
+    const crown = torus(0.03, 0.006, MATS.glowDim(accent), mz.x, mz.y, mz.z - 0.015);
+    g.add(crown);
+    const bolts = dkBoltCircle(boltMat, slotMat, 0.024, 4, 0.004);
+    bolts.position.set(mz.x, mz.y, mz.z - 0.015);
+    g.add(bolts);
+  }
+};
+
+/**
  * Build the forge model for an arsenal item into `g`.
  * Returns false when the class has no forge builder.
  */
@@ -820,6 +873,7 @@ export const buildForgeWeapon = (
   g.userData.cls = cls;
   fn(g, variant, accent, model);
   dressForgeShape(g, model, accent);
+  dressWeaponHardware(g, accent, FORGE_MELEE_CLASSES.has(cls));
   g.traverse((o) => {
     if (o instanceof THREE.Mesh) {
       o.castShadow = true;

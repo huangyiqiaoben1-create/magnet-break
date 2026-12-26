@@ -8,6 +8,7 @@ import { buildWeaponModel } from '../weapons/WeaponModels';
 import { stanceFor, type WeaponStance } from './WeaponStances';
 import { meleePose, createAttackPose, type AttackAnimState, type AttackPose } from '../weapons/AttackAnim';
 import { isMeleeId } from '../../shared/weapons';
+import { dkVent, dkBoltCircle, dkAntenna } from '../rendering/DetailKit';
 
 export interface AnimState {
   speed: number;
@@ -111,29 +112,68 @@ export class PlayerModel {
     this.helmetMat = mk(0xd7e6f2, 0.55, 0.34);
     this.visorMat = mk(0xaef6ff, 0.15, 0.08, 0xbdf6ff, 2.2);
     const visor = this.visorMat;
+    const rubber = mk(0x0a0f16, 0.05, 0.95);
+    const under = mk(0x111a26, 0.3, 0.7);
 
     this.body = new THREE.Group();
     this.body.position.y = 0;
     this.root.add(this.body);
 
-    // hips
+    // hips — pelvis block + belt with pouches and a thigh holster
     const hips = new THREE.Mesh(rounded(0.42, 0.24, 0.28, 0.06), suit);
     hips.position.y = 0.94;
     this.body.add(hips);
     const belt = new THREE.Mesh(rounded(0.46, 0.08, 0.3, 0.03), teamPlate);
     belt.position.y = 1.04;
     this.body.add(belt);
+    const buckle = new THREE.Mesh(rounded(0.09, 0.05, 0.03, 0.01), dark);
+    buckle.position.set(0, 1.04, 0.16);
+    this.body.add(buckle);
+    // belt pouches — left hip utility, right thigh holster
+    for (const [px, pz, pw] of [[-0.19, 0.02, 0.12], [0.19, 0.02, 0.1]] as const) {
+      const pouch = new THREE.Mesh(rounded(pw, 0.12, 0.09, 0.025), under);
+      pouch.position.set(px, 0.95, pz);
+      this.body.add(pouch);
+      const pouchFlap = new THREE.Mesh(rounded(pw * 0.9, 0.03, 0.08, 0.01), teamPlate);
+      pouchFlap.position.set(px, 1.02, pz + 0.005);
+      this.body.add(pouchFlap);
+    }
 
-    // torso
-    const torso = new THREE.Mesh(rounded(0.58, 0.52, 0.34, 0.08), armor);
-    torso.position.y = 1.32;
+    // torso — layered: chest plate, abdominal cage, traps
+    const torso = new THREE.Mesh(rounded(0.58, 0.4, 0.34, 0.08), armor);
+    torso.position.y = 1.36;
     this.body.add(torso);
+    const abdomen = new THREE.Mesh(rounded(0.44, 0.2, 0.3, 0.06), suit);
+    abdomen.position.y = 1.12;
+    this.body.add(abdomen);
+    // ab plate ridges
+    for (let i = 0; i < 3; i++) {
+      const ab = new THREE.Mesh(rounded(0.3 - i * 0.03, 0.028, 0.02, 0.008), under);
+      ab.position.set(0, 1.17 - i * 0.05, 0.16);
+      this.body.add(ab);
+    }
+    // traps / collar
+    const traps = new THREE.Mesh(rounded(0.5, 0.1, 0.26, 0.04), armor);
+    traps.position.set(0, 1.56, 0);
+    this.body.add(traps);
+    // chest plate — layered front armour
     const chest = new THREE.Mesh(rounded(0.4, 0.3, 0.06, 0.03), teamPlate);
-    chest.position.set(0, 1.35, 0.18);
+    chest.position.set(0, 1.4, 0.18);
     this.body.add(chest);
+    const chestUpper = new THREE.Mesh(rounded(0.36, 0.12, 0.05, 0.025), armor);
+    chestUpper.position.set(0, 1.52, 0.17);
+    this.body.add(chestUpper);
+    // pec split line + sternum glow strip
+    const sternum = new THREE.Mesh(rounded(0.03, 0.22, 0.02, 0.008), this.accentMat);
+    sternum.position.set(0, 1.38, 0.215);
+    this.body.add(sternum);
     const chestCore = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 10), this.accentMat);
-    chestCore.position.set(0, 1.38, 0.22);
+    chestCore.position.set(0, 1.42, 0.22);
     this.body.add(chestCore);
+    // chest vents under the plate
+    const vent = dkVent(armor, dark, 0.22, 0.07, 4);
+    vent.position.set(0, 1.22, 0.165);
+    this.body.add(vent);
     const waist = new THREE.Mesh(rounded(0.34, 0.18, 0.26, 0.05), suit);
     waist.position.y = 1.08;
     this.body.add(waist);
@@ -141,17 +181,27 @@ export class PlayerModel {
     // shoulders (asymmetric per team so silhouettes differ)
     const shoulderGeo = rounded(0.22, 0.18, 0.32, 0.06);
     const shL = new THREE.Mesh(shoulderGeo, armor);
-    shL.position.set(-0.36, 1.5, 0);
+    shL.position.set(-0.36, 1.52, 0);
     this.body.add(shL);
     const shR = new THREE.Mesh(shoulderGeo, armor);
-    shR.position.set(0.36, 1.5, 0);
+    shR.position.set(0.36, 1.52, 0);
     this.body.add(shR);
     const padL = new THREE.Mesh(rounded(0.18, 0.1, 0.24, 0.04), teamPlate);
-    padL.position.set(-0.38, 1.58, 0);
+    padL.position.set(-0.38, 1.6, 0);
     this.body.add(padL);
     const padR = new THREE.Mesh(rounded(0.18, 0.1, 0.24, 0.04), teamPlate);
-    padR.position.set(0.38, 1.58, 0);
+    padR.position.set(0.38, 1.6, 0);
     this.body.add(padR);
+    // pauldron rim + bolt circles
+    for (const sx of [-1, 1]) {
+      const rim = new THREE.Mesh(rounded(0.2, 0.03, 0.3, 0.01), dark);
+      rim.position.set(sx * 0.37, 1.63, 0);
+      this.body.add(rim);
+      const bolts = dkBoltCircle(dark, under, 0.09, 4, 0.005);
+      bolts.position.set(sx * 0.37, 1.66, 0.1);
+      bolts.rotation.x = -Math.PI / 2;
+      this.body.add(bolts);
+    }
     if (team === 0) {
       const fin = new THREE.Mesh(rounded(0.04, 0.22, 0.18, 0.02), this.accentMat);
       fin.position.set(0, 1.66, -0.1);
@@ -169,41 +219,84 @@ export class PlayerModel {
       this.body.add(hR);
     }
 
-    // head
+    // head — helmet shell, visor assembly, jaw guard, ear pods, crest
     this.head = new THREE.Group();
-    this.head.position.y = 1.68;
+    this.head.position.y = 1.72;
     this.body.add(this.head);
     const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.19, 18, 14), this.helmetMat);
     helmet.scale.set(1, 1.08, 1.04);
     this.head.add(helmet);
+    // helmet rear shell + side pods
+    const helmBack = new THREE.Mesh(rounded(0.3, 0.26, 0.12, 0.05), this.helmetMat);
+    helmBack.position.set(0, 0.02, -0.12);
+    this.head.add(helmBack);
+    for (const sx of [-1, 1]) {
+      const pod = new THREE.Mesh(rounded(0.07, 0.14, 0.12, 0.03), this.helmetMat);
+      pod.position.set(sx * 0.2, 0.0, -0.02);
+      this.head.add(pod);
+      const podDot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6), this.accentMat);
+      podDot.position.set(sx * 0.2, 0.06, -0.09);
+      this.head.add(podDot);
+    }
+    // visor — frame + tinted glass + brow ridge
     const visorMesh = new THREE.Mesh(rounded(0.28, 0.1, 0.1, 0.035), visor);
     visorMesh.position.set(0, 0.01, 0.145);
     this.head.add(visorMesh);
+    const visorFrame = new THREE.Mesh(rounded(0.3, 0.03, 0.03, 0.012), dark);
+    visorFrame.position.set(0, 0.075, 0.15);
+    this.head.add(visorFrame);
     const jaw = new THREE.Mesh(rounded(0.22, 0.1, 0.16, 0.04), suit);
     jaw.position.set(0, -0.1, 0.06);
     this.head.add(jaw);
+    const chin = new THREE.Mesh(rounded(0.14, 0.06, 0.06, 0.02), dark);
+    chin.position.set(0, -0.15, 0.14);
+    this.head.add(chin);
     const crown = new THREE.Mesh(rounded(0.2, 0.05, 0.24, 0.02), teamPlate);
     crown.position.set(0, 0.14, -0.02);
     this.head.add(crown);
+    // crest fin ridge
+    const crest = new THREE.Mesh(rounded(0.02, 0.1, 0.26, 0.008), this.accentMat);
+    crest.position.set(0, 0.2, -0.02);
+    this.head.add(crest);
     const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.1, 8), dark);
-    neck.position.y = 1.58;
+    neck.position.y = 1.62;
     this.body.add(neck);
+    // comm antenna
+    const ant = dkAntenna(dark, this.accentMat, 0.22, 0.006);
+    ant.position.set(0.14, 0.24, -0.14);
+    ant.rotation.z = -0.2;
+    this.head.add(ant);
 
-    // back magnet unit
+    // back magnet unit — housing, twin coils, vents, cables, status light
     const back = new THREE.Mesh(rounded(0.34, 0.42, 0.16, 0.05), dark);
-    back.position.set(0, 1.33, -0.25);
+    back.position.set(0, 1.37, -0.25);
     this.body.add(back);
+    const backPlate = new THREE.Mesh(rounded(0.3, 0.34, 0.04, 0.02), armor);
+    backPlate.position.set(0, 1.37, -0.34);
+    this.body.add(backPlate);
     for (const side of [-1, 1]) {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.018, 8, 18), this.accentMat);
-      ring.position.set(side * 0.11, 1.36, -0.35);
+      ring.position.set(side * 0.11, 1.4, -0.35);
       this.body.add(ring);
       const vent = new THREE.Mesh(rounded(0.05, 0.2, 0.03, 0.01), teamPlate);
-      vent.position.set(side * 0.13, 1.22, -0.31);
+      vent.position.set(side * 0.13, 1.26, -0.31);
       this.body.add(vent);
     }
     const core = new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 10), this.accentMat);
-    core.position.set(0, 1.4, -0.35);
+    core.position.set(0, 1.44, -0.35);
     this.body.add(core);
+    // rear vents + cable runs down to the belt
+    const rearVent = dkVent(armor, dark, 0.2, 0.1, 5);
+    rearVent.position.set(0, 1.14, -0.34);
+    rearVent.rotation.y = Math.PI;
+    this.body.add(rearVent);
+    const cableL = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.34, 6), rubber);
+    cableL.position.set(-0.15, 1.12, -0.33);
+    cableL.rotation.x = 0.12;
+    this.body.add(cableL);
+    const cableR = cableL.clone();
+    cableR.position.x = 0.15;
+    this.body.add(cableR);
 
     // armory back-unit variants (hidden until selected via setCharacterStyle)
     const mkBackVariant = (build: (g: THREE.Group) => void): THREE.Group => {
@@ -253,24 +346,60 @@ export class PlayerModel {
       }
     });
 
-    // arms
+    // arms — deltoid cap, tapered upper arm, elbow joint, bracer forearm,
+    // wrist cuff, articulated glove (palm + fingers + thumb)
     const buildArm = (side: number): THREE.Group => {
       const g = new THREE.Group();
-      g.position.set(side * 0.34, 1.47, 0);
+      g.position.set(side * 0.34, 1.5, 0);
+      // deltoid cap overlapping the pauldron
+      const delt = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 10), armor);
+      delt.scale.set(1, 0.85, 1);
+      delt.position.y = 0.02;
+      g.add(delt);
       const upper = new THREE.Mesh(capsule(0.075, 0.24), suit);
       upper.position.y = -0.17;
       g.add(upper);
+      // bicech tracer stripe
+      const bicep = new THREE.Mesh(rounded(0.02, 0.16, 0.02, 0.008), teamPlate);
+      bicep.position.set(0, -0.16, 0.075);
+      g.add(bicep);
       const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), dark);
       elbow.position.y = -0.34;
       g.add(elbow);
+      const elbowRing = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.012, 6, 14), teamPlate);
+      elbowRing.rotation.x = Math.PI / 2;
+      elbowRing.position.y = -0.33;
+      g.add(elbowRing);
       const fore = new THREE.Mesh(rounded(0.12, 0.28, 0.13, 0.035), armor);
       fore.position.y = -0.5;
       g.add(fore);
-      const glove = new THREE.Mesh(rounded(0.13, 0.15, 0.15, 0.04), teamPlate);
-      glove.position.y = -0.66;
-      g.add(glove);
+      // forearm bracer plates (top + outer)
+      const bracerTop = new THREE.Mesh(rounded(0.1, 0.2, 0.02, 0.01), dark);
+      bracerTop.position.set(0, -0.5, 0.07);
+      g.add(bracerTop);
+      const bracerOut = new THREE.Mesh(rounded(0.02, 0.2, 0.1, 0.008), dark);
+      bracerOut.position.set(side * 0.075, -0.5, 0.01);
+      g.add(bracerOut);
+      const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.05, 8), rubber);
+      wrist.position.y = -0.64;
+      g.add(wrist);
+      // glove — palm + 3 finger blocks curled + thumb
+      const palm = new THREE.Mesh(rounded(0.12, 0.13, 0.14, 0.04), teamPlate);
+      palm.position.y = -0.72;
+      g.add(palm);
+      for (let i = 0; i < 3; i++) {
+        const f = new THREE.Mesh(rounded(0.032, 0.075, 0.045, 0.012), under);
+        f.position.set(-0.038 + i * 0.038, -0.79, 0.055);
+        f.rotation.x = 0.5;
+        g.add(f);
+      }
+      const thumb = new THREE.Mesh(rounded(0.035, 0.06, 0.045, 0.012), under);
+      thumb.position.set(side * 0.065, -0.76, 0.03);
+      thumb.rotation.z = side * -0.5;
+      thumb.rotation.x = 0.4;
+      g.add(thumb);
       const knuckle = new THREE.Mesh(rounded(0.05, 0.04, 0.06, 0.01), this.accentMat);
-      knuckle.position.set(0, -0.7, 0.07);
+      knuckle.position.set(0, -0.74, 0.1);
       g.add(knuckle);
       return g;
     };
@@ -282,28 +411,61 @@ export class PlayerModel {
     this.armLBasePos.copy(this.armL.position);
 
     this.weaponHolder = new THREE.Group();
-    this.weaponHolder.position.set(0, -0.62, 0.06);
+    this.weaponHolder.position.set(0, -0.68, 0.06);
     this.weaponHolder.rotation.x = Math.PI / 2;
     this.armR.add(this.weaponHolder);
 
-    // legs
+    // legs — thigh plate, knee guard, armored shin, detailed boot
     const buildLeg = (side: number): { hip: THREE.Group; shin: THREE.Group } => {
       const g = new THREE.Group();
-      g.position.set(side * 0.13, 0.92, 0);
+      g.position.set(side * 0.13, 0.94, 0);
       const thigh = new THREE.Mesh(rounded(0.17, 0.4, 0.19, 0.045), suit);
       thigh.position.y = -0.2;
       g.add(thigh);
+      // thigh front plate
+      const thighPlate = new THREE.Mesh(rounded(0.14, 0.3, 0.03, 0.015), armor);
+      thighPlate.position.set(0, -0.2, 0.09);
+      g.add(thighPlate);
       const knee = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), dark);
       knee.position.y = -0.4;
       g.add(knee);
+      // knee guard cap
+      const kneeGuard = new THREE.Mesh(rounded(0.12, 0.1, 0.06, 0.03), armor);
+      kneeGuard.position.set(0, -0.42, 0.07);
+      g.add(kneeGuard);
       const shin = new THREE.Group();
       shin.position.y = -0.4;
       const shinMesh = new THREE.Mesh(rounded(0.15, 0.36, 0.17, 0.04), armor);
       shinMesh.position.y = -0.2;
       shin.add(shinMesh);
+      // shin side vents
+      for (const sx of [-1, 1]) {
+        const sv = new THREE.Mesh(rounded(0.02, 0.18, 0.05, 0.008), dark);
+        sv.position.set(sx * 0.085, -0.22, 0.02);
+        shin.add(sv);
+      }
+      // boot — foot, toe cap, heel counter, sole, tread, ankle cuff
       const boot = new THREE.Mesh(rounded(0.19, 0.14, 0.32, 0.05), dark);
       boot.position.set(0, -0.42, 0.06);
       shin.add(boot);
+      const toe = new THREE.Mesh(rounded(0.17, 0.1, 0.12, 0.04), armor);
+      toe.position.set(0, -0.44, 0.2);
+      shin.add(toe);
+      const heel = new THREE.Mesh(rounded(0.16, 0.12, 0.08, 0.03), dark);
+      heel.position.set(0, -0.44, -0.08);
+      shin.add(heel);
+      const sole = new THREE.Mesh(rounded(0.2, 0.035, 0.36, 0.015), rubber);
+      sole.position.set(0, -0.51, 0.05);
+      shin.add(sole);
+      // tread ribs on the sole
+      for (let i = 0; i < 3; i++) {
+        const rib = new THREE.Mesh(rounded(0.18, 0.012, 0.02, 0.004), under);
+        rib.position.set(0, -0.53, -0.04 + i * 0.09);
+        shin.add(rib);
+      }
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.09, 8), rubber);
+      cuff.position.y = -0.36;
+      shin.add(cuff);
       const bootGlow = new THREE.Mesh(rounded(0.1, 0.03, 0.12, 0.01), this.accentMat);
       bootGlow.position.set(0, -0.4, 0.19);
       shin.add(bootGlow);
@@ -547,7 +709,12 @@ export class PlayerModel {
       this.armL.rotation.z = THREE.MathUtils.lerp(this.armL.rotation.z, -armOut + flutter * 0.5, 1 - Math.exp(-dt * 8));
       this.armR.rotation.z = THREE.MathUtils.lerp(this.armR.rotation.z, armOut - flutter * 0.5, 1 - Math.exp(-dt * 8));
     } else {
-      this.body.position.y = Math.sin(this.phase * 2) * 0.028 * speedFactor;
+      // idle breathing — a stopped character should still feel alive:
+      // slow chest rise, weight shift and a drifting head
+      const idleK = speedFactor <= 0.05 && s.grounded && !s.sliding ? 1 : 0;
+      const breath = Math.sin(s.time * 1.7) * idleK;
+      this.body.position.y = Math.sin(this.phase * 2) * 0.028 * speedFactor + breath * 0.012;
+      this.body.scale.y = 1 + breath * 0.008;
       this.body.rotation.x = THREE.MathUtils.lerp(this.body.rotation.x, speedFactor * 0.1, 1 - Math.exp(-dt * 8));
       this.legL.rotation.x = swing;
       this.legR.rotation.x = -swing;
@@ -569,6 +736,13 @@ export class PlayerModel {
     }
 
     this.head.rotation.x = THREE.MathUtils.clamp(-s.pitch * 0.5, -0.55, 0.55);
+    // idle head drift — slow look-around when not aiming
+    const idleHead = speedFactor <= 0.05 && s.grounded && !s.sliding && s.aim < 0.3 ? 1 : 0;
+    this.head.rotation.y = THREE.MathUtils.lerp(
+      this.head.rotation.y,
+      Math.sin(s.time * 0.45) * 0.35 + Math.sin(s.time * 0.13) * 0.2,
+      idleHead * (1 - Math.exp(-dt * 3)),
+    );
     this.body.rotation.x += THREE.MathUtils.clamp(-s.pitch * 0.12, -0.1, 0.1);
 
     if (s.reloading > 0) {
@@ -602,7 +776,7 @@ export class PlayerModel {
       this.armR.rotation.x += st.armR.dx * holdK;
       this.armR.rotation.z += st.armR.dz * holdK;
       // weapon sits between the hands: holder offset + tilt
-      this.weaponHolder.position.set(0, -0.62 + st.holder.y * holdK, 0.06 + st.holder.z * holdK);
+      this.weaponHolder.position.set(0, -0.68 + st.holder.y * holdK, 0.06 + st.holder.z * holdK);
       this.weaponHolder.rotation.x = Math.PI / 2 + st.holder.rx * holdK;
       this.weaponHolder.rotation.y = st.holder.ry * holdK;
       this.weaponHolder.rotation.z = st.holder.rz * holdK;
@@ -611,7 +785,7 @@ export class PlayerModel {
       this.body.rotation.z += st.lean.z * aimK;
       this.body.rotation.x += st.lean.x * aimK;
     } else {
-      this.weaponHolder.position.set(0, -0.62, 0.06);
+      this.weaponHolder.position.set(0, -0.68, 0.06);
       this.weaponHolder.rotation.x = Math.PI / 2;
       this.weaponHolder.rotation.y = 0;
       this.weaponHolder.rotation.z = 0;

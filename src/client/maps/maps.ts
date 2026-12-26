@@ -8,6 +8,7 @@ import { buildRevivalLayout } from '../../shared/revival';
 import { CITY_SPOTS } from '../../shared/city';
 import { resolveArsenalWeapon } from '../../shared/arsenal';
 import { buildWeaponModel } from '../weapons/WeaponModels';
+import { dkAntenna, dkVent } from '../rendering/DetailKit';
 import { buildCustomStage, getPendingCustomStage } from '../stage/CustomMapBuilder';
 import { parseStage } from '../../shared/stage';
 
@@ -4895,6 +4896,88 @@ const cityBlock = (
   // rooftop plant boxes for silhouette variety
   b.box(2.2, 0.9, 1.6, cx - hw * 0.45, h + 0.75, cz - hd * 0.3, m.panelDark, { collide: false, rounded: 0.06 });
   b.box(1.4, 0.6, 1.2, cx + hw * 0.4, h + 0.6, cz + hd * 0.35, m.steel, { collide: false, rounded: 0.05 });
+  // roof antenna with glowing tip on the SE corner — skyline accent
+  {
+    const ant = dkAntenna(m.steel, rimMat, 2.4, 0.012, cx + hw * 0.55, h + 0.4, cz + hd * 0.45);
+    b.root.add(ant);
+    const ant2 = dkAntenna(m.darkMetal, rimMat, 1.5, 0.009, cx - hw * 0.5, h + 0.4, cz - hd * 0.35);
+    b.root.add(ant2);
+  }
+
+  // ---- DetailKit facade hardware ---------------------------------------------
+  // horizontal wall seams at two heights; the door bay is skipped on the
+  // lower seam so nothing floats inside the doorway
+  const seamMat = m.darkMetal;
+  const off0 = t / 2 + 0.02;
+  const seamH = (len: number, x: number, y: number, z: number, rotY = 0): void => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, 0.05, 0.03), seamMat);
+    mesh.position.set(x, y, z);
+    if (rotY) mesh.rotation.y = rotY;
+    mesh.userData.mbStatic = true;
+    mesh.castShadow = false;
+    b.root.add(mesh);
+  };
+  const seamRun = (horizontal: boolean, fixed: number, y: number, faceSign: number): void => {
+    // faceSign: +1 means the wall's outward face points along +axis
+    const pos = fixed + faceSign * off0;
+    const put = (len: number, c: number, c2: number): void => {
+      if (len < 0.3) return;
+      if (horizontal) seamH(len, (c + c2) / 2, y, pos);
+      else seamH(len, pos, y, (c + c2) / 2, Math.PI / 2);
+    };
+    if (horizontal) {
+      // wall runs along X at fixed z
+      const doorOnWall = (door === 'N' && fixed < cz) || (door === 'S' && fixed > cz);
+      if (doorOnWall && y < doorH + 0.4) {
+        put(g0 - 0.3 - (cx - hw), cx - hw, g0 - 0.3);
+        put(cx + hw - (g1 + 0.3), g1 + 0.3, cx + hw);
+      } else {
+        put((cx + hw) - (cx - hw) - 0.6, cx - hw + 0.3, cx + hw - 0.3);
+      }
+    } else {
+      const doorOnWall = (door === 'W' && fixed < cx) || (door === 'E' && fixed > cx);
+      if (doorOnWall && y < doorH + 0.4) {
+        put(g0 - 0.3 - (cz - hd), cz - hd, g0 - 0.3);
+        put(cz + hd - (g1 + 0.3), g1 + 0.3, cz + hd);
+      } else {
+        put((cz + hd) - (cz - hd) - 0.6, cz - hd + 0.3, cz + hd - 0.3);
+      }
+    }
+  };
+  // N/S walls (run along X): faces point ±z
+  seamRun(true, cz - hd, 1.45, -1);
+  seamRun(true, cz + hd, 1.45, 1);
+  seamRun(true, cz - hd, 4.45, -1);
+  seamRun(true, cz + hd, 4.45, 1);
+  // E/W walls (run along Z): faces point ±x — rotate seam strips to lie along Z
+  seamRun(false, cx - hw, 1.45, -1);
+  seamRun(false, cx + hw, 1.45, 1);
+  seamRun(false, cx - hw, 4.45, -1);
+  seamRun(false, cx + hw, 4.45, 1);
+
+  // doorway AC vent beside the entrance + small status light
+  {
+    const horizontal = door === 'N' || door === 'S';
+    const wallFixed = horizontal ? (door === 'N' ? cz - hd : cz + hd) : (door === 'E' ? cx + hw : cx - hw);
+    const faceSign = horizontal ? (door === 'N' ? -1 : 1) : (door === 'E' ? 1 : -1);
+    const beside = doorC + (door === 'N' || door === 'S' ? doorW / 2 + 1.6 : doorW / 2 + 1.6);
+    const vent = dkVent(m.panelDark, m.darkMetal, 0.95, 0.62, 4);
+    if (horizontal) {
+      vent.position.set(beside, 1.7, wallFixed + faceSign * off0);
+      if (faceSign < 0) vent.rotation.y = Math.PI;
+    } else {
+      vent.position.set(wallFixed + faceSign * off0, 1.7, beside);
+      vent.rotation.y = faceSign > 0 ? Math.PI / 2 : -Math.PI / 2;
+    }
+    b.root.add(vent);
+    const led = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 5), rimMat);
+    led.position.set(
+      horizontal ? beside - 0.7 : wallFixed + faceSign * (off0 + 0.05),
+      2.25,
+      horizontal ? wallFixed + faceSign * (off0 + 0.05) : beside - 0.7,
+    );
+    b.root.add(led);
+  }
 
   // window bands: emissive panes on every wall face, skipping the door bay.
   // Two rows on tall walls; the door wall keeps windows only beside the gap.

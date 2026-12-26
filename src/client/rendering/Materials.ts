@@ -70,20 +70,42 @@ export const createMaterialLib = (accentColor: number): MaterialLib => {
     (ctx) => {
       ctx.fillStyle = '#8d9dad';
       ctx.fillRect(0, 0, 256, 256);
+      // fine machined grain
+      for (let i = 0; i < 900; i++) {
+        const x = Math.random() * 256, y = Math.random() * 256;
+        ctx.fillStyle = `rgba(${Math.random() > 0.5 ? '255,255,255' : '10,20,30'},${0.02 + Math.random() * 0.04})`;
+        ctx.fillRect(x, y, 1 + Math.random() * 2, 1);
+      }
+      // panel seams — inset border + mid cross
       ctx.strokeStyle = 'rgba(20,30,45,0.55)';
       ctx.lineWidth = 4;
       ctx.strokeRect(4, 4, 248, 248);
-      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
       ctx.lineWidth = 2;
       ctx.strokeRect(14, 14, 228, 228);
+      ctx.strokeStyle = 'rgba(20,30,45,0.35)';
+      ctx.beginPath(); ctx.moveTo(128, 14); ctx.lineTo(128, 242); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(14, 128); ctx.lineTo(242, 128); ctx.stroke();
+      // corner bolts
       ctx.fillStyle = 'rgba(30,45,60,0.5)';
       for (let i = 0; i < 4; i++) {
         for (let j = 0; j < 4; j++) {
           ctx.beginPath();
           ctx.arc(36 + i * 60, 36 + j * 60, 4, 0, Math.PI * 2);
           ctx.fill();
+          ctx.fillStyle = 'rgba(200,220,235,0.25)';
+          ctx.beginPath();
+          ctx.arc(35 + i * 60, 35 + j * 60, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(30,45,60,0.5)';
         }
       }
+      // edge wear — bright worn corners
+      ctx.strokeStyle = 'rgba(220,235,245,0.28)';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(8, 8); ctx.lineTo(60, 8); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(8, 8); ctx.lineTo(8, 60); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(248, 248); ctx.lineTo(196, 248); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(248, 248); ctx.lineTo(248, 196); ctx.stroke();
       const grad = ctx.createLinearGradient(0, 0, 256, 256);
       grad.addColorStop(0, 'rgba(255,255,255,0.14)');
       grad.addColorStop(0.5, 'rgba(255,255,255,0)');
@@ -112,35 +134,75 @@ export const createMaterialLib = (accentColor: number): MaterialLib => {
         ctx.lineTo(x, 128);
         ctx.stroke();
       }
+      // wear streaks
+      for (let i = 0; i < 40; i++) {
+        const x = Math.random() * 128;
+        ctx.strokeStyle = `rgba(180,200,215,${0.03 + Math.random() * 0.06})`;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, Math.random() * 128);
+        ctx.lineTo(x + (Math.random() - 0.5) * 8, Math.random() * 128);
+        ctx.stroke();
+      }
     },
     [2, 2],
   );
+
+  // Roughness variation map — grayscale noise + brushed streaks. Breaks up
+  // the uniform "CG-perfect" reflections on large metal surfaces.
+  const roughTex = makeCanvasTexture(
+    128,
+    128,
+    (ctx) => {
+      ctx.fillStyle = '#8a8a8a';
+      ctx.fillRect(0, 0, 128, 128);
+      for (let i = 0; i < 1400; i++) {
+        const v = 90 + Math.floor(Math.random() * 110);
+        ctx.fillStyle = `rgb(${v},${v},${v})`;
+        ctx.fillRect(Math.random() * 128, Math.random() * 128, 1 + Math.random() * 3, 1);
+      }
+      // brushed streaks along X
+      for (let i = 0; i < 60; i++) {
+        const y = Math.random() * 128;
+        const v = 100 + Math.floor(Math.random() * 80);
+        ctx.fillStyle = `rgba(${v},${v},${v},0.25)`;
+        ctx.fillRect(0, y, 128, 1);
+      }
+    },
+    [3, 3],
+  );
+  roughTex.colorSpace = THREE.NoColorSpace;
 
   const panel = new THREE.MeshStandardMaterial({
     color: 0x51677d,
     map: panelTex,
     metalness: 0.72,
     roughness: 0.42,
+    roughnessMap: roughTex,
   });
   const panelDark = new THREE.MeshStandardMaterial({
     color: 0x263442,
     metalness: 0.82,
     roughness: 0.38,
+    roughnessMap: roughTex,
   });
   const panelLight = new THREE.MeshStandardMaterial({
     color: 0x93a9bb,
     metalness: 0.55,
     roughness: 0.46,
+    roughnessMap: roughTex,
   });
   const steel = new THREE.MeshStandardMaterial({
     color: 0xa8bccb,
     metalness: 0.95,
     roughness: 0.24,
+    roughnessMap: roughTex,
   });
   const darkMetal = new THREE.MeshStandardMaterial({
     color: 0x16222e,
     metalness: 0.9,
     roughness: 0.35,
+    roughnessMap: roughTex,
   });
   const accent = new THREE.MeshStandardMaterial({
     color: accentColor,
@@ -221,6 +283,7 @@ export const createMaterialLib = (accentColor: number): MaterialLib => {
       hazardTex.dispose();
       panelTex.dispose();
       grateTex.dispose();
+      roughTex.dispose();
     },
   };
 };

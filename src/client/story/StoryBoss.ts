@@ -117,6 +117,24 @@ export class StoryBoss {
       podGlow.position.y -= 0.4 * s;
       add(podGlow);
     }
+    // face — visor slit + brow plates on the ring's front rim, jaw spikes below
+    for (const side of [-1, 1]) {
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.62 * s, 0.1 * s, 0.34 * s), darkMat);
+      brow.position.set(side * 0.85 * s, -0.12 * s, -1.82 * s);
+      brow.rotation.x = 0.35;
+      add(brow);
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.4 * s, 0.07 * s, 0.1 * s), glowMat);
+      eye.position.set(side * 0.85 * s, -0.22 * s, -1.9 * s);
+      eye.rotation.x = 0.35;
+      add(eye);
+    }
+    const jawGeo = new THREE.ConeGeometry(0.12 * s, 0.7 * s, 5);
+    for (let i = -1; i <= 1; i++) {
+      const tooth = new THREE.Mesh(jawGeo, darkMat);
+      tooth.position.set(i * 0.55 * s, -0.55 * s, -1.95 * s);
+      tooth.rotation.x = Math.PI;
+      add(tooth);
+    }
 
     // telegraph ring (hidden until a slam windup)
     this.telegraph = new THREE.Mesh(

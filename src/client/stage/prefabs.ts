@@ -9,6 +9,7 @@
 
 import * as THREE from 'three';
 import type { MaterialLib } from '../rendering/Materials';
+import { dkBolt, dkBoltCircle, dkSeam, dkPanel } from '../rendering/DetailKit';
 import type { CustomStagePlacement, StageCategory } from '../../shared/stage';
 import type { MapHazard, Team } from '../../shared/types';
 
@@ -118,6 +119,12 @@ const ring = (g: THREE.Group, r0: number, r1: number, x: number, y: number, z: n
   return mesh;
 };
 
+/** DetailKit parts get the same static flag bx() meshes carry. */
+const addDK = (g: THREE.Group, o: THREE.Object3D): void => {
+  o.traverse((c) => { c.userData.mbStatic = true; });
+  g.add(o);
+};
+
 /** Default box collider matching a centred box visual. */
 const boxCol = (w: number, h: number, d: number, x = 0, y = 0, z = 0, ry = 0): ColliderPart => ({
   kind: 'box', c: [x, y, z], h: [w / 2, h / 2, d / 2], rotY: ry,
@@ -222,6 +229,18 @@ reg({
     bx(g, 4, h, 0.4, 0, h / 2, 0, m.panel);
     bx(g, 4.06, 0.18, 0.46, 0, h - 0.09, 0, m.darkMetal);
     bx(g, 0.1, h * 0.7, 0.44, 0, h * 0.45, 0, m.accentSoft);
+    // facade seams on both faces + bolt heads along the top rail
+    for (const sz of [-0.215, 0.215]) {
+      for (const sx of [-1.25, 1.25]) {
+        addDK(g, dkSeam(m.darkMetal, h * 0.7, 'y', sx, h * 0.45, sz));
+      }
+      addDK(g, dkSeam(m.darkMetal, 3.4, 'x', 0, h * 0.3, sz));
+      addDK(g, dkSeam(m.darkMetal, 3.4, 'x', 0, h * 0.68, sz));
+    }
+    for (const sx of [-1.6, -0.8, 0, 0.8, 1.6]) {
+      addDK(g, dkBolt(m.steel, m.darkMetal, 0.014, sx, h - 0.09, 0.24, 'z'));
+      addDK(g, dkBolt(m.steel, m.darkMetal, 0.014, sx, h - 0.09, -0.24, 'z'));
+    }
   },
   colliders: (p) => [boxCol(4, num(p, 'height', 3), 0.4, 0, num(p, 'height', 3) / 2, 0)],
 });
@@ -256,6 +275,11 @@ reg({
     bx(g, 1.0, 0.24, 1.0, 0, 0.12, 0, m.darkMetal);
     bx(g, 1.0, 0.24, 1.0, 0, h - 0.12, 0, m.darkMetal);
     bx(g, 0.86, 0.1, 0.86, 0, h * 0.55, 0, m.accentSoft);
+    // collar bolt circle + corner rivets on the base plate
+    addDK(g, dkBoltCircle(m.steel, m.darkMetal, 0.3, 6, 0.016, 0, 0.12, 0.51));
+    for (const sx of [-0.38, 0.38]) for (const sz of [-0.38, 0.38]) {
+      addDK(g, dkBolt(m.steel, m.darkMetal, 0.013, sx, 0.24, sz, 'y'));
+    }
   },
   colliders: (p) => [boxCol(0.8, num(p, 'height', 4), 0.8, 0, num(p, 'height', 4) / 2, 0)],
 });
@@ -269,6 +293,12 @@ reg({
     bx(g, 2.2, 0.3, 2.2, 0, 0.15, 0, m.darkMetal);
     bx(g, 2.2, 0.3, 2.2, 0, h - 0.15, 0, m.darkMetal);
     bx(g, 1.9, 0.14, 1.9, 0, h * 0.5, 0, m.accentSoft);
+    // base plate bolt circle + vertical seam strips on all four faces
+    addDK(g, dkBoltCircle(m.steel, m.darkMetal, 0.72, 8, 0.018, 0, 0.15, 1.11));
+    for (const s of [-1, 1]) {
+      addDK(g, dkSeam(m.darkMetal, h * 0.8, 'y', s * 0.55, h * 0.5, 0.91));
+      addDK(g, dkSeam(m.darkMetal, h * 0.8, 'y', 0.91, h * 0.5, s * 0.55));
+    }
     bx(g, 1.9, 0.14, 1.9, 0, h * 0.8, 0, m.accentSoft);
   },
   colliders: (p) => [boxCol(1.8, num(p, 'height', 5), 1.8, 0, num(p, 'height', 5) / 2, 0)],
@@ -484,6 +514,13 @@ reg({
   build: (g, m) => {
     bx(g, 2.4, 1.1, 0.34, 0, 0.55, 0, m.steel);
     for (let i = -2; i <= 2; i++) bx(g, 0.12, 1.16, 0.4, i * 0.5, 0.55, 0, m.darkMetal);
+    // hazard top rail + end caps + face bolts
+    bx(g, 2.44, 0.1, 0.42, 0, 1.12, 0, m.accent);
+    for (const sx of [-1.16, 1.16]) bx(g, 0.12, 1.1, 0.4, sx, 0.55, 0, m.darkMetal);
+    for (const sx of [-0.9, 0, 0.9]) {
+      addDK(g, dkBolt(m.steel, m.darkMetal, 0.016, sx, 0.9, 0.21, 'z'));
+      addDK(g, dkBolt(m.steel, m.darkMetal, 0.016, sx, 0.25, 0.21, 'z'));
+    }
   },
   colliders: () => [boxCol(2.4, 1.1, 0.4, 0, 0.55, 0)],
 });
@@ -506,6 +543,12 @@ reg({
     bx(g, s, s, s, 0, s / 2, 0, m.panel);
     bx(g, s + 0.04, s * 0.16, s + 0.04, 0, s * 0.5, 0, m.accentSoft);
     bx(g, s + 0.04, s * 0.16, s + 0.04, 0, s * 0.85, 0, m.accentSoft);
+    // corner bolts on the front face + edge trim on top
+    const f = s / 2 + 0.005;
+    for (const sx of [-1, 1]) for (const sy of [0.28, 0.72]) {
+      addDK(g, dkBolt(m.steel, m.darkMetal, Math.max(0.012, s * 0.02), sx * s * 0.36, s * sy, f, 'z'));
+    }
+    addDK(g, dkPanel(m.darkMetal, m.panelDark, s * 0.7, s * 0.7, 0.008, 0, s * 0.5, f + 0.002));
   },
   colliders: (p) => { const s = num(p, 'size', 1.2); return [boxCol(s, s, s, 0, s / 2, 0)]; },
 });
@@ -516,6 +559,15 @@ reg({
     bx(g, 6, 2.6, 2.4, 0, 1.3, 0, m.panelDark);
     for (let i = -2; i <= 2; i++) bx(g, 0.1, 2.6, 2.46, i * 1.2, 1.3, 0, m.darkMetal);
     bx(g, 6.04, 0.2, 2.44, 0, 2.5, 0, m.accentSoft);
+    // corner castings + door-end frame + roof ribs — shipping-container read
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      bx(g, 0.22, 2.6, 0.22, sx * 2.95, 1.3, sz * 1.15, m.darkMetal);
+    }
+    bx(g, 0.1, 2.4, 0.1, 3.02, 1.3, -0.55, m.steel);
+    bx(g, 0.1, 2.4, 0.1, 3.02, 1.3, 0.55, m.steel);
+    bx(g, 0.1, 2.4, 2.4, -3.02, 1.3, 0, m.steel);
+    bx(g, 6, 0.1, 0.14, 0, 2.62, -1.15, m.steel);
+    bx(g, 6, 0.1, 0.14, 0, 2.62, 1.15, m.steel);
   },
   colliders: () => [boxCol(6, 2.6, 2.4, 0, 1.3, 0)],
 });

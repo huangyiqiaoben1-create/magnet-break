@@ -3,7 +3,8 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import type { WeaponId } from '../../shared/types';
 import type { ArsenalModel } from '../../shared/arsenal';
 import { WEAPONS } from '../../shared/gameData';
-import { buildForgeWeapon, FORGE_MELEE_CLASSES } from './WeaponForge';
+import { isMeleeId } from '../../shared/weapons';
+import { buildForgeWeapon, FORGE_MELEE_CLASSES, dressWeaponHardware } from './WeaponForge';
 
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
 
@@ -438,6 +439,8 @@ export const buildWeaponModel = (id: WeaponId, accentColor: number, arsenal?: Ar
       if (buildV2Weapon(g, id, accentColor, arsenal)) break;
     }
   }
+  // chassis fallback path (no forge item): same hardware language as forge
+  if (!arsenal?.cls) dressWeaponHardware(g, accentColor, isMeleeId(id));
   g.traverse((o) => {
     if (o instanceof THREE.Mesh) {
       o.castShadow = true;

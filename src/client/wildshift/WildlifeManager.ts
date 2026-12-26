@@ -111,12 +111,36 @@ function buildModel(def: WildCreature): { group: THREE.Group; body: THREE.Mesh; 
   head.castShadow = true;
   g.add(head);
 
-  // eyes
-  const eyeMat = new THREE.MeshBasicMaterial({ color: def.hostile ? 0xff4040 : 0x202830 });
+  // eyes — protruding eyeballs with pupils; hostile species get burning orbs
+  const eyeMat = new THREE.MeshBasicMaterial({ color: def.hostile ? 0xff6050 : 0x222c38 });
+  const pupilMat = new THREE.MeshBasicMaterial({ color: 0x05070a });
+  const eyeR = (def.hostile ? 0.065 : 0.055) * s;
   for (const sx of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.05 * s, 6, 5), eyeMat);
-    eye.position.set(sx * 0.16 * s, 0.1 * s, -0.28 * s);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(eyeR, 7, 6), eyeMat);
+    eye.position.set(sx * 0.17 * s, 0.1 * s, -0.3 * s);
     head.add(eye);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(eyeR * 0.45, 5, 4), pupilMat);
+    pupil.position.set(sx * 0.17 * s, 0.1 * s, -0.345 * s);
+    head.add(pupil);
+    if (def.hostile) {
+      const glowRing = new THREE.Mesh(
+        new THREE.SphereGeometry(eyeR * 1.35, 7, 5),
+        new THREE.MeshBasicMaterial({ color: def.glow || 0xff3020, transparent: true, opacity: 0.35 }),
+      );
+      glowRing.position.copy(eye.position);
+      head.add(glowRing);
+    }
+  }
+
+  // snout + nose for ground creatures — gives the head a readable muzzle
+  if ((def.legs ?? 0) > 0 && !def.wings) {
+    const snout = new THREE.Mesh(new THREE.SphereGeometry(0.17 * s, 8, 6), bellyMat);
+    snout.scale.set(0.85, 0.65, 1.3);
+    snout.position.set(0, -0.09 * s, -0.3 * s);
+    head.add(snout);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.05 * s, 6, 5), matFor(0x14181e));
+    nose.position.set(0, -0.04 * s, -0.44 * s);
+    head.add(nose);
   }
 
   // legs
@@ -130,6 +154,12 @@ function buildModel(def: WildCreature): { group: THREE.Group; body: THREE.Mesh; 
     const row = Math.floor(i / 2);
     leg.position.set(side * 0.42 * s * bulk, 0.3 * s * longLegs, (row - (legCount / 4 - 0.5)) * 0.5 * s * longBody);
     leg.castShadow = true;
+    // foot pad childed to the leg so it follows the gait swing
+    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.1 * s, 7, 5), legMat);
+    foot.scale.set(1, 0.45, 1.5);
+    foot.position.set(0, -0.27 * s * longLegs, -0.03 * s);
+    foot.castShadow = true;
+    leg.add(foot);
     g.add(leg);
     legs.push(leg);
   }
@@ -204,6 +234,15 @@ function buildModel(def: WildCreature): { group: THREE.Group; body: THREE.Mesh; 
       tip.position.set(0, tailLen * 0.32 * Math.sin(0.5), tailLen * 0.34 + 0.85 * s * longBody);
       g.add(tip);
     }
+  }
+
+  // shoulder/rump mass — mid-seed species get a pronounced torso hump
+  if (!def.shell && !def.wings && seed > 0.35 && seed < 0.8) {
+    const hump = new THREE.Mesh(new THREE.SphereGeometry(0.42 * s, 9, 6), bodyMat);
+    hump.scale.set(0.95, 0.6, 1.15);
+    hump.position.set(0, 0.72 * s * Math.min(1.2, longLegs) + 0.72 * s * bulk, -0.25 * s);
+    hump.castShadow = true;
+    g.add(hump);
   }
 
   // dorsal spikes / ear tufts — silhouette accents for a subset of species
