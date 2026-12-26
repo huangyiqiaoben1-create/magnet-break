@@ -192,6 +192,10 @@ export class StageEditor {
   private railHandles: THREE.Group | null = null;
   /** Height used by Alt+click air placement in RAIL mode (null = uninitialized). */
   private airY: number | null = null;
+  /** Sticky air-placement toggle (H key) — clicks drop points at airY without Alt. */
+  private airPlaceMode = false;
+  /** Vertical guide + height label shown while aiming an air point. */
+  private airGuide: THREE.Group | null = null;
 
   constructor(renderer: THREE.WebGLRenderer, canvas: HTMLCanvasElement, uiRoot: HTMLElement, hooks: StageEditorHooks) {
     this.renderer = renderer;
@@ -247,7 +251,7 @@ export class StageEditor {
         <div class="se-issues" style="flex:1;overflow-y:auto;padding:0 8px 8px;font-size:10px;color:#c8d8ec;"></div>
       </div>
       <div class="se-hint" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font-size:10px;letter-spacing:1px;color:#7d93ad;background:rgba(5,9,20,.7);padding:5px 12px;border:1px solid rgba(47,230,255,.15);pointer-events:none;">
-        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point · ALT+click=air point (Q/E or PgUp/PgDn height) · ENTER/RMB=done · ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · drag snap 0.5 (Shift 0.25 / Alt free) · auto-save · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
+        1-6 / V-B-G-T-Y-L mode · WASD pan cam (Shift fast) · PLACE: click drop · RAIL: click=point · ALT+click/H=air point (Q/E or PgUp/PgDn height) · ENTER/RMB=done · ESC=cancel · SEL: click select · SHIFT+drag = box select · MOVE/ROT/SIZE: drag transform · RMB orbit · wheel zoom · drag snap 0.5 (Shift 0.25 / Alt free) · auto-save · Del delete · Ctrl+Z/Y undo · Ctrl+S save · Ctrl+Enter test
       </div>
       <div class="se-library" style="display:none;position:absolute;inset:52px 0 0 0;pointer-events:auto;background:rgba(3,6,14,.94);overflow-y:auto;padding:16px;"></div>
     `;
@@ -312,6 +316,7 @@ export class StageEditor {
       if (this.state.activePrefab) this.clearPrefab();
     }
     if (m !== 'rail' && this.railDraft) this.cancelRailDraft();
+    if (m !== 'rail' && this.airGuide) this.airGuide.visible = false;
     this.refreshModeButtons();
   }
 
@@ -561,9 +566,9 @@ export class StageEditor {
     }
     if (e.button !== 0) return;
     // RAIL mode: click drops a control point (first click = start point).
-    // Alt+click places the point at the air-build height instead of a surface.
+    // Alt+click — or AIR PLACE mode (H) — places the point at air height.
     if (this.mode === 'rail') {
-      const hit = e.altKey ? (this.airHit(e) ?? this.groundHit(e)) : this.groundHit(e);
+      const hit = this.airActive(e) ? (this.airHit(e) ?? this.groundHit(e)) : this.groundHit(e);
       if (hit) this.railAddPoint(hit.point, e);
       return;
     }
@@ -662,10 +667,13 @@ export class StageEditor {
       this.moveGhost(hit?.point ?? null, this.snapStep(e));
     }
     if (this.mode === 'rail' && this.railDraft && !this.drag) {
-      const hit = e.altKey ? (this.airHit(e) ?? this.groundHit(e)) : this.groundHit(e);
+      const hit = this.airActive(e) ? (this.airHit(e) ?? this.groundHit(e)) : this.groundHit(e);
       this.railDraft.cursor = hit ? hit.point.clone() : null;
       this.refreshRailPreview();
     }
+    // air-placement guide: vertical pole + height label while aiming Alt/H
+    if (this.mode === 'rail' && !this.drag) this.updateAirGuide(e);
+    else if (this.airGuide) this.airGuide.visible = false;
     if (!this.drag) return;
     const dx = x - this.drag.startX, dy = y - this.drag.startY;
     if (Math.abs(dx) + Math.abs(dy) > 3) {
@@ -847,6 +855,16 @@ export class StageEditor {
       }
       return;
     }
+    // RAIL mode: H toggles sticky air placement (no need to hold Alt)
+    if (k === 'h' && this.mode === 'rail') {
+      e.preventDefault();
+      this.airPlaceMode = !this.airPlaceMode;
+      if (this.airY === null) this.airY = this.state.stage.floorY + 3;
+      this.hooks.toast(this.airPlaceMode
+        ? `AIR PLACE ON — CLICK DROPS POINTS AT Y=${this.airY.toFixed(1)} (Q/E = HEIGHT)`
+        : 'AIR PLACE OFF — HOLD ALT+CLICK FOR AIR POINTS');
+      return;
+    }
     if (e.key === 'Enter' && !ctrl && this.mode === 'rail' && this.railDraft) { e.preventDefault(); this.finishRailDraft(); return; }
     if (e.key === 'Enter' && ctrl) { e.preventDefault(); this.testPlay(); return; }
     if (k === 'escape') {
@@ -918,12 +936,96 @@ export class StageEditor {
     return { point: out, dist: 0, snapped: false };
   }
 
+  /** Air placement is active while Alt is held OR the H-toggle is on. */
+  private airActive(e?: PointerEvent | MouseEvent | KeyboardEvent): boolean {
+    return this.airPlaceMode || !!e?.altKey;
+  }
+
   /** Adjust the air-build height used by Alt+click rail points. dir=+1 up. */
   private adjustAirY(dir: 1 | -1, fine: boolean): void {
     if (this.airY === null) this.airY = this.state.stage.floorY + 3;
     const d = dir * (fine ? 2 : 0.5);
     this.airY = Math.min(this.state.stage.floorY + 60, Math.max(this.state.stage.floorY - 10, this.airY + d));
     this.hooks.toast(`AIR HEIGHT Y=${this.airY.toFixed(1)} — ALT+CLICK TO PLACE POINTS`);
+  }
+
+  // --------------------------- air placement guide -------------------------
+
+  /** Show/hide the vertical height guide while aiming an air point. */
+  private updateAirGuide(e: PointerEvent): void {
+    const want = this.airActive(e);
+    const air = want ? this.airHit(e) : null;
+    if (!air) { if (this.airGuide) this.airGuide.visible = false; return; }
+    const g = this.ensureAirGuide();
+    g.visible = true;
+    const ground = this.groundHit(e);
+    const top = air.point;
+    const bottom = ground ? ground.point : new THREE.Vector3(top.x, this.state.stage.floorY, top.z);
+    bottom.y = Math.min(bottom.y, top.y);
+    // vertical pole: ground → air point
+    const line = g.userData.line as THREE.Line;
+    const pos = line.geometry.getAttribute('position') as THREE.BufferAttribute;
+    pos.setXYZ(0, bottom.x, bottom.y, bottom.z);
+    pos.setXYZ(1, top.x, top.y, top.z);
+    pos.needsUpdate = true;
+    line.geometry.computeBoundingSphere();
+    // target ring + marker at the air point
+    const ring = g.userData.ring as THREE.Mesh;
+    ring.position.set(top.x, top.y, top.z);
+    const marker = g.userData.marker as THREE.Mesh;
+    marker.position.set(top.x, top.y, top.z);
+    // floating height label
+    const label = g.userData.label as THREE.Sprite;
+    label.position.set(top.x, top.y + 1.6, top.z);
+    const text = `Y=${top.y.toFixed(1)}`;
+    if (g.userData.labelText !== text) {
+      g.userData.labelText = text;
+      const ctx = (label.material as THREE.SpriteMaterial).map?.image as HTMLCanvasElement | undefined;
+      if (ctx) {
+        const c = ctx.getContext('2d')!;
+        c.clearRect(0, 0, ctx.width, ctx.height);
+        c.font = 'bold 44px monospace';
+        c.textAlign = 'center';
+        c.fillStyle = '#4dffa8';
+        c.strokeStyle = 'rgba(0,0,0,.7)';
+        c.lineWidth = 6;
+        c.strokeText(text, ctx.width / 2, ctx.height / 2 + 15);
+        c.fillText(text, ctx.width / 2, ctx.height / 2 + 15);
+        (label.material as THREE.SpriteMaterial).map!.needsUpdate = true;
+      }
+    }
+  }
+
+  private ensureAirGuide(): THREE.Group {
+    if (this.airGuide) return this.airGuide;
+    const g = new THREE.Group();
+    const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+    const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0x4dffa8, transparent: true, opacity: 0.65, depthTest: false }));
+    line.renderOrder = 998;
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.7, 0.95, 32),
+      new THREE.MeshBasicMaterial({ color: 0x4dffa8, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthTest: false }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.renderOrder = 998;
+    const marker = new THREE.Mesh(
+      new THREE.SphereGeometry(0.28, 12, 8),
+      new THREE.MeshBasicMaterial({ color: 0x4dffa8, transparent: true, opacity: 0.9, depthTest: false }),
+    );
+    marker.renderOrder = 999;
+    // height label sprite
+    const cv = document.createElement('canvas');
+    cv.width = 256; cv.height = 64;
+    const tex = new THREE.CanvasTexture(cv);
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+    label.scale.set(3.2, 0.8, 1);
+    label.renderOrder = 999;
+    g.add(line, ring, marker, label);
+    g.userData = { line, ring, marker, label, labelText: '' };
+    g.visible = false;
+    this.scene.add(g);
+    this.airGuide = g;
+    return g;
   }
 
   /** Ray ∩ horizontal plane at the air-build height — Alt+click placement. */
@@ -1722,7 +1824,7 @@ export class StageEditor {
         <label style="font-size:9px;color:#7d93ad;display:flex;gap:4px;align-items:center;"><input data-rp="closed" type="checkbox" ${rp.closed ? 'checked' : ''}/> LOOP</label>
         <label style="font-size:9px;color:#7d93ad;display:flex;gap:4px;align-items:center;"><input data-rp="reverse" type="checkbox" ${rp.reverse ? 'checked' : ''}/> REVERSE</label>
       </div>
-      <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">DRAG POINT = MOVE (KEEPS HEIGHT) · SHIFT+DRAG = HEIGHT · ALT+DRAG = FREE 3D · Q/E/PgUP/PGDN = POINT HEIGHT · ENDPOINTS NEAR OTHER RAILS AUTO-LINK (GOLD) · DRAG TUBE TO MOVE · EDIT PTS: CLICK NEAR A POINT TO DELETE IT · ENTER/RMB DONE</div>`;
+      <div style="font-size:9px;color:#5f7792;line-height:1.5;margin-top:8px;">H = AIR PLACE TOGGLE (GUIDE POLE + HEIGHT LABEL) · ALT+CLICK ALSO WORKS · Q/E/PgUP/PGDN = AIR HEIGHT · DRAG POINT = MOVE (KEEPS HEIGHT) · SHIFT+DRAG = HEIGHT · ALT+DRAG = FREE 3D · Q/E = POINT HEIGHT · ENDPOINTS NEAR OTHER RAILS AUTO-LINK (GOLD) · ENTER/RMB DONE</div>`;
     this.propEl.appendChild(wrap);
     wrap.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
       const a = (b as HTMLElement).dataset.a;
@@ -2448,6 +2550,16 @@ export class StageEditor {
       this.scene.remove(this.railHandles);
       this.railHandles.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); });
       this.railHandles = null;
+    }
+    if (this.airGuide) {
+      this.scene.remove(this.airGuide);
+      this.airGuide.traverse((o) => {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose?.();
+        const mat = (o as unknown as THREE.Sprite).material as THREE.Material | THREE.Material[] | undefined;
+        (Array.isArray(mat) ? mat : mat ? [mat] : []).forEach((mm) => { mm.dispose(); (mm as THREE.SpriteMaterial).map?.dispose?.(); });
+      });
+      this.airGuide = null;
     }
     this.state?.stage.placements.forEach(() => {});
     if (this.sky) {
