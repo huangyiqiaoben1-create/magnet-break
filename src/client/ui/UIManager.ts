@@ -29,6 +29,9 @@ import { BG_SLIDES, MODE_ART } from './menuArt';
 import type { NetClient } from '../net/NetClient';
 import { defaultOnlineServerUrl, sanitizeRoomCode, type NetLoadout } from '../../shared/net';
 import { saveSystem } from '../core/SaveSystem';
+import { StageStore } from '../stage/StageStore';
+import { setPendingCustomStage } from '../stage/CustomMapBuilder';
+import type { CustomStageDefinition } from '../../shared/stage';
 import { t as i18n } from './i18n';
 import { storyCompletion, STORY_BOSSES, STORY_STAGE_MAP, STORY_STAGES, mainStages, sideStages, stageUnlocked, stageName, stageChapter, stageRegion, stageHint, stageDesc, stepLabel, bossName, bossDesc, endingTitle, endingDesc, storyAtmo, type StoryStageDef } from '../../shared/story';
 import { CREW_INFO, CREW_TOPICS, crewTopics, crewLine, crewTopicTitle, crewRole, crewDesc, type CrewId } from '../../shared/crew';
@@ -118,6 +121,8 @@ export class UIManager {
   // mode-select memory
   selectedMode: ModeId = 'relay';
   selectedMap: MapId = 'skyline';
+  /** STAGE CREATOR: picked custom stage when selectedMap === 'custom'. */
+  selectedStage: import('../../shared/stage').CustomStageDefinition | null = null;
   selectedDifficulty: Difficulty = 'normal';
   /** Deploy wizard step: 1 = mode, 2 = arena, 3 = match settings + launch. */
   deployStep = 1;
@@ -820,6 +825,7 @@ export class UIManager {
     return {
       mode: this.selectedMode,
       map: this.selectedMap,
+      ...(this.selectedMap === 'custom' && this.selectedStage ? { customStage: this.selectedStage } : {}),
       weapon: l.primary,
       secondary: l.secondary,
       ability: l.ability,
@@ -932,6 +938,8 @@ export class UIManager {
             onclick: () => {
               this.actions.audio.uiClick();
               this.selectedMap = id;
+              this.selectedStage = null;
+              setPendingCustomStage(null);
               this.saveLobby();
               this.deployStep = 3;
               repaint();
@@ -946,6 +954,50 @@ export class UIManager {
           ),
         ));
       }
+      // STAGE CREATOR: saved custom stages appear as extra arena cards.
+      const customWrap = el('div', { class: 'custom-stage-wrap' });
+      mapGrid.appendChild(customWrap);
+      void StageStore.listMeta().then((metas) => {
+        if (this.screen !== 'mode' || !customWrap.isConnected) return;
+        customWrap.innerHTML = '';
+        if (!metas.length) return;
+        const label = el('div', { class: 'section-label', style: 'grid-column:1/-1;margin-top:10px;' }, 'CUSTOM STAGES');
+        customWrap.appendChild(label);
+        for (const meta of metas) {
+          const active = this.selectedMap === 'custom' && this.selectedStage?.id === meta.id;
+          customWrap.appendChild(el(
+            'button',
+            {
+              class: `map-card ui-interactive${active ? ' active' : ''}`,
+              type: 'button',
+              style: `--art:linear-gradient(135deg,#141428,#ffc94d 55%,#2fe6ff);`,
+              onclick: () => {
+                this.actions.audio.uiClick();
+                void StageStore.get(meta.id).then((full) => {
+                  if (!full) return;
+                  this.selectedMap = 'custom';
+                  this.selectedStage = full;
+                  setPendingCustomStage(full);
+                  this.saveLobby();
+                  this.deployStep = 3;
+                  repaint();
+                });
+              },
+              onmouseenter: () => this.actions.audio.uiHover(),
+            },
+            el('div', { class: 'map-preview' },
+              meta.thumbnail
+                ? el('img', { src: meta.thumbnail, style: 'width:100%;height:100%;object-fit:cover;' })
+                : el('span', { class: 'map-tag' }, 'USER'),
+            ),
+            el('div', { class: 'map-body' },
+              el('div', { class: 'map-name' }, meta.name.toUpperCase()),
+              el('div', { class: 'map-jp' }, `BY ${meta.author} · REV ${meta.checksum?.slice(0, 6) ?? '—'}`),
+              el('div', { class: 'map-desc' }, `${meta.placementCount} PARTS · CUSTOM STAGE`),
+            ),
+          ));
+        }
+      });
       screen.append(
         header,
         el('div', { class: 'deploy-pane' },
@@ -953,7 +1005,7 @@ export class UIManager {
           mapGrid,
           el('div', { class: 'deploy-nav' },
             this.btn(this.uiT('mode.backStep'), 'btn-ghost', () => { this.deployStep = 1; repaint(); }),
-            el('span', { class: 'deploy-pick' }, MAPS[this.selectedMap].name),
+            el('span', { class: 'deploy-pick' }, this.selectedMap === 'custom' && this.selectedStage ? this.selectedStage.name.toUpperCase() : MAPS[this.selectedMap].name),
           ),
         ),
       );

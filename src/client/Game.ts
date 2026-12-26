@@ -1261,7 +1261,8 @@ export class Game implements UIActions {
     this.mode = 'stage';
     this.audio?.startMusic?.(0);
     const ed = new StageEditor(this.renderer.renderer, this.renderer.renderer.domElement, this.uiRoot, {
-      onTestPlay: (s) => this.testCustomStage(s),
+      onTestPlay: (s) => this.testCustomStage(s, 'sandbox'),
+      onAiTest: (s) => this.testCustomStage(s, 'taiman'),
       onExit: () => this.closeStageEditor(),
       toast: (m) => toast(this.uiRoot, m, 'info'),
     });
@@ -1277,11 +1278,11 @@ export class Game implements UIActions {
     this.updateMenu(0);
   }
 
-  private testCustomStage(stage: CustomStageDefinition): void {
+  private testCustomStage(stage: CustomStageDefinition, mode: 'sandbox' | 'taiman' = 'sandbox'): void {
     this.closeStageEditor();
     const l = this.profile.loadout;
     const cfg: MatchConfig = {
-      mode: 'sandbox',
+      mode,
       map: 'custom',
       customStage: stage,
       weapon: l.primary,
@@ -1295,7 +1296,7 @@ export class Game implements UIActions {
       arsenal: this.arsenalLoadout(),
     };
     this.startMatch(cfg);
-    if (this.match) this.match.spawnPracticeTargets();
+    if (mode === 'sandbox' && this.match) this.match.spawnPracticeTargets();
   }
 
   onResume(): void {

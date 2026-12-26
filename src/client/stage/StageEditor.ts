@@ -20,6 +20,8 @@ import { createMaterialLib, type MaterialLib } from '../rendering/Materials';
 export interface StageEditorHooks {
   /** Start a real match on the current stage (sandbox/training). */
   onTestPlay(stage: CustomStageDefinition): void;
+  /** Start a 1v1 bot battle on the current stage (AI pathing test). */
+  onAiTest(stage: CustomStageDefinition): void;
   /** Return to menu / online lobby. */
   onExit(): void;
   toast(msg: string): void;
@@ -103,6 +105,7 @@ export class StageEditor {
         <div style="flex:1"></div>
         <button class="se-btn se-lib" style="${btnCss}">LIBRARY</button>
         <button class="se-btn se-test" style="${btnCss};border-color:rgba(77,255,168,.6);color:#4dffa8;">TEST PLAY</button>
+        <button class="se-btn se-aitest" style="${btnCss};border-color:rgba(180,107,255,.6);color:#b46bff;">AI TEST</button>
         <button class="se-btn se-save" style="${btnCss};border-color:rgba(255,201,77,.6);color:#ffc94d;">SAVE</button>
         <button class="se-btn se-back" style="${btnCss};border-color:rgba(255,77,94,.5);color:#ff8d9a;">BACK</button>
       </div>
@@ -141,6 +144,7 @@ export class StageEditor {
       this.markDirty();
     });
     root.querySelector('.se-test')!.addEventListener('click', () => this.testPlay());
+    root.querySelector('.se-aitest')!.addEventListener('click', () => this.aiTest());
     root.querySelector('.se-save')!.addEventListener('click', () => void this.save());
     root.querySelector('.se-back')!.addEventListener('click', () => this.hooks.onExit());
     this.el.libBtn.addEventListener('click', () => this.toggleLibrary());
@@ -862,6 +866,8 @@ export class StageEditor {
   private async save(): Promise<void> {
     this.state.stage.updatedAt = Date.now();
     this.state.stage.checksum = placementsChecksum(this.state.stage.placements);
+    const thumb = this.captureThumbnail();
+    if (thumb) this.state.stage.thumbnail = thumb;
     const saved = await StageStore.save(this.state.stage);
     if (!saved) { this.hooks.toast('SAVE FAILED — SIZE OR PART LIMIT'); return; }
     this.state.stage = saved;
@@ -880,6 +886,47 @@ export class StageEditor {
     } else {
       setPendingCustomStage(this.state.stage);
       this.hooks.onTestPlay(this.state.stage);
+    }
+  }
+
+  /** AI TEST: 1v1 bot battle — verifies bots can path to objectives/spawns. */
+  private aiTest(): void {
+    if (this.state.dirty) {
+      void this.save().then(() => {
+        setPendingCustomStage(this.state.stage);
+        this.hooks.onAiTest(this.state.stage);
+      });
+    } else {
+      setPendingCustomStage(this.state.stage);
+      this.hooks.onAiTest(this.state.stage);
+    }
+  }
+
+  // ============================== thumbnail ====================================
+
+  private thumbRenderer: THREE.WebGLRenderer | null = null;
+  private thumbCam: THREE.PerspectiveCamera | null = null;
+
+  /** Render a small offscreen preview of the stage for library cards. */
+  private captureThumbnail(): string | null {
+    try {
+      if (!this.thumbRenderer) {
+        this.thumbRenderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true, alpha: false });
+        this.thumbRenderer.setSize(360, 203, false);
+        this.thumbCam = new THREE.PerspectiveCamera(50, 360 / 203, 0.5, 800);
+      }
+      const b = this.state.stage.bounds;
+      const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
+      const cy = this.state.stage.floorY;
+      const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
+      const dist = span * 0.95 + 12;
+      this.thumbCam!.position.set(cx + dist * 0.55, cy + dist * 0.62, cz + dist * 0.55);
+      this.thumbCam!.lookAt(cx, cy + 1.5, cz);
+      this.thumbCam!.updateProjectionMatrix();
+      this.thumbRenderer!.render(this.scene, this.thumbCam!);
+      return this.thumbRenderer!.domElement.toDataURL('image/jpeg', 0.72);
+    } catch {
+      return null;
     }
   }
 
@@ -951,6 +998,8 @@ export class StageEditor {
     window.removeEventListener('keyup', this.onKeyUp);
     this.uiRoot.querySelector('.stage-editor')?.remove();
     this.state?.stage.placements.forEach(() => {});
+    this.thumbRenderer?.dispose();
+    this.thumbRenderer = null;
     this.physics.dispose();
   }
 }

@@ -20,6 +20,7 @@ import {
 } from '../../shared/net';
 import { ABILITIES, MAP_ORDER, MAPS, MODES, WEAPONS } from '../../shared/gameData';
 import { DIFFICULTY_INFO } from '../../shared/constants';
+import { StageStore } from '../stage/StageStore';
 import type { PanelCtx } from './UIManager';
 import { el } from './dom';
 
@@ -128,6 +129,9 @@ interface RoomRefs {
   tabBtns: Record<'room' | 'chat' | 'setup', HTMLButtonElement>;
   /** True while the CHAT tab is visible — scroll/unread logic only runs then. */
   chatActive: boolean;
+  /** STAGE CREATOR: custom-stage map button + stage picker overlay. */
+  customBtn: HTMLButtonElement;
+  stagePicker: HTMLElement;
 }
 
 export class OnlineLobbyView {
@@ -902,6 +906,41 @@ export class OnlineLobbyView {
       mapBtns.set(mp, b);
       mapRow.appendChild(b);
     }
+    // STAGE CREATOR: CUSTOM opens a picker of locally saved stages.
+    const stagePicker = el('div', {
+      class: 'ol-stage-picker',
+      style: 'display:none;position:absolute;z-index:40;left:0;right:0;top:100%;margin-top:6px;max-height:260px;overflow-y:auto;background:rgba(5,9,20,.97);border:1px solid rgba(255,201,77,.4);padding:8px;',
+    }) as HTMLElement;
+    const customBtn = makeOpt('CUSTOM ▸', () => {
+      const r = net.room;
+      if (!r || !net.isHost) return;
+      if (stagePicker.style.display !== 'none') { stagePicker.style.display = 'none'; return; }
+      stagePicker.innerHTML = '<div style="color:#7d93ad;font-size:10px;padding:6px;">LOADING STAGES…</div>';
+      stagePicker.style.display = 'block';
+      void StageStore.listMeta().then((metas) => {
+        stagePicker.innerHTML = '';
+        if (!metas.length) {
+          stagePicker.innerHTML = '<div style="color:#7d93ad;font-size:10px;padding:8px;">NO SAVED STAGES — OPEN STAGE CREATOR FROM PLAY HUB</div>';
+          return;
+        }
+        for (const m of metas) {
+          const row = el('button', {
+            class: 'ol-opt ui-interactive',
+            type: 'button',
+            style: 'display:block;width:100%;text-align:left;margin:2px 0;',
+            onclick: async () => {
+              a.audio.uiClick();
+              stagePicker.style.display = 'none';
+              const full = await StageStore.get(m.id);
+              if (full) pushCfg({ map: 'custom', stage: full });
+            },
+          }, `${m.name} · ${m.placementCount} PARTS`) as HTMLButtonElement;
+          stagePicker.appendChild(row);
+        }
+      });
+    });
+    mapRow.appendChild(customBtn);
+    const mapWrap = el('div', { style: 'position:relative;' }, mapRow, stagePicker);
     const diffBtns = new Map<string, HTMLButtonElement>();
     const diffRow = el('div', { class: 'ol-chip-grid' });
     for (const d of ['easy', 'normal', 'hard', 'expert'] as Difficulty[]) {
@@ -993,7 +1032,7 @@ export class OnlineLobbyView {
       el('div', { class: 'ol-mini-label' }, 'MODE'),
       modeRow,
       el('div', { class: 'ol-mini-label' }, 'ARENA'),
-      mapRow,
+      mapWrap,
       el('div', { class: 'ol-mini-label' }, 'BOT DIFFICULTY'),
       diffRow,
       sizeRow,
@@ -1137,6 +1176,8 @@ export class OnlineLobbyView {
       tabPanes,
       tabBtns,
       chatActive: false,
+      customBtn,
+      stagePicker,
     };
   }
 
@@ -1300,6 +1341,9 @@ export class OnlineLobbyView {
       b.classList.toggle('active', room.config.map === mp);
       b.disabled = !isHost || isBR || isCity; // BR/city arenas are fixed
     }
+    refs.customBtn.classList.toggle('active', room.config.map === 'custom');
+    refs.customBtn.disabled = !isHost || isBR || isCity;
+    if (room.config.map !== 'custom') refs.stagePicker.style.display = 'none';
     for (const [d, b] of refs.diffBtns) {
       b.classList.toggle('active', room.config.difficulty === d);
       b.disabled = !isHost || isBR || isCity;
