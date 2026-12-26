@@ -310,6 +310,16 @@ export class StageEditor {
         if (typeof pw.left === 'number') this.panelWidths.left = Math.min(480, Math.max(140, pw.left));
         if (typeof pw.right === 'number') this.panelWidths.right = Math.min(480, Math.max(140, pw.right));
       }
+      const vb = JSON.parse(localStorage.getItem('mb.se.vbmarks') ?? 'null');
+      if (vb && typeof vb === 'object') {
+        for (const [k, v] of Object.entries(vb)) {
+          const n = Number(k);
+          const s = v as { yaw?: number; pitch?: number; dist?: number; t?: number[]; ortho?: boolean };
+          if (n >= 1 && n <= 8 && typeof s.yaw === 'number' && Array.isArray(s.t)) {
+            this.viewBookmarks.set(n, { yaw: s.yaw, pitch: s.pitch ?? 0.9, dist: s.dist ?? 34, t: s.t, ortho: !!s.ortho });
+          }
+        }
+      }
     } catch { /* corrupt prefs must not break the editor */ }
     this.ghostMat = new THREE.MeshBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.45, depthWrite: false });
     this.scene.add(this.levelRoot);
@@ -1724,12 +1734,40 @@ export class StageEditor {
       return;
     }
     if (this.railDraft.points.length >= MAX_RAIL_POINTS) { this.hooks.toast(`RAIL POINT LIMIT ${MAX_RAIL_POINTS}`); return; }
-    // editing mode: clicking near an existing point deletes it
+    // editing mode: clicking near an existing point deletes it; clicking
+    // near a segment inserts a point there; Ctrl+click duplicates a point
     if (this.railDraft.editingId) {
-      const near = this.railDraft.points.findIndex((q) => q.distanceTo(p) < 1.4);
+      const pts = this.railDraft.points;
+      const near = pts.findIndex((q) => q.distanceTo(p) < 1.4);
       if (near >= 0) {
-        if (this.railDraft.points.length <= 2) { this.hooks.toast('RAIL NEEDS AT LEAST 2 POINTS'); return; }
-        this.railDraft.points.splice(near, 1);
+        if (e?.ctrlKey || e?.metaKey) {
+          // duplicate the point, nudged along the local segment direction
+          const prev = pts[(near - 1 + pts.length) % pts.length];
+          const next = pts[(near + 1) % pts.length];
+          const dir = next.clone().sub(prev);
+          if (dir.lengthSq() > 1e-6) {
+            const dup = pts[near].clone().add(dir.normalize().multiplyScalar(0.8));
+            pts.splice(near + 1, 0, dup);
+            this.refreshRailPreview();
+            return;
+          }
+        }
+        if (pts.length <= 2) { this.hooks.toast('RAIL NEEDS AT LEAST 2 POINTS'); return; }
+        pts.splice(near, 1);
+        this.refreshRailPreview();
+        return;
+      }
+      // near a segment (not a point) → insert between its endpoints
+      let bestSeg = -1, bestD = 1.4;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const ab = b.clone().sub(a);
+        const t = ab.lengthSq() > 1e-6 ? THREE.MathUtils.clamp(p.clone().sub(a).dot(ab) / ab.lengthSq(), 0, 1) : 0;
+        const d = p.distanceTo(a.clone().add(ab.multiplyScalar(t)));
+        if (d < bestD) { bestD = d; bestSeg = i; }
+      }
+      if (bestSeg >= 0 && pts.length < MAX_RAIL_POINTS) {
+        pts.splice(bestSeg + 1, 0, p);
         this.refreshRailPreview();
         return;
       }
@@ -1847,7 +1885,7 @@ export class StageEditor {
     this.state.stage.railPaths = this.railPaths().filter((r) => r.id !== id);
     this.selectedRailPath = null;
     this.refreshAll();
-    this.hooks.toast('EDITING RAIL — CLICK POINTS · ENTER/RMB DONE · ESC CANCEL');
+    this.hooks.toast('EDITING RAIL — CLICK SEGMENT=INSERT · CLICK PT=DELETE · CTRL+CLICK=DUP · ENTER/RMB DONE · ESC CANCEL');
   }
 
   /** If control point `idx` of `rp` is an endpoint near another path's
@@ -2939,7 +2977,9 @@ export class StageEditor {
     }
     this.state.stage = saved;
     this.state.dirty = false;
-    this.el.count.textContent = `${this.partCount()}/${MAX_STAGE_PARTS} PARTS`;
+    this.lastSaveAt = Date.now();
+    // surface save state — autosave included, so DIRTY/SAVED is always honest
+    this.el.count.textContent = `${this.partCount()}/${MAX_STAGE_PARTS} PARTS · SAVED ${new Date(this.lastSaveAt).toLocaleTimeString()}`;
     if (!quiet) {
       this.hooks.toast(`SAVED "${saved.name}" REV ${saved.revision}`);
       this.refreshValidation();
@@ -3559,6 +3599,9 @@ export class StageEditor {
 
   private viewHistory: { yaw: number; pitch: number; dist: number; t: number[]; ortho: boolean }[] = [];
   private viewHistIdx = -1;
+  /** Named camera bookmarks — 8 slots, persisted per user. */
+  private viewBookmarks = new Map<number, { yaw: number; pitch: number; dist: number; t: number[]; ortho: boolean }>();
+  private lastSaveAt = 0;
 
   private pushViewHistory(): void {
     const s = { yaw: this.camYaw, pitch: this.camPitch, dist: this.camDist, t: this.camTarget.toArray(), ortho: this.ortho };
@@ -3587,6 +3630,29 @@ export class StageEditor {
     this.ortho = on;
     if (on && !this.orthoCam) this.orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 3000);
     this.resize();
+  }
+
+  // ---- camera bookmarks ---------------------------------------------------------
+
+  private setViewBookmark(slot: number): void {
+    this.viewBookmarks.set(slot, {
+      yaw: this.camYaw, pitch: this.camPitch, dist: this.camDist,
+      t: this.camTarget.toArray(), ortho: this.ortho,
+    });
+    try {
+      localStorage.setItem('mb.se.vbmarks', JSON.stringify(Object.fromEntries(this.viewBookmarks)));
+    } catch { /* private mode */ }
+    this.hooks.toast(`VIEW BOOKMARK ${slot} SET`);
+  }
+
+  private recallViewBookmark(slot: number): void {
+    const s = this.viewBookmarks.get(slot);
+    if (!s) { this.hooks.toast(`VIEW BOOKMARK ${slot} EMPTY`); return; }
+    this.pushViewHistory();
+    this.camYaw = s.yaw; this.camPitch = s.pitch; this.camDist = s.dist;
+    this.camTarget.fromArray(s.t);
+    this.toggleOrthoQuiet(s.ortho);
+    this.hooks.toast(`VIEW BOOKMARK ${slot}`);
   }
 
   private setViewPreset(yaw: number, pitch: number): void {
@@ -4086,6 +4152,11 @@ export class StageEditor {
       C('Frame All (Numpad0)', '', () => this.frameAll()),
       C('View: Previous', 'step back through view jumps', () => this.stepViewHistory(-1)),
       C('View: Next', 'step forward through view jumps', () => this.stepViewHistory(1)),
+      // camera bookmarks 1-8
+      ...([1, 2, 3, 4, 5, 6, 7, 8] as const).flatMap((n) => [
+        C(`Camera: Set Bookmark ${n}`, 'save current view', () => this.setViewBookmark(n)),
+        C(`Camera: Recall Bookmark ${n}`, this.viewBookmarks.has(n) ? '' : 'empty', () => this.recallViewBookmark(n)),
+      ]),
       // viewport layers
       C('View: Toggle Grid', 'workspace grid visibility', () => this.toggleViewLayer('grid')),
       C('View: Toggle Bounds Outline', 'build-bounds rectangle', () => this.toggleViewLayer('bounds')),
