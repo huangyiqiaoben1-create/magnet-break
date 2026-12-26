@@ -893,7 +893,24 @@ export class StageEditor {
   private refreshProps(): void {
     this.propEl.innerHTML = '';
     if (!this.state.selected.size) {
-      this.propEl.innerHTML = '<div style="font-size:9px;color:#5f7792;letter-spacing:1px;">NO SELECTION — CLICK OBJECT OR PICK PALETTE ITEM</div>';
+      // no selection → show stage environment controls instead of a dead end
+      const wrap = document.createElement('div');
+      wrap.innerHTML = `
+        <div style="font-size:9px;color:#5f7792;letter-spacing:1px;margin-bottom:6px;">ENVIRONMENT</div>
+        ${(['accent', 'skyTop', 'skyBottom', 'fogColor'] as const).map((f) => {
+          const cur = this.state.stage[f] ?? (f === 'accent' ? 0x2fe6ff : undefined);
+          const hex = cur !== undefined ? '#' + cur.toString(16).padStart(6, '0') : '';
+          const label = f === 'skyTop' ? 'SKY TOP' : f === 'skyBottom' ? 'SKY BOTTOM' : f === 'fogColor' ? 'FOG' : 'ACCENT';
+          return `<label style="font-size:9px;color:#7d93ad;">${label}</label>
+            <input type="color" data-env="${f}" value="${hex || '#2fe6ff'}" style="width:100%;height:26px;background:rgba(10,16,32,.8);border:1px solid rgba(90,120,160,.3);margin:2px 0 6px;cursor:pointer;"/>`;
+        }).join('')}
+        <div style="font-size:9px;color:#5f7792;line-height:1.5;">CLICK OBJECT OR PICK PALETTE ITEM</div>`;
+      this.propEl.appendChild(wrap);
+      wrap.querySelectorAll('input[data-env]').forEach((inp) => {
+        inp.addEventListener('input', () => this.applyEnv(inp as HTMLInputElement));
+        // rebuild level once on release so accent recolours placed parts
+        inp.addEventListener('change', () => { this.rebuildLevel(); this.refreshGhost(); });
+      });
       return;
     }
     const ids = [...this.state.selected];
@@ -969,6 +986,23 @@ export class StageEditor {
       }
     }
     this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+  }
+
+  /** ENVIRONMENT panel: sky/fog/accent recolour, applied live to the editor scene. */
+  private applyEnv(inp: HTMLInputElement): void {
+    const f = inp.dataset.env as 'accent' | 'skyTop' | 'skyBottom' | 'fogColor';
+    const n = parseInt(inp.value.replace('#', ''), 16);
+    if (Number.isNaN(n)) return;
+    if (f === 'accent') this.state.stage.accent = n;
+    else this.state.stage[f] = n;
+    // live-tint the editor backdrop so changes are visible immediately
+    const st = this.state.stage;
+    this.scene.background = new THREE.Color(st.skyTop ?? new THREE.Color(0x071c3c).lerp(new THREE.Color(st.accent), 0.1).getHex());
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.set(st.fogColor ?? new THREE.Color(0x5aa8e0).lerp(new THREE.Color(st.accent), 0.15).getHex());
+    }
+    this.mats = createMaterialLib(st.accent);
+    this.markDirty();
   }
 
   private toggleFlag(flag: 'locked' | 'hidden'): void {

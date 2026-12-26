@@ -5368,6 +5368,32 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
     disposables.push(cup.material as THREE.Material);
   }
 
+  // STAGE CREATOR — south-west block: the workshop where operators build arenas.
+  cityBlock(b, -17, 17, 12, 12, 'E', 'STAGE CREATOR', 'ステージ工房', 0x54e0ff, disposables);
+  // drafting tables with glowing blueprint sheets
+  for (const [tx, tz, ry] of [[-19.5, 15.5, 0.5], [-14.5, 15.5, -0.4]] as const) {
+    b.box(2.6, 0.12, 1.4, tx, 0.95, tz, m.panelDark, { rounded: 0.04 });
+    b.box(0.16, 0.9, 1.3, tx - 1.1, 0.45, tz, m.steel, { rounded: 0.03 });
+    b.box(0.16, 0.9, 1.3, tx + 1.1, 0.45, tz, m.steel, { rounded: 0.03 });
+    const sheet = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.1), new THREE.MeshBasicMaterial({ color: 0x54e0ff, transparent: true, opacity: 0.55, toneMapped: false, side: THREE.DoubleSide }));
+    sheet.position.set(tx, 1.15, tz);
+    sheet.rotation.set(-Math.PI / 2.6, ry, 0);
+    b.root.add(sheet);
+    disposables.push(sheet.material as THREE.Material);
+  }
+  // parts shelf + miniature arena mock on the back wall
+  for (let i = 0; i < 3; i++) {
+    b.box(0.5, 2.0, 3.6, -22.3, 1.0, 14.6 + i * 2.4, m.steel, { rounded: 0.04 });
+    b.glowStrip(-22.0, 1.5, 14.6 + i * 2.4, 0.06, 1.5, 3.2);
+  }
+  const mock = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 2.6), new THREE.MeshBasicMaterial({ color: 0x54e0ff, transparent: true, opacity: 0.4, toneMapped: false }));
+  mock.position.set(-14.5, 1.5, 20.5);
+  b.root.add(mock);
+  disposables.push(mock.material as THREE.Material);
+  b.box(2.6, 0.5, 2.6, -14.5, 1.25, 20.5, m.panelDark, { rounded: 0.05, collide: false });
+  const workshopBoard = b.sign('STAGE CREATOR', 'BUILD · TEST · PUBLISH', -17, 4.1, 11.2, 6.5, 1.1, 0, 0x54e0ff);
+  workshopBoard.userData.mbDynamic = true;
+
   // WILDSHIFT GATE — south edge arch with a living portal.
   {
     const gz = 40;
@@ -5393,6 +5419,60 @@ const buildCityCore = (b: MapBuilder, disposables: (THREE.Material | THREE.Textu
     disposables.push(portalMat);
     b.sign('WILDSHIFT', 'VAELORA', 0, 11.4, gz - 1.2, 8, 1.6, Math.PI, trim);
     void trim;
+  }
+
+  // ---- building exteriors: silhouette cues so each block reads at a glance --
+  {
+    const propMat = (c: number): THREE.MeshBasicMaterial => {
+      const mm = new THREE.MeshBasicMaterial({ color: c, toneMapped: false });
+      disposables.push(mm);
+      return mm;
+    };
+    const add = (geo: THREE.BufferGeometry, c: number, x: number, y: number, z: number, ry = 0): THREE.Mesh => {
+      const mesh = new THREE.Mesh(geo, propMat(c));
+      mesh.position.set(x, y, z);
+      mesh.rotation.y = ry;
+      b.root.add(mesh);
+      return mesh;
+    };
+    // MAGNET SHOP — striped awning + hanging blade sign over the east door
+    for (let i = 0; i < 5; i++) {
+      add(new THREE.BoxGeometry(1.7, 0.1, 2.6), i % 2 ? 0x54e0ff : 0xf2f6ff, -17.6, 4.6 - i * 0.02, -26.2 + i * 2.2);
+    }
+    b.box(0.5, 2.6, 1.4, -17.2, 3.6, -31.5, m.panelDark, { rounded: 0.06, collide: false });
+    b.glowStrip(-17.2, 3.6, -31.5, 0.56, 2.2, 0.1);
+    // ONLINE LOBBY — antenna mast + uplink dish on the roof
+    b.cyl(0.12, 0.2, 6.5, 26, 8.6, -27, m.steel, 8);
+    add(new THREE.SphereGeometry(1.1, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), 0xb46bff, 26, 9.6, -27).rotation.x = -Math.PI / 3;
+    add(new THREE.OctahedronGeometry(0.5), 0xe0b3ff, 26, 12.2, -27);
+    // ZERO CURRENT OPS — radar dish sweeping the west sky
+    b.cyl(0.15, 0.25, 2.2, -34, 6.6, 4, m.steel, 8);
+    add(new THREE.SphereGeometry(1.6, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2.4), 0xff4d8d, -34, 7.8, 4).rotation.x = -Math.PI / 2.6;
+    add(new THREE.BoxGeometry(3.2, 0.12, 0.12), 0xff8db4, -34, 7.6, 4);
+    // TRAINING FACILITY — bullseye target on the south face + boom barrier
+    for (const [r, c] of [[1.7, 0xf2f6ff], [1.2, 0x4dffa8], [0.7, 0xf2f6ff], [0.35, 0xff4d5e]] as const) {
+      add(new THREE.CylinderGeometry(r, r, 0.12, 24), c, 34, 3.4, 11.2).rotation.x = Math.PI / 2;
+    }
+    b.box(0.18, 0.18, 4.5, 30.2, 1.0, 13.4, m.steel, { rounded: 0.04 });
+    b.box(0.5, 0.7, 0.5, 30.2, 0.35, 13.4, m.panelDark, { rounded: 0.04 });
+    add(new THREE.BoxGeometry(1.6, 0.28, 0.1), 0xffd27a, 30.2, 1.05, 11.6);
+    // STYLE STUDIO — giant clothes hanger silhouette on the roof
+    add(new THREE.TorusGeometry(2.2, 0.22, 8, 24, Math.PI), 0xff8ad8, 0, 7.2, -38);
+    b.cyl(0.1, 0.1, 1.6, 0, 6.6, -38, m.steel, 6);
+    add(new THREE.ConeGeometry(0.28, 0.8, 10), 0xff8ad8, 0, 5.4, -38).rotation.x = Math.PI;
+    // CAREER CENTER — columned portico on the west face (bank read)
+    for (let i = 0; i < 4; i++) {
+      b.cyl(0.32, 0.4, 4.4, 10.6, 2.2, 14.6 + i * 1.7, m.panelLight, 10);
+      b.staticCyl(10.6, 2.2, 14.6 + i * 1.7, 2.2, 0.36);
+    }
+    b.box(0.9, 0.5, 7.6, 10.6, 4.85, 17, m.panelDark, { rounded: 0.05, collide: false });
+    b.glowStrip(10.6, 4.5, 17, 0.96, 0.08, 6.8);
+    // STAGE CREATOR — giant pencil monument out front
+    b.cyl(0.35, 0.35, 7.5, -13.2, 3.75, 26.5, m.steel, 6);
+    add(new THREE.CylinderGeometry(0.55, 0.55, 5.5, 6), 0xffd27a, -13.2, 9.6, 26.5).rotation.z = Math.PI / 2.4;
+    add(new THREE.ConeGeometry(0.55, 1.1, 6), 0xf2e3c2, -16.0, 11.2, 26.5).rotation.z = -Math.PI / 2.4;
+    add(new THREE.ConeGeometry(0.55, 1.1, 6), 0x333a44, -10.6, 8.2, 26.5).rotation.z = Math.PI / 2.4;
+    b.glowStrip(-13.2, 7.6, 26.5, 0.5, 0.4, 0.5);
   }
 
   // ---- terminals (positions from shared/city.ts) --------------------------

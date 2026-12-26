@@ -71,10 +71,10 @@ export function buildCustomStage(
     sunDir: [-0.4, 0.84, 0.36],
     ambientColor: 0x6fa8d8,
     sunColor: 0xfff0d8,
-    fogColor: new THREE.Color(0x5aa8e0).lerp(new THREE.Color(accent), 0.15).getHex(),
+    fogColor: stage.fogColor ?? new THREE.Color(0x5aa8e0).lerp(new THREE.Color(accent), 0.15).getHex(),
     fogDensity: 0.0048,
-    skyTop: new THREE.Color(0x071c3c).lerp(new THREE.Color(accent), 0.1).getHex(),
-    skyBottom: new THREE.Color(0x9fe2ff).lerp(new THREE.Color(accent), 0.15).getHex(),
+    skyTop: stage.skyTop ?? new THREE.Color(0x071c3c).lerp(new THREE.Color(accent), 0.1).getHex(),
+    skyBottom: stage.skyBottom ?? new THREE.Color(0x9fe2ff).lerp(new THREE.Color(accent), 0.15).getHex(),
     killY: stage.floorY - 14,
   };
   const b = new MapBuilder(scene as unknown as THREE.Scene, physics, theme, 1, 1);

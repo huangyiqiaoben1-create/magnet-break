@@ -90,6 +90,10 @@ export interface CustomStageDefinition {
   floorY: number;
   /** Accent colour used for sky/lighting (hex int). */
   accent: number;
+  /** Optional sky/fog overrides (hex ints) — fall back to accent-derived tones. */
+  skyTop?: number;
+  skyBottom?: number;
+  fogColor?: number;
   /** Optional theme preset id (uses official atmosphere). */
   theme?: string;
   /** Modes this stage supports (subset of OnlineModeId/ModeId). */
@@ -218,6 +222,9 @@ export function parseStage(raw: unknown): CustomStageDefinition | null {
     modes,
     placements,
   };
+  if (isNum(s.skyTop)) stage.skyTop = s.skyTop;
+  if (isNum(s.skyBottom)) stage.skyBottom = s.skyBottom;
+  if (isNum(s.fogColor)) stage.fogColor = s.fogColor;
   if (typeof s.theme === 'string' && s.theme.length <= 32) stage.theme = s.theme;
   if (typeof s.thumbnail === 'string' && s.thumbnail.startsWith('data:image/jpeg')) stage.thumbnail = s.thumbnail.slice(0, 400_000);
   if (typeof s.checksum === 'string') stage.checksum = s.checksum;

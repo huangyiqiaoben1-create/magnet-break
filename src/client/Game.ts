@@ -1306,6 +1306,18 @@ export class Game implements UIActions {
     return !!this.stageTestStage && this.mode === 'match' && !this.remoteMatch;
   }
 
+  /** CITYCORE → STAGE CREATOR: leave the city match and open the arena editor. */
+  private startCityStageCreator(): void {
+    this.cityOverlay = null;
+    const stage = this.stageTestStage;
+    this.stageTestStage = null;
+    this.ui.hide();
+    this.destroyMatch();
+    this.mode = 'menu';
+    document.body.classList.remove('in-match');
+    this.openStageEditor(stage ?? null);
+  }
+
   /** Pause-menu action: abandon the test match and reopen the editor on the same stage. */
   onBackToStageEditor(): void {
     const stage = this.stageTestStage;
@@ -1503,6 +1515,9 @@ export class Game implements UIActions {
       case 'wilds':
         this.cityOverlay = null;
         this.onWildshiftLaunch();
+        break;
+      case 'stage':
+        this.startCityStageCreator();
         break;
       default:
         break;

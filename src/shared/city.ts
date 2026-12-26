@@ -14,7 +14,8 @@ export type CityActionId =
   | 'wilds'
   | 'train'
   | 'style'
-  | 'career';
+  | 'career'
+  | 'stage';
 
 export interface CitySpot {
   id: CityActionId;
@@ -36,6 +37,7 @@ export const CITY_SPOTS: CitySpot[] = [
   { id: 'style', x: 0, z: -30.2, label: 'STYLE STUDIO', color: 0xff8ad8 },
   { id: 'wilds', x: 0, z: 31, label: 'WILDSHIFT GATE', color: 0x7dff6a },
   { id: 'career', x: 12.4, z: 17, label: 'CAREER CENTER', color: 0xffd27a },
+  { id: 'stage', x: -14.5, z: 17, label: 'STAGE CREATOR', color: 0x54e0ff },
 ];
 
 export interface CityNpcDef {
@@ -131,4 +133,5 @@ export const CITY_ACTION_HINTS: Record<CityActionId, { en: string; ja: string }>
   train: { en: 'Training facility — warm up before you deploy.', ja: 'トレーニング施設——出撃前のウォームアップに。' },
   style: { en: 'Style studio — recolour your operator and save the look.', ja: 'スタイルスタジオ——オペレーターのカラーを変えて保存。' },
   career: { en: 'Career terminal — contracts, trophies and service record.', ja: 'キャリア端末——コントラクト、トロフィー、サービス記録。' },
+  stage: { en: 'Stage Creator workshop — design, test and publish your own arena.', ja: 'ステージクリエイター工房——オリジナルアリーナを制作・テスト・公開。' },
 };
