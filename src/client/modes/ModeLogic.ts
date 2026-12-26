@@ -2193,11 +2193,6 @@ class BattleroyaleMode implements ModeRuntime {
   constructor(host: ModeHost) {
     this.host = host;
     const pts = host.mapResult.dropPoints ?? [];
-    // human drop indices mirror the seat order every client sees (host=0, guests=seat idx,
-    // bots trail behind all humans)
-    let humanIdx = 0;
-    let botIdx = 0;
-    const humans = host.players.filter((p) => !p.isBot).length;
     this.totalPlayers = host.players.length;
     this.placeCounter = host.players.length;
     const bounds = host.mapResult.bounds;
@@ -2215,25 +2210,39 @@ class BattleroyaleMode implements ModeRuntime {
     this.chestCd = chests.map(() => 0);
     host.scene.add(this.pingGroup);
 
-    // TEAM ROYALE: each squad deploys toward its own half so rail lines exit
-    // toward home territory instead of crossing the whole island.
+    // Drop assignment is fully random — no seat/team priority. Humans and CPU
+    // draw from the same shuffled deck (without replacement) so nobody clusters.
     const allIdx = pts.map((_, i) => i);
+    const shuffle = (arr: number[]): number[] => {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const t = arr[i];
+        arr[i] = arr[j];
+        arr[j] = t;
+      }
+      return arr;
+    };
     const northIdx: number[] = [];
     const southIdx: number[] = [];
     pts.forEach((pt, i) => (pt.pos[2] < this.zone.cz ? northIdx : southIdx).push(i));
-    const teamPools: [number[], number[]] = [northIdx.length ? northIdx : allIdx, southIdx.length ? southIdx : allIdx];
+    // TEAM ROYALE: each squad deploys toward its own half (shuffled within the half).
+    const teamPools: [number[], number[]] = [
+      northIdx.length ? shuffle(northIdx) : shuffle([...allIdx]),
+      southIdx.length ? shuffle(southIdx) : shuffle([...allIdx]),
+    ];
     const poolCursor: [number, number] = [0, 0];
+    const ffaOrder = shuffle([...allIdx]);
+    let ffaCursor = 0;
 
     for (const p of host.players) {
       let idx: number;
       if (host.brTeams === true) {
         const pool = teamPools[p.team === 1 ? 1 : 0];
-        idx = pool[poolCursor[p.team === 1 ? 1 : 0]++ % pool.length];
+        idx = pool.length ? pool[poolCursor[p.team === 1 ? 1 : 0]++ % pool.length] : 0;
       } else {
-        if (p.isBot) idx = humans + botIdx++;
-        else idx = humanIdx++;
-        idx = idx % Math.max(1, pts.length);
+        idx = ffaOrder.length ? ffaOrder[ffaCursor++ % ffaOrder.length] : 0;
       }
+      idx = idx % Math.max(1, pts.length);
       const pt = pts[idx % Math.max(1, pts.length)];
       if (!pt) continue;
       p.battleDrop = idx % Math.max(1, pts.length);
@@ -2283,14 +2292,20 @@ class BattleroyaleMode implements ModeRuntime {
   onLateJoin(p: Player): void {
     const pts = this.host.mapResult.dropPoints ?? [];
     if (!pts.length) return;
+    // Prefer drop points nobody has claimed yet (battleDrop >= 0 = in use).
+    const used = new Set<number>();
+    for (const q of this.host.players) if (q.battleDrop >= 0) used.add(q.battleDrop);
+    const free = pts.map((_, i) => i).filter((i) => !used.has(i));
+    const pickFrom = (cands: number[]): number =>
+      cands.length ? cands[Math.floor(Math.random() * cands.length)] : Math.floor(Math.random() * pts.length);
     let idx: number;
     if (this.host.brTeams === true) {
       // team royale drop-ins land toward their own half
-      const pool = pts.map((pt, i) => ({ pt, i })).filter(({ pt }) => (pt.pos[2] < this.zone.cz) === (p.team !== 1));
-      const pick = pool.length ? pool[Math.floor(Math.random() * pool.length)] : { i: Math.floor(Math.random() * pts.length) };
-      idx = pick.i;
+      const half = (i: number) => (pts[i].pos[2] < this.zone.cz) === (p.team !== 1);
+      const pool = free.filter(half);
+      idx = pickFrom(pool.length ? pool : free);
     } else {
-      idx = Math.floor(Math.random() * pts.length);
+      idx = pickFrom(free);
     }
     const pt = pts[idx];
     p.battleDrop = idx;
