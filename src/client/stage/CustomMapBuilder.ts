@@ -24,6 +24,9 @@ import { createRailPathVisual } from './RailPathVisuals';
 export interface CustomBuildOutput {
   result: MapBuildResult;
   builder: MapBuilder;
+  /** perObject mode only: placement id → its scene subtree, so the editor can
+   *  move/rotate/scale a single object without rebuilding the whole stage. */
+  objectGroups?: Map<string, THREE.Object3D>;
   dispose(): void;
 }
 
@@ -67,6 +70,7 @@ export function buildCustomStage(
   stage: CustomStageDefinition,
   scene: THREE.Scene,
   physics: PhysicsWorld,
+  opts?: { perObject?: boolean },
 ): CustomBuildOutput {
   const accent = stage.accent;
   const theme: MapTheme = {
@@ -113,6 +117,8 @@ export function buildCustomStage(
   const teamOf = (v: unknown, fallback: Team | 'any'): Team | 'any' =>
     v === 'amber' || v === 1 || v === '1' ? 1 : v === 'cyan' || v === 0 || v === '0' ? 0 : fallback;
 
+  const objectGroups = opts?.perObject ? new Map<string, THREE.Object3D>() : undefined;
+
   for (const pl of stage.placements) {
     if (pl.hidden || pl.prefab === '__group__') continue;
     const def = prefabById(pl.prefab);
@@ -130,26 +136,53 @@ export function buildCustomStage(
         g.position.set(pl.pos[0], pl.pos[1], pl.pos[2]);
         g.rotation.y = pl.rotY;
         g.scale.set(pl.scale[0], pl.scale[1], pl.scale[2]);
-        g.updateMatrixWorld(true);
-        for (const child of [...g.children]) {
-          const mesh = child as THREE.Mesh;
-          const isLine = (mesh as unknown as THREE.LineSegments).isLineSegments === true;
-          if (!mesh.isMesh && !isLine) continue;
-          const baked = mesh.clone();
-          baked.geometry = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
-          baked.position.set(0, 0, 0);
-          baked.rotation.set(0, 0, 0);
-          baked.scale.set(1, 1, 1);
-          baked.userData.mbStatic = true;
-          baked.userData.sePlacementId = pl.id;
-          if (pl.color !== undefined && mesh.isMesh) {
-            const src = (baked as THREE.Mesh).material as THREE.Material;
-            const tinted = src.clone();
-            if ('color' in tinted) (tinted as THREE.MeshStandardMaterial).color.setHex(pl.color);
-            if ('emissive' in tinted) (tinted as THREE.MeshStandardMaterial).emissive.setHex(pl.color);
-            baked.material = tinted;
+        if (opts?.perObject) {
+          // editor mode: keep the placement as a live scene subtree so a
+          // transform only touches this group's matrix — no re-bake, no
+          // geometry clones, no full-stage rebuild per mousemove.
+          g.userData.sePlacementId = pl.id;
+          g.traverse((o) => {
+            const mesh = o as THREE.Mesh;
+            const isLine = (mesh as unknown as THREE.LineSegments).isLineSegments === true;
+            if (!mesh.isMesh && !isLine) return;
+            mesh.userData.mbStatic = true;
+            mesh.userData.sePlacementId = pl.id;
+            if (pl.color !== undefined && mesh.isMesh) {
+              const src = (mesh as THREE.Mesh).material as THREE.Material;
+              const tinted = src.clone();
+              // clone() inherits userData — the copy is per-placement, so it
+              // must NOT carry the shared-library tag (else it leaks)
+              delete (tinted.userData as { mbShared?: boolean }).mbShared;
+              if ('color' in tinted) (tinted as THREE.MeshStandardMaterial).color.setHex(pl.color);
+              if ('emissive' in tinted) (tinted as THREE.MeshStandardMaterial).emissive.setHex(pl.color);
+              (mesh as THREE.Mesh).material = tinted;
+            }
+          });
+          b.root.add(g);
+          objectGroups?.set(pl.id, g);
+        } else {
+          g.updateMatrixWorld(true);
+          for (const child of [...g.children]) {
+            const mesh = child as THREE.Mesh;
+            const isLine = (mesh as unknown as THREE.LineSegments).isLineSegments === true;
+            if (!mesh.isMesh && !isLine) continue;
+            const baked = mesh.clone();
+            baked.geometry = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
+            baked.position.set(0, 0, 0);
+            baked.rotation.set(0, 0, 0);
+            baked.scale.set(1, 1, 1);
+            baked.userData.mbStatic = true;
+            baked.userData.sePlacementId = pl.id;
+            if (pl.color !== undefined && mesh.isMesh) {
+              const src = (baked as THREE.Mesh).material as THREE.Material;
+              const tinted = src.clone();
+              delete (tinted.userData as { mbShared?: boolean }).mbShared;
+              if ('color' in tinted) (tinted as THREE.MeshStandardMaterial).color.setHex(pl.color);
+              if ('emissive' in tinted) (tinted as THREE.MeshStandardMaterial).emissive.setHex(pl.color);
+              baked.material = tinted;
+            }
+            b.root.add(baked);
           }
-          b.root.add(baked);
         }
       }
     }
@@ -157,17 +190,7 @@ export function buildCustomStage(
     // ---- static colliders ----
     // physics may still be initialising (editor opens before Rapier is up) —
     // skip colliders rather than throw and abort the whole stage build
-    if (def.colliders && physics.isReady) {
-      for (const col of def.colliders(pl)) {
-        if (col.kind === 'box') {
-          const w = xformBox(pl, col.c, col.h, col.rotY ?? 0);
-          physics.addStaticBox(w.c[0], w.c[1], w.c[2], w.h[0], w.h[1], w.h[2], w.ry);
-        } else {
-          const c = xform(pl, col.c);
-          physics.addStaticCylinder(c[0], c[1], c[2], col.halfH * pl.scale[1], col.r * Math.max(pl.scale[0], pl.scale[2]));
-        }
-      }
-    }
+    addPlacementColliders(pl, physics);
 
     // ---- gameplay contributions ----
     if (def.gameplay) {
@@ -359,6 +382,42 @@ export function buildCustomStage(
   return {
     result,
     builder: b,
+    objectGroups,
     dispose: () => b.dispose(),
   };
+}
+
+// -- collider-only rebuild (editor live transforms) ------------------------------
+
+/** Add one placement's static colliders. No-op while Rapier is still init. */
+function addPlacementColliders(
+  pl: CustomStageDefinition['placements'][number],
+  physics: PhysicsWorld,
+): void {
+  if (!physics.isReady) return;
+  const def = prefabById(pl.prefab);
+  if (!def?.colliders) return;
+  for (const col of def.colliders(pl)) {
+    if (col.kind === 'box') {
+      const w = xformBox(pl, col.c, col.h, col.rotY ?? 0);
+      physics.addStaticBox(w.c[0], w.c[1], w.c[2], w.h[0], w.h[1], w.h[2], w.ry);
+    } else {
+      const c = xform(pl, col.c);
+      physics.addStaticCylinder(c[0], c[1], c[2], col.halfH * pl.scale[1], col.r * Math.max(pl.scale[0], pl.scale[2]));
+    }
+  }
+}
+
+/** Rebuild ONLY the static colliders for a stage — used by the editor after a
+ *  transform commits so visuals never need a full rebuild. */
+export function buildStageColliders(
+  stage: CustomStageDefinition,
+  physics: PhysicsWorld,
+): void {
+  if (!physics.isReady) return;
+  physics.clearLevel();
+  for (const pl of stage.placements) {
+    if (pl.hidden || pl.prefab === '__group__') continue;
+    addPlacementColliders(pl, physics);
+  }
 }

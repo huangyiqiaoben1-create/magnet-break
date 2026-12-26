@@ -259,7 +259,7 @@ export const createMaterialLib = (accentColor: number): MaterialLib => {
     toneMapped: false,
   });
 
-  return {
+  const lib: MaterialLib = {
     panel,
     panelDark,
     panelLight,
@@ -286,4 +286,10 @@ export const createMaterialLib = (accentColor: number): MaterialLib => {
       roughTex.dispose();
     },
   };
+  // shared-library materials are reused across every placement — tag them so
+  // level rebuilds never dispose materials they don't own
+  for (const m of [panel, panelDark, panelLight, steel, darkMetal, accent, accentSoft, glass, hazard, rubber, white, gold, hologram]) {
+    m.userData.mbShared = true;
+  }
+  return lib;
 };

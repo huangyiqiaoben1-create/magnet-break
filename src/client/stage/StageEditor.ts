@@ -14,7 +14,7 @@ import { MAX_RAIL_PATHS, MAX_RAIL_POINTS, MAX_STAGE_PARTS, RAIL_TYPES, newPlacem
 import { sampleRailPath, railPathPointAt } from '../../shared/railPath';
 import { createRailPathVisual } from './RailPathVisuals';
 import { PREFABS, PREFAB_MAP, prefabsByCategory, sanitizeParams, type PrefabDef } from './prefabs';
-import { buildCustomStage, setPendingCustomStage } from './CustomMapBuilder';
+import { buildCustomStage, buildStageColliders, setPendingCustomStage } from './CustomMapBuilder';
 import { StageStore } from './StageStore';
 import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { createMaterialLib, type MaterialLib } from '../rendering/Materials';
@@ -32,9 +32,26 @@ export interface StageEditorHooks {
   toast(msg: string): void;
 }
 
-interface EditSnapshot {
+/** Editable stage fields covered by undo — everything the author can change
+ *  in the editor. Identity/provenance/derived fields (id, revision,
+ *  checksum, thumbnail, validation, origin) intentionally stay live. */
+interface StageUndoData {
+  name: string;
+  description: string;
+  bounds: CustomStageDefinition['bounds'];
+  floorY: number;
+  accent: number;
+  skyTop?: number;
+  skyBottom?: number;
+  fogColor?: number;
+  theme?: string;
+  modes: string[];
   placements: CustomStagePlacement[];
   railPaths: RailPathDef[];
+}
+
+interface EditSnapshot {
+  stage: StageUndoData;
 }
 
 interface EditState {
@@ -54,7 +71,7 @@ interface TransformModal {
   positions: Map<string, [number, number, number]>;
   rots: Map<string, number>;
   scales: Map<string, [number, number, number]>;
-  axis: 'x' | 'y' | 'z' | null;
+  axis: 'x' | 'y' | 'z' | 'xy' | 'xz' | 'yz' | null;
   grab: THREE.Vector3 | null;
   startX: number;
   startY: number;
@@ -145,6 +162,12 @@ export class StageEditor {
   private uiRoot: HTMLElement;
   private physics = new PhysicsWorld();
   private levelRoot = new THREE.Group();
+  /** placement id → live scene subtree (perObject build). Transforms update
+   *  these matrices directly instead of rebuilding the whole stage. */
+  private placementGroups = new Map<string, THREE.Object3D>();
+  /** Set when transform data changed but colliders haven't been rebuilt yet —
+   *  flushed once on drag/modal end via syncPhysics(). */
+  private physicsDirty = false;
   private hooks: StageEditorHooks;
   private state!: EditState;
   private mats: MaterialLib = createMaterialLib(0x2fe6ff);
@@ -155,9 +178,13 @@ export class StageEditor {
   // autosave
   private autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   private saving = false;
+  private validationTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastValidationSig = '';
+  private envUndoSnap: EditSnapshot | null = null;
+  private nameUndoSnap: EditSnapshot | null = null;
   /** Serializes saves — a manual SAVE landing mid-autosave must not race
    *  IndexedDB writes (last-writer-wins could drop the newer revision). */
-  private saveChain: Promise<void> = Promise.resolve();
+  private saveChain: Promise<boolean> = Promise.resolve(true);
 
   // camera rig
   private camTarget = new THREE.Vector3(0, 1, 0);
@@ -374,9 +401,13 @@ export class StageEditor {
     this.buildSnapBar(root.querySelector('.se-snapbar') as HTMLElement);
     this.buildViewGizmo(root.querySelector('.se-viewgizmo') as HTMLElement);
     root.querySelector('.se-edit')!.addEventListener('click', () => this.openPalette());
+    this.el.name.addEventListener('focus', () => { this.nameUndoSnap = this.takeSnapshot(); });
     this.el.name.addEventListener('input', () => {
       this.state.stage.name = (this.el.name as HTMLInputElement).value || 'UNTITLED STAGE';
       this.markDirty();
+    });
+    this.el.name.addEventListener('change', () => {
+      if (this.nameUndoSnap) { this.pushUndoBase(this.nameUndoSnap); this.nameUndoSnap = null; }
     });
     root.querySelector('.se-net')!.addEventListener('click', () => this.hooks.onNetwork?.());
     root.querySelector('.se-test')!.addEventListener('click', () => this.testPlay());
@@ -542,17 +573,25 @@ export class StageEditor {
   /** Rebuild physics colliders + static meshes for current placements. */
   private rebuildLevel(): void {
     this.physics.clearLevel();
-    // dispose old level geometries then clear the isolated level group
+    // dispose old level resources: geometries are always per-build clones,
+    // materials only when they aren't shared MaterialLib instances
     this.levelRoot.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (m.isMesh || (m as unknown as THREE.LineSegments).isLineSegments) m.geometry?.dispose?.();
+      const isGeo = m.isMesh || (m as unknown as THREE.LineSegments).isLineSegments;
+      if (!isGeo) return;
+      m.geometry?.dispose?.();
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        if (mat && !(mat.userData as { mbShared?: boolean })?.mbShared) mat.dispose();
+      }
     });
     this.levelRoot.clear();
     this.setupEnvironment();
     // buildCustomStage adds its MapBuilder root inside levelRoot; we do NOT
     // call builder.dispose() because that would wipe the physics colliders
     // the validator raycasts against.
-    buildCustomStage(this.state.stage, this.levelRoot as unknown as THREE.Scene, this.physics);
+    const out = buildCustomStage(this.state.stage, this.levelRoot as unknown as THREE.Scene, this.physics, { perObject: true });
+    this.placementGroups = out.objectGroups ?? new Map();
     this.addSkipVisualProxies();
     // Rapier only registers fresh colliders in the broad-phase after a step —
     // without this every raycast (groundHit/validator) misses and clicks
@@ -569,26 +608,59 @@ export class StageEditor {
       const def = PREFAB_MAP.get(pl.prefab);
       if (!def?.skipVisual) continue;
       const [w, h, d] = def.size;
+      // grouped like real placements so live transforms move the proxy too —
+      // geometry stays unscaled, the group carries pos/rotY/scale
+      const grp = new THREE.Group();
+      grp.userData.sePlacementId = pl.id;
       const proxy = new THREE.Mesh(
-        new THREE.BoxGeometry(w * pl.scale[0], h * pl.scale[1], d * pl.scale[2]),
+        new THREE.BoxGeometry(w, h, d),
         new THREE.MeshBasicMaterial({
           color: pl.color ?? 0x8fb8ff, transparent: true, opacity: 0.3,
           depthWrite: false, side: THREE.DoubleSide,
         }),
       );
-      proxy.position.set(pl.pos[0], pl.pos[1] + (h * pl.scale[1]) / 2, pl.pos[2]);
-      proxy.rotation.y = pl.rotY;
+      proxy.position.y = h / 2;
       proxy.userData.sePlacementId = pl.id;
-      this.levelRoot.add(proxy);
       const edges = new THREE.LineSegments(
         new THREE.EdgesGeometry(proxy.geometry),
         new THREE.LineBasicMaterial({ color: pl.color ?? 0x8fb8ff, transparent: true, opacity: 0.9 }),
       );
-      edges.position.copy(proxy.position);
-      edges.rotation.y = pl.rotY;
+      edges.position.y = h / 2;
       edges.userData.sePlacementId = pl.id;
-      this.levelRoot.add(edges);
+      grp.add(proxy, edges);
+      this.levelRoot.add(grp);
+      this.placementGroups.set(pl.id, grp);
+      this.syncPlacementVisual(pl);
     }
+  }
+
+  /** Push a placement's data transform into its live scene subtree — the
+   *  cheap per-object update used by every drag/modal instead of
+   *  rebuildLevel(). Missing group (skipVisual/hidden edge cases) is a no-op. */
+  private syncPlacementVisual(pl: CustomStagePlacement): void {
+    const g = this.placementGroups.get(pl.id);
+    if (!g) return;
+    g.position.set(pl.pos[0], pl.pos[1], pl.pos[2]);
+    g.rotation.set(0, pl.rotY, 0);
+    g.scale.set(pl.scale[0], pl.scale[1], pl.scale[2]);
+  }
+
+  /** Rebuild ONLY physics colliders after committed transforms — visuals are
+   *  already correct via syncPlacementVisual, so no geometry work happens. */
+  private syncPhysics(): void {
+    buildStageColliders(this.state.stage, this.physics);
+    this.physicsDirty = false;
+  }
+
+  /** Mark that placement data changed; colliders refresh once on commit. */
+  private touchPhysics(): void {
+    this.physicsDirty = true;
+  }
+
+  /** Flush pending collider rebuild — call on drag end / modal confirm /
+   *  key release, never per mousemove. */
+  private flushPhysics(): void {
+    if (this.physicsDirty) this.syncPhysics();
   }
 
   /** Environment colours resolved with the same fallbacks CustomMapBuilder
@@ -875,24 +947,33 @@ export class StageEditor {
         np[0] = Math.min(b.maxX + 6, Math.max(b.minX - 6, np[0]));
         np[2] = Math.min(b.maxZ + 6, Math.max(b.minZ - 6, np[2]));
         pl.pos = np;
+        this.syncPlacementVisual(pl);
       }
-      this.rebuildLevel();
+      this.touchPhysics();
       this.refreshSelection();
       this.markDirty();
     } else if (this.drag.kind === 'rotate' && this.drag.baseRot) {
       const a = this.angleSnap((x - this.drag.startX) * 0.012, e.shiftKey);
       for (const [id, base] of this.drag.baseRot) {
         const pl = this.findPlacement(id);
-        if (pl && !pl.locked) pl.rotY = base + a;
+        if (pl && !pl.locked) {
+          pl.rotY = base + a;
+          this.syncPlacementVisual(pl);
+        }
       }
-      this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+      this.touchPhysics();
+      this.refreshSelection(); this.markDirty();
     } else if (this.drag.kind === 'scale' && this.drag.baseScale) {
       const f = Math.min(20, Math.max(0.05, 1 + (this.drag.startY - y) * (e.shiftKey ? 0.002 : 0.008)));
       for (const [id, base] of this.drag.baseScale) {
         const pl = this.findPlacement(id);
-        if (pl && !pl.locked) pl.scale = base.map((s) => Math.min(20, Math.max(0.05, s * f))) as [number, number, number];
+        if (pl && !pl.locked) {
+          pl.scale = base.map((s) => Math.min(20, Math.max(0.05, s * f))) as [number, number, number];
+          this.syncPlacementVisual(pl);
+        }
       }
-      this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+      this.touchPhysics();
+      this.refreshSelection(); this.markDirty();
     } else if (this.drag.kind === 'railpoint') {
       const rp = this.state.stage.railPaths?.find((r) => r.id === this.drag!.railPathId);
       if (!rp || this.drag.railPointIdx === undefined || this.drag.railPointIdx >= rp.points.length) return;
@@ -992,7 +1073,10 @@ export class StageEditor {
       if (this.drag.moved) { this.refreshRailHandles(); this.refreshProps(); }
     }
     if (this.drag?.marquee) this.drag.marquee.el.remove();
+    const hadDrag = !!this.drag;
     this.drag = null;
+    if (hadDrag) this.refreshSelection(); // deferred props/outliner refresh
+    this.flushPhysics();
   };
 
   private onWheel = (e: WheelEvent): void => {
@@ -1001,8 +1085,10 @@ export class StageEditor {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    const tag = (e.target as HTMLElement)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    const el = e.target as HTMLElement;
+    const tag = el?.tagName;
+    // never fire editor shortcuts while typing in a field, select or modal input
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
     const k = e.key.toLowerCase();
     this.keys.add(k);
     // key-repeat would spam one-shot ops (hide → undo flood, select-all flicker)
@@ -1090,7 +1176,7 @@ export class StageEditor {
     if (k === ']') this.scaleSelected(1.1);
     if (k === 'f') this.focusSelected();
   };
-  private onKeyUp = (e: KeyboardEvent): void => { this.keys.delete(e.key.toLowerCase()); };
+  private onKeyUp = (e: KeyboardEvent): void => { this.keys.delete(e.key.toLowerCase()); if (this.keys.size === 0) this.flushPhysics(); };
 
   private bindInput(): void {
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
@@ -1100,7 +1186,15 @@ export class StageEditor {
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    // interrupted gestures must never leave a stuck drag/transform state
+    window.addEventListener('pointercancel', this.onPointerCancel);
+    window.addEventListener('blur', this.onPointerCancel);
   }
+
+  private onPointerCancel = (): void => {
+    if (this.drag) { this.drag = null; this.flushPhysics(); }
+    if (this.modal) this.cancelModal();
+  };
 
   private groundHit(e: PointerEvent | MouseEvent): { point: THREE.Vector3; dist: number; snapped: boolean } | null {
     const rect = this.canvas.getBoundingClientRect();
@@ -1314,9 +1408,10 @@ export class StageEditor {
       if (pl && !pl.locked) {
         pl.pos[0] = q(pl.pos[0] + d.x);
         pl.pos[2] = q(pl.pos[2] + d.z);
+        this.syncPlacementVisual(pl);
       }
     }
-    this.rebuildLevel();
+    this.touchPhysics();
     this.refreshSelection();
     this.markDirty();
   }
@@ -1325,9 +1420,13 @@ export class StageEditor {
     if (recordUndo) this.pushUndo();
     for (const id of this.expandGroupIds(this.state.selected)) {
       const pl = this.findPlacement(id);
-      if (pl && !pl.locked) pl.rotY = Math.round((pl.rotY + a) * 1000) / 1000;
+      if (pl && !pl.locked) {
+        pl.rotY = Math.round((pl.rotY + a) * 1000) / 1000;
+        this.syncPlacementVisual(pl);
+      }
     }
-    this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+    this.touchPhysics();
+    this.refreshSelection(); this.markDirty();
   }
 
   private scaleSelected(f: number): void {
@@ -1336,9 +1435,12 @@ export class StageEditor {
       const pl = this.findPlacement(id);
       if (pl && !pl.locked) {
         pl.scale = pl.scale.map((s) => Math.min(20, Math.max(0.05, Math.round(s * f * 100) / 100))) as [number, number, number];
+        this.syncPlacementVisual(pl);
       }
     }
-    this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+    this.touchPhysics();
+    this.flushPhysics();
+    this.refreshSelection(); this.markDirty();
   }
 
   private deleteSelected(): void {
@@ -1838,37 +1940,31 @@ export class StageEditor {
   // ============================== undo/redo ====================================
 
   private pushUndo(): void {
-    this.state.undo.push({
-      placements: JSON.parse(JSON.stringify(this.state.stage.placements)),
-      railPaths: JSON.parse(JSON.stringify(this.railPaths())),
-    });
-    if (this.state.undo.length > 60) this.state.undo.shift();
-    this.state.redo = [];
+    this.pushUndoBase(this.takeSnapshot());
   }
   private undo(): void {
     const prev = this.state.undo.pop();
     if (!prev) return;
-    this.state.redo.push({
-      placements: JSON.parse(JSON.stringify(this.state.stage.placements)),
-      railPaths: JSON.parse(JSON.stringify(this.railPaths())),
-    });
-    this.state.stage.placements = prev.placements;
-    this.state.stage.railPaths = prev.railPaths;
-    this.state.selected.clear();
-    this.selectedRailPath = null;
-    this.rebuildLevel(); this.refreshAll(); this.markDirty();
+    this.state.redo.push(this.takeSnapshot());
+    this.restoreSnapshot(prev);
+    this.afterHistoryJump();
   }
   private redo(): void {
     const next = this.state.redo.pop();
     if (!next) return;
-    this.state.undo.push({
-      placements: JSON.parse(JSON.stringify(this.state.stage.placements)),
-      railPaths: JSON.parse(JSON.stringify(this.railPaths())),
-    });
-    this.state.stage.placements = next.placements;
-    this.state.stage.railPaths = next.railPaths;
-    this.state.selected.clear();
-    this.selectedRailPath = null;
+    this.state.undo.push(this.takeSnapshot());
+    this.restoreSnapshot(next);
+    this.afterHistoryJump();
+  }
+
+  /** Shared tail for undo/redo: selection may point at vanished objects. */
+  private afterHistoryJump(): void {
+    const ids = new Set(this.state.stage.placements.map((p) => p.id));
+    for (const id of [...this.state.selected]) if (!ids.has(id)) this.state.selected.delete(id);
+    if (this.selectedRailPath && !this.railPaths().some((r) => r.id === this.selectedRailPath)) {
+      this.selectedRailPath = null;
+    }
+    this.syncEnvVisuals();
     this.rebuildLevel(); this.refreshAll(); this.markDirty();
   }
 
@@ -1911,8 +2007,12 @@ export class StageEditor {
       this.scene.add(this.selBox);
     }
     this.refreshTranslateGizmo();
-    this.refreshProps();
-    this.refreshOutliner();
+    // mid-drag the props/outliner DOM would be rebuilt every mousemove —
+    // defer to the pointer-up refresh instead
+    if (!this.drag) {
+      this.refreshProps();
+      this.refreshOutliner();
+    }
   }
 
   // ============================== property panel ===============================
@@ -2085,34 +2185,49 @@ export class StageEditor {
     this.rebuildLevel(); this.refreshRailHandles(); this.markDirty();
   }
 
+  /** Parse an authored number — 0, negatives and decimals are all valid;
+   *  only blank/NaN/Infinity fall back to `fallback`. */
+  private parseNum(raw: string, fallback: number): number {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
   private applyProp(inp: HTMLInputElement): void {
     const f = inp.dataset.f, pk = inp.dataset.p;
     this.pushUndo();
+    const touched: CustomStagePlacement[] = [];
     for (const id of this.state.selected) {
       const pl = this.findPlacement(id);
       if (!pl || pl.locked) continue;
+      touched.push(pl);
       if (pk) {
         const def = PREFAB_MAP.get(pl.prefab);
         const spec = def?.params?.[pk];
         if (!spec) continue;
         if (spec.def === true || spec.def === false) pl.params = { ...pl.params, [pk]: (inp as HTMLInputElement).checked };
-        else if (typeof spec.def === 'number') pl.params = { ...pl.params, [pk]: Math.min(spec.max ?? Infinity, Math.max(spec.min ?? -Infinity, Number(inp.value) || spec.def)) };
-        else pl.params = { ...pl.params, [pk]: inp.value };
+        else if (typeof spec.def === 'number') {
+          const n = this.parseNum(inp.value, spec.def);
+          pl.params = { ...pl.params, [pk]: Math.min(spec.max ?? Infinity, Math.max(spec.min ?? -Infinity, n)) };
+        } else pl.params = { ...pl.params, [pk]: inp.value };
       } else if (f === 'rot') {
-        pl.rotY = (Number(inp.value) || 0) * Math.PI / 180;
+        pl.rotY = this.parseNum(inp.value, pl.rotY * 180 / Math.PI) * Math.PI / 180;
       } else if (f === 'color') {
         const v = inp.value.trim().replace('#', '');
         const n = parseInt(v, 16);
         if (!Number.isNaN(n) && n >= 0 && n <= 0xffffff) pl.color = n; else delete pl.color;
       } else if (f?.startsWith('pos')) {
         const i = Number(f[3]);
-        pl.pos[i] = snap(Number(inp.value) || pl.pos[i]);
+        pl.pos[i] = snap(this.parseNum(inp.value, pl.pos[i]));
       } else if (f?.startsWith('scl')) {
         const i = Number(f[3]);
-        pl.scale[i] = Math.min(20, Math.max(0.05, Number(inp.value) || pl.scale[i]));
+        pl.scale[i] = Math.min(20, Math.max(0.05, this.parseNum(inp.value, pl.scale[i])));
       }
     }
-    this.rebuildLevel(); this.refreshSelection(); this.markDirty();
+    // per-object sync — no full stage rebuild for a property tweak
+    for (const pl of touched) this.syncPlacementVisual(pl);
+    this.flushPhysics();
+    this.refreshSelection();
+    this.markDirty();
   }
 
   /** BUILD BOUNDS inputs — widen the buildable area (max span 400). */
@@ -2289,6 +2404,11 @@ export class StageEditor {
 
   /** Commit: rebuild level so accent recolours placed parts, then refresh rows. */
   private commitEnv(): void {
+    if (this.envUndoSnap) { this.pushUndoBase(this.envUndoSnap); this.envUndoSnap = null; }
+    // accent feeds the shared material lib — rebuild it once per commit,
+    // never per pointermove, and release the previous lib's GL resources
+    this.mats.dispose();
+    this.mats = createMaterialLib(this.state.stage.accent);
     this.rebuildLevel();
     this.refreshGhost();
     this.refreshEnvRows();
@@ -2296,10 +2416,11 @@ export class StageEditor {
   }
 
   private writeEnvColor(f: EnvField, n: number): void {
+    // first live edit of a picker session snapshots pre-edit state for undo
+    if (!this.envUndoSnap) this.envUndoSnap = this.takeSnapshot();
     if (f === 'accent') this.state.stage.accent = n;
     else this.state.stage[f] = n;
     this.syncEnvVisuals();
-    this.mats = createMaterialLib(this.state.stage.accent);
     this.refreshEnvRows();
     this.markDirty();
   }
@@ -2529,9 +2650,21 @@ export class StageEditor {
     };
   }
 
+  /** Debounced validation — edits funnel through markDirty(), so validation
+   *  runs ~400ms after the LAST change instead of every animation frame.
+   *  Dragging never triggers DOM rebuilds mid-gesture. */
+  private scheduleValidation(): void {
+    if (this.validationTimer) clearTimeout(this.validationTimer);
+    this.validationTimer = setTimeout(() => { this.validationTimer = null; this.refreshValidation(); }, 400);
+  }
+
   private refreshValidation(): void {
     const v = this.validate();
     this.state.stage.validation = v;
+    // identical results → skip the DOM rewrite entirely
+    const sig = `${v.status}|${v.issues.length}|${v.issues.map((i) => `${i.level}${i.code}${i.message}${i.placementId ?? ''}`).join(';')}`;
+    if (sig === this.lastValidationSig) return;
+    this.lastValidationSig = sig;
     const icon = { error: '✕', warning: '⚠', info: 'ℹ' } as const;
     const col = { error: '#ff8d9a', warning: '#ffc94d', info: '#7d93ad' } as const;
     this.statusEl.innerHTML = `<span style="color:${col[v.status === 'validated' ? 'info' : v.issues.some((i) => i.level === 'error') ? 'error' : 'warning']}">${v.status.toUpperCase()}</span> · ${v.issues.length} ISSUE${v.issues.length === 1 ? '' : 'S'}`;
@@ -2558,17 +2691,21 @@ export class StageEditor {
 
   // ============================== save/test ====================================
 
-  private async save(): Promise<void> {
+  /** Manual save — resolves true on success, false on failure/size-limit.
+   *  Callers (test play, publish flows) MUST check the result. */
+  private async save(): Promise<boolean> {
     if (this.autosaveTimer) { clearTimeout(this.autosaveTimer); this.autosaveTimer = null; }
     this.saving = true;
     try {
-      await this.enqueueSave(false);
+      return await this.enqueueSave(false);
     } finally {
       this.saving = false;
     }
   }
 
-  private async saveInternal(quiet: boolean): Promise<void> {
+  private async saveInternal(quiet: boolean): Promise<boolean> {
+    // validate the exact state being persisted — never trust a stale panel
+    this.refreshValidation();
     this.state.stage.updatedAt = Date.now();
     this.state.stage.checksum = placementsChecksum(this.state.stage.placements, this.state.stage.railPaths);
     // thumbnail capture spins up an offscreen GL render — autosave only does
@@ -2578,7 +2715,7 @@ export class StageEditor {
     const saved = await StageStore.save(this.state.stage);
     if (!saved) {
       if (!quiet) this.hooks.toast('SAVE FAILED — SIZE OR PART LIMIT');
-      return;
+      return false;
     }
     this.state.stage = saved;
     this.state.dirty = false;
@@ -2587,32 +2724,31 @@ export class StageEditor {
       this.hooks.toast(`SAVED "${saved.name}" REV ${saved.revision}`);
       this.refreshValidation();
     }
+    return true;
+  }
+
+  /** TEST PLAY / AI TEST must not launch on unsaved (or unsaveable) data —
+   *  guests fetch the stage by id, so a failed save = broken match. */
+  private async saveThenRun(run: () => void): Promise<void> {
+    if (!this.state.dirty) { run(); return; }
+    const ok = await this.save();
+    if (!ok) { this.hooks.toast('SAVE FAILED — TEST CANCELLED'); return; }
+    run();
   }
 
   private testPlay(): void {
-    if (this.state.dirty) {
-      // auto-save before test so online guests can fetch it
-      void this.save().then(() => {
-        setPendingCustomStage(this.state.stage);
-        this.hooks.onTestPlay(this.state.stage);
-      });
-    } else {
+    void this.saveThenRun(() => {
       setPendingCustomStage(this.state.stage);
       this.hooks.onTestPlay(this.state.stage);
-    }
+    });
   }
 
   /** AI TEST: 1v1 bot battle — verifies bots can path to objectives/spawns. */
   private aiTest(): void {
-    if (this.state.dirty) {
-      void this.save().then(() => {
-        setPendingCustomStage(this.state.stage);
-        this.hooks.onAiTest(this.state.stage);
-      });
-    } else {
+    void this.saveThenRun(() => {
       setPendingCustomStage(this.state.stage);
       this.hooks.onAiTest(this.state.stage);
-    }
+    });
   }
 
   // ============================== thumbnail ====================================
@@ -2763,23 +2899,52 @@ export class StageEditor {
 
   // ---- undo snapshots ----------------------------------------------------------
 
+  /** Deep-copy every editor-mutable stage field (skips derived/volatile data
+   *  like thumbnail data-URLs so history stays small). */
   private takeSnapshot(): EditSnapshot {
+    const st = this.state.stage;
     return {
-      placements: JSON.parse(JSON.stringify(this.state.stage.placements)),
-      railPaths: JSON.parse(JSON.stringify(this.railPaths())),
+      stage: {
+        name: st.name,
+        description: st.description,
+        bounds: { ...st.bounds },
+        floorY: st.floorY,
+        accent: st.accent,
+        skyTop: st.skyTop,
+        skyBottom: st.skyBottom,
+        fogColor: st.fogColor,
+        theme: st.theme,
+        modes: [...st.modes],
+        placements: JSON.parse(JSON.stringify(st.placements)),
+        railPaths: JSON.parse(JSON.stringify(this.railPaths())),
+      },
     };
   }
+
   private pushUndoBase(s: EditSnapshot): void {
-    this.state.undo.push({
-      placements: JSON.parse(JSON.stringify(s.placements)),
-      railPaths: JSON.parse(JSON.stringify(s.railPaths)),
-    });
+    this.state.undo.push({ stage: JSON.parse(JSON.stringify(s.stage)) });
     if (this.state.undo.length > 60) this.state.undo.shift();
     this.state.redo = [];
   }
+
+  /** Write a snapshot's editable fields back onto the live stage. Identity,
+   *  provenance and derived fields (id/revision/checksum/thumbnail/origin)
+   *  are preserved from the current stage. */
   private restoreSnapshot(s: EditSnapshot): void {
-    this.state.stage.placements = JSON.parse(JSON.stringify(s.placements));
-    this.state.stage.railPaths = JSON.parse(JSON.stringify(s.railPaths));
+    const st = this.state.stage;
+    const u = s.stage;
+    st.name = u.name;
+    st.description = u.description;
+    st.bounds = { ...u.bounds };
+    st.floorY = u.floorY;
+    st.accent = u.accent;
+    st.skyTop = u.skyTop;
+    st.skyBottom = u.skyBottom;
+    st.fogColor = u.fogColor;
+    st.theme = u.theme;
+    st.modes = [...u.modes];
+    st.placements = JSON.parse(JSON.stringify(u.placements));
+    st.railPaths = JSON.parse(JSON.stringify(u.railPaths));
   }
 
   // ---- modal transform (G/R/S) -------------------------------------------------
@@ -2826,7 +2991,7 @@ export class StageEditor {
   private modalHint(): string {
     const m = this.modal!;
     const val = m.kind === 'move' ? 'MOVE' : m.kind === 'rotate' ? 'ROTATE' : 'SCALE';
-    return `${val}: mouse = transform · X/Y/Z = axis lock · type number = exact · LMB/ENTER confirm · ESC cancel · SHIFT fine`;
+    return `${val}: mouse = transform · X/Y/Z = axis (two = plane) · type number = exact · LMB/ENTER confirm · ESC cancel · SHIFT fine`;
   }
 
   private selectionCentroid(): THREE.Vector3 {
@@ -2877,18 +3042,32 @@ export class StageEditor {
     const clampXZ = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
     if (m.numeric) { this.applyModalNumeric(); this.updateModalReadout(); return; }
     if (m.kind === 'move') {
-      const ev = e as PointerEvent;
-      const hit = this.groundHit(ev);
-      this.lastGroundForModal = hit;
-      if (!hit || !m.grab) { this.updateModalReadout(); return; }
-      let dx = hit.point.x - m.grab.x;
-      let dz = hit.point.z - m.grab.z;
-      let dy = 0;
-      if (m.axis === 'y') {
-        dy = (m.startY - this.modalPointer.y) * this.camDist * 0.004;
-        dx = 0; dz = 0;
-      } else if (m.axis === 'x') dz = 0;
-      else if (m.axis === 'z') dx = 0;
+      let dx = 0, dy = 0, dz = 0;
+      const ax = m.axis;
+      if (ax === 'xy' || ax === 'yz') {
+        // view-plane move: screen delta → camera basis → keep allowed world axes
+        const k = this.camDist * 0.002;
+        const dir = this.activeCam().getWorldDirection(new THREE.Vector3());
+        const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0));
+        if (right.lengthSq() < 1e-6) right.set(1, 0, 0); else right.normalize();
+        const up = new THREE.Vector3().crossVectors(right, dir).normalize();
+        const delta = right.multiplyScalar((this.modalPointer.x - m.startX) * k)
+          .add(up.multiplyScalar((m.startY - this.modalPointer.y) * k));
+        if (ax === 'xy') { dx = delta.x; dy = delta.y; }
+        else { dy = delta.y; dz = delta.z; }
+      } else {
+        const ev = e as PointerEvent;
+        const hit = this.groundHit(ev);
+        this.lastGroundForModal = hit;
+        if (!hit || !m.grab) { this.updateModalReadout(); return; }
+        dx = hit.point.x - m.grab.x;
+        dz = hit.point.z - m.grab.z;
+        if (ax === 'y') {
+          dy = (m.startY - this.modalPointer.y) * this.camDist * 0.004;
+          dx = 0; dz = 0;
+        } else if (ax === 'x') dz = 0;
+        else if (ax === 'z') dx = 0;
+      }
       for (const [id, base] of m.positions) {
         const pl = this.findPlacement(id);
         if (!pl || pl.locked) continue;
@@ -2897,25 +3076,30 @@ export class StageEditor {
           Math.min(this.state.stage.floorY + 60, Math.max(this.state.stage.floorY - 10, q(base[1] + dy))),
           clampXZ(q(base[2] + dz), b.minZ - 6, b.maxZ + 6),
         ];
+        this.syncPlacementVisual(pl);
       }
     } else if (m.kind === 'rotate') {
       const fine = e.shiftKey;
       const a = this.angleSnap((this.modalPointer.x - m.startX) * 0.012, fine);
       for (const [id, base] of m.rots) {
         const pl = this.findPlacement(id);
-        if (pl && !pl.locked) pl.rotY = Math.round((base + a) * 1000) / 1000;
+        if (pl && !pl.locked) { pl.rotY = Math.round((base + a) * 1000) / 1000; this.syncPlacementVisual(pl); }
       }
     } else {
       const fine = e.shiftKey;
       let f = 1 + (m.startY - this.modalPointer.y) * (fine ? 0.002 : 0.008);
       if (this.snapEnabled && !fine) f = Math.round(f * 20) / 20;
       f = Math.min(20, Math.max(0.05, f));
+      const allow = this.modalAxisMask(m.axis);
       for (const [id, base] of m.scales) {
         const pl = this.findPlacement(id);
-        if (pl && !pl.locked) pl.scale = base.map((s) => Math.min(20, Math.max(0.05, s * f))) as [number, number, number];
+        if (pl && !pl.locked) {
+          pl.scale = base.map((s, i) => (allow[i] ? Math.min(20, Math.max(0.05, s * f)) : s)) as [number, number, number];
+          this.syncPlacementVisual(pl);
+        }
       }
     }
-    this.rebuildLevel();
+    this.touchPhysics();
     this.refreshSelection();
     this.markDirty();
     this.updateModalReadout();
@@ -2930,6 +3114,7 @@ export class StageEditor {
     if (!isFinite(v)) return;
     if (m.kind === 'move') {
       if (!m.axis) { this.hooks.toast('MOVE numeric needs an axis — press X/Y/Z first'); return; }
+      if (m.axis.length > 1) { this.hooks.toast('MOVE numeric needs a single axis'); return; }
       const off: [number, number, number] = m.axis === 'x' ? [v, 0, 0] : m.axis === 'y' ? [0, v, 0] : [0, 0, v];
       const b = this.state.stage.bounds;
       for (const [id, base] of m.positions) {
@@ -2940,21 +3125,27 @@ export class StageEditor {
           Math.min(this.state.stage.floorY + 60, Math.max(this.state.stage.floorY - 10, base[1] + off[1])),
           Math.min(b.maxZ + 6, Math.max(b.minZ - 6, base[2] + off[2])),
         ];
+        this.syncPlacementVisual(pl);
       }
     } else if (m.kind === 'rotate') {
       const a = (v * Math.PI) / 180;
       for (const [id, base] of m.rots) {
         const pl = this.findPlacement(id);
-        if (pl && !pl.locked) pl.rotY = Math.round((base + a) * 1000) / 1000;
+        if (pl && !pl.locked) { pl.rotY = Math.round((base + a) * 1000) / 1000; this.syncPlacementVisual(pl); }
       }
     } else {
+      if (m.axis && m.axis.length > 1) { this.hooks.toast('SCALE numeric needs a single axis — press one X/Y/Z'); return; }
       const f = Math.min(20, Math.max(0.05, v));
+      const allow = this.modalAxisMask(m.axis);
       for (const [id, base] of m.scales) {
         const pl = this.findPlacement(id);
-        if (pl && !pl.locked) pl.scale = base.map((s) => Math.min(20, Math.max(0.05, s * f))) as [number, number, number];
+        if (pl && !pl.locked) {
+          pl.scale = base.map((s, i) => (allow[i] ? Math.min(20, Math.max(0.05, s * f)) : s)) as [number, number, number];
+          this.syncPlacementVisual(pl);
+        }
       }
     }
-    this.rebuildLevel();
+    this.touchPhysics();
     this.refreshSelection();
     this.markDirty();
   }
@@ -2966,8 +3157,12 @@ export class StageEditor {
     this.lastGroundForModal = null;
     this.pushUndoBase(m.base);
     if (this.modalEl) this.modalEl.style.display = 'none';
-    this.rebuildLevel();
-    this.refreshAll();
+    // visuals were synced live during the modal — only colliders + UI remain
+    this.flushPhysics();
+    this.refreshValidation();
+    this.refreshSelection();
+    this.refreshOutliner();
+    this.el.count.textContent = `${this.partCount()}/${MAX_STAGE_PARTS} PARTS · DIRTY`;
     this.markDirty();
     this.setHint(this.modeHint());
   }
@@ -2979,8 +3174,13 @@ export class StageEditor {
     this.lastGroundForModal = null;
     this.restoreSnapshot(m.base);
     if (this.modalEl) this.modalEl.style.display = 'none';
-    this.rebuildLevel();
-    this.refreshAll();
+    // transforms never add/remove objects — resync live groups directly,
+    // no scene rebuild needed
+    for (const pl of this.state.stage.placements) this.syncPlacementVisual(pl);
+    this.flushPhysics();
+    this.refreshValidation();
+    this.refreshSelection();
+    this.refreshOutliner();
     this.setHint(this.modeHint());
   }
 
@@ -3009,11 +3209,29 @@ export class StageEditor {
     if (e.key === 'Escape') { this.cancelModal(); return; }
     const k = e.key.toLowerCase();
     if (k === 'x' || k === 'y' || k === 'z') {
-      m.axis = k as 'x' | 'y' | 'z';
-      if (m.kind === 'rotate' && m.axis !== 'y') this.hooks.toast('PLACEMENTS ROTATE AROUND YAW ONLY (rotY)');
+      if (m.kind === 'rotate') {
+        // placements only support yaw — X/Z are meaningless, ignore them
+        if (k === 'y') m.axis = 'y';
+        else if (!m.axis) this.hooks.toast('PLACEMENTS ROTATE AROUND YAW ONLY (rotY)');
+      } else {
+        // Blender-style axis toggling: press axes to build a constraint —
+        // X then Y = XY plane, press again to remove, third axis ignored
+        const cur = m.axis ? m.axis.split('') : [];
+        const idx = cur.indexOf(k);
+        if (idx >= 0) cur.splice(idx, 1);
+        else if (cur.length < 2) cur.push(k);
+        const sorted = cur.sort();
+        m.axis = (sorted.length === 0 ? null : sorted.length === 1 ? (sorted[0] as 'x' | 'y' | 'z') : (sorted.join('') as 'xy' | 'xz' | 'yz'));
+      }
       if (m.numeric) this.applyModalNumeric();
       this.updateModalReadout();
     }
+  }
+
+  /** Which world axes a modal axis constraint allows — [x, y, z] mask. */
+  private modalAxisMask(axis: TransformModal['axis']): [boolean, boolean, boolean] {
+    if (!axis) return [true, true, true];
+    return [axis.includes('x'), axis.includes('y'), axis.includes('z')];
   }
 
   // ---- numpad views / ortho -----------------------------------------------------
@@ -3731,8 +3949,7 @@ export class StageEditor {
     }
     // ghost pulse
     // ghost rotation is driven by ghostRotY (R key), not auto-spin
-    // validation refresh (cheap, throttled by rebuild cadence)
-    this.refreshValidation();
+    // validation runs on a debounce from markDirty() — never per frame
   }
 
   render(): void {
@@ -3753,6 +3970,7 @@ export class StageEditor {
     this.state.stage.updatedAt = Date.now();
     this.el.count.textContent = `${this.partCount()}/${MAX_STAGE_PARTS} PARTS · DIRTY`;
     this.scheduleAutosave();
+    this.scheduleValidation();
   }
 
   /** Debounced autosave — persists to IndexedDB ~3s after the last edit so a
@@ -3762,9 +3980,9 @@ export class StageEditor {
     this.autosaveTimer = setTimeout(() => { void this.autosave(); }, 3000);
   }
 
-  private enqueueSave(quiet: boolean): Promise<void> {
+  private enqueueSave(quiet: boolean): Promise<boolean> {
     const p = this.saveChain.then(() => this.saveInternal(quiet));
-    this.saveChain = p.catch(() => {});
+    this.saveChain = p.catch(() => false);
     return p;
   }
 
@@ -3792,6 +4010,8 @@ export class StageEditor {
     this.canvas.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('pointercancel', this.onPointerCancel);
+    window.removeEventListener('blur', this.onPointerCancel);
     this.uiRoot.querySelector('.stage-editor')?.remove();
     this.cmdOverlay?.remove();
     this.cmdOverlay = null;
