@@ -266,6 +266,50 @@ check('undo history accumulated', undoCount > 3, `undo=${undoCount}`);
 await run(`ed.undo()`); await sleep(150);
 check('undo works after gizmo drag', await run(`ed.state.undo.length === ${undoCount - 1}`));
 
+// ---------- TEST: camera bookmarks ----------
+await run(`ed.setViewBookmark(3)`);
+await run(`ed.setViewPreset(1.1, 0.4)`);
+await sleep(100);
+await run(`ed.recallViewBookmark(3)`);
+await sleep(150);
+const bm = await run(`({has: ed.viewBookmarks.has(3), yaw: ed.camYaw})`);
+check('camera bookmark set+recall', bm.has === true);
+const bmYaw = await run(`ed.viewBookmarks.get(3).yaw`);
+check('bookmark restores yaw', Math.abs(bm.yaw - bmYaw) < 1e-6, `yaw=${bm.yaw} want=${bmYaw}`);
+
+// ---------- TEST: collections ----------
+await run(`ed.deselectAll(); ed.state.selected = new Set(['t2','t3']); ed.refreshSelection(); ed.assignCollection('props')`);
+await sleep(200);
+check('assignCollection tags members', await run(`ed.state.stage.placements.filter(p=>p.collection==='props').length === 2`));
+check('collectionNames lists props', await run(`ed.collectionNames().includes('props')`));
+await run(`ed.toggleCollectionHidden('props')`);
+await sleep(200);
+check('hide collection flags members', await run(`ed.collectionHidden(ed.state.stage.placements.find(p=>p.id==='t2')) === true`));
+await run(`ed.toggleCollectionHidden('props')`);
+await sleep(150);
+check('unhide collection restores', await run(`ed.collectionHidden(ed.state.stage.placements.find(p=>p.id==='t2')) === false`));
+await run(`ed.selectCollection('props')`);
+await sleep(150);
+check('selectCollection selects members', await run(`ed.state.selected.size === 2`));
+
+// ---------- TEST: material override via applyProp ----------
+await run(`ed.deselectAll(); ed.state.selected = new Set(['t1']); ed.refreshSelection()`);
+await run(`ed.applyProp({dataset:{f:'matM'}, value:'0.8'})`);
+await sleep(200);
+check('matM sets metalness', await run(`ed.state.stage.placements.find(p=>p.id==='t1').mat?.metal === 0.8`));
+// 0 is a valid value — must not fall back (regression: Number(v)||old bug)
+await run(`ed.applyProp({dataset:{f:'matM'}, value:'0'})`);
+await sleep(200);
+check('matM accepts 0', await run(`ed.state.stage.placements.find(p=>p.id==='t1').mat?.metal === 0`));
+await run(`ed.applyProp({dataset:{f:'matR'}, value:'0.3'})`);
+await sleep(200);
+check('matR sets roughness', await run(`ed.state.stage.placements.find(p=>p.id==='t1').mat?.rough === 0.3`));
+// clearing removes mat entirely when both fields empty
+await run(`ed.applyProp({dataset:{f:'matM'}, value:''})`);
+await run(`ed.applyProp({dataset:{f:'matR'}, value:''})`);
+await sleep(200);
+check('clearing mat removes override', await run(`ed.state.stage.placements.find(p=>p.id==='t1').mat === undefined`));
+
 // ---------- errors ----------
 check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 
