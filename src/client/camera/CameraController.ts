@@ -32,6 +32,21 @@ export class CameraController {
   /** REVIVAL RAIL SYSTEM: cinematic director for the energy-form pipeline */
   readonly revivalCam = new RevivalCamera();
   revivalInfo: RevivalCamInfo | null = null;
+  /** KILLER CAM: brief cinematic orbit around the player who killed you. */
+  killcam: { target: Player; t: number; dur: number } | null = null;
+
+  startKillcam(target: Player, dur = 2.4): void {
+    this.killcam = { target, t: dur, dur };
+    // hard-cut to the orbit start — a killcam is a cut, not a fly-through
+    const a = target.yaw + Math.PI * 0.5;
+    this.currentPos.set(
+      target.position.x + Math.sin(a) * 5.4,
+      target.position.y + 2.7,
+      target.position.z + Math.cos(a) * 5.4,
+    );
+    this.camera.position.copy(this.currentPos);
+    this.initialized = true;
+  }
 
   constructor(camera: THREE.PerspectiveCamera, settings: Settings) {
     this.camera = camera;
@@ -152,9 +167,50 @@ export class CameraController {
       this.shake = Math.max(0, this.shake - dt * 2.6);
       this.currentPos.copy(out.pos);
       this.initialized = true;
+      this.killcam = null; // revival pipeline owns the frame — drop any pending killcam
       return;
     }
     this.revivalCam.reset();
+
+    // ---- KILLER CAM: slow orbit around the killer for a beat after you die
+    if (!player.alive && this.killcam) {
+      const kc = this.killcam;
+      kc.t -= dt;
+      const tgt = kc.target;
+      if (kc.t <= 0 || !tgt.alive) {
+        this.killcam = null;
+      } else {
+        this.recoil *= Math.exp(-dt * 9);
+        this.shake = Math.max(0, this.shake - dt * 2.6);
+        this.shakeTime += dt * 34;
+        const elapsed = kc.dur - kc.t;
+        const a = tgt.yaw + Math.PI * 0.5 + elapsed * 0.55;
+        const r = 5.4 - Math.min(1.6, elapsed * 0.5);
+        const tx = tgt.position.x + Math.sin(a) * r;
+        const tz = tgt.position.z + Math.cos(a) * r;
+        const ty = tgt.position.y + 2.7 + Math.min(0.9, elapsed * 0.3);
+        const k = 1 - Math.exp(-dt * 5.5);
+        this.currentPos.x += (tx - this.currentPos.x) * k;
+        this.currentPos.y += (ty - this.currentPos.y) * k;
+        this.currentPos.z += (tz - this.currentPos.z) * k;
+        this.camera.position.copy(this.currentPos);
+        if (this.shake > 0.001 && settings.cameraShake) {
+          const s = this.shake * 0.14;
+          this.camera.position.x += Math.sin(this.shakeTime * 1.7) * s;
+          this.camera.position.y += Math.cos(this.shakeTime * 2.3) * s;
+          this.camera.position.z += Math.sin(this.shakeTime * 1.3 + 1) * s;
+        }
+        this.camera.lookAt(tgt.chestPosition.x, tgt.chestPosition.y + 0.2, tgt.chestPosition.z);
+        const kcFov = this.baseFov * 0.92;
+        this.fovCurrent = THREE.MathUtils.lerp(this.fovCurrent, kcFov, 1 - Math.exp(-dt * 6));
+        if (Math.abs(this.camera.fov - this.fovCurrent) > 0.01) {
+          this.camera.fov = this.fovCurrent;
+          this.camera.updateProjectionMatrix();
+        }
+        this.initialized = true;
+        return;
+      }
+    }
 
     // ---- death cam: slow orbital drift around the wreck while respawn ticks down
     if (!player.alive) {

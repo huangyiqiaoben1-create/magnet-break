@@ -139,6 +139,8 @@ export interface HudExtra {
   nametags?: NametagItem[];
   /** BATTLE ROYALE: inventory panel, item bag, loot prompt and tactical-map data. */
   br?: BrHudExtra | null;
+  /** KILLER CAM overlay: who eliminated you and remaining cinematic time. */
+  killcam?: { name: string; t: number } | null;
 }
 
 /** BATTLE ROYALE tactical overview + inventory data for the HUD. */
@@ -2525,6 +2527,12 @@ export class Match {
     });
     if (this.killFeed.length > 6) this.killFeed.shift();
 
+    // KILLER CAM: orbit the killer for a beat so you see what finished you
+    // (skipped when the revival pipeline takes over — it owns the camera)
+    if (victim.isLocal && killer && killer !== victim && killer.alive && this.isEnemy(killer, victim)) {
+      this.cameraCtrl.startKillcam(killer, victim.noRespawn ? 3.2 : 2.3);
+    }
+
     // death burst
     const burstColor = killer ? killer.teamColor() : 0x8fa6b8;
     this.pushNetEvent({ k: 'boom', x: victim.chestPosition.x, y: victim.chestPosition.y, z: victim.chestPosition.z, color: burstColor, r: 4.2 });
@@ -3776,6 +3784,7 @@ export class Match {
       hitMarkerKill: this.hitMarkerKill,
       damageFlash: this.damageFlash,
       damageDirs: this.dmgDirs,
+      killcam: this.cameraCtrl.killcam ? { name: this.cameraCtrl.killcam.target.name, t: this.cameraCtrl.killcam.t } : null,
       killFeed: this.killFeed,
       // Scoreboard rows are only rendered while Tab is held; skip rebuilding them every frame.
       scoreboard: this.showScoreboard ? this.buildScoreboard() : EMPTY_SCOREBOARD,

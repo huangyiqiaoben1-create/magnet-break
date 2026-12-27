@@ -174,6 +174,12 @@ export class Hud {
         <div class="hud-respawn-sub" data-el="respawnSub">MAG-CORE REBOOTING…</div>
       </div>
 
+      <div class="hud-killcam" data-el="killcam">
+        <div class="hud-kc-bar hud-kc-top"></div>
+        <div class="hud-kc-bar hud-kc-bottom"></div>
+        <div class="hud-kc-tag"><span class="hud-kc-name" data-el="kcName"></span><span class="hud-kc-sub">ELIMINATED YOU</span></div>
+      </div>
+
       <div class="hud-revival" data-el="revival">
         <div class="hud-revival-title" data-el="revivalTitle">ROUTE SELECT</div>
         <div class="hud-revival-rails">
@@ -552,6 +558,11 @@ export class Hud {
         this.setText('respawnSub', 'MAG-CORE REBOOTING…');
       }
     }
+
+    // ---- killer cam letterbox + killer name
+    const kc = x.killcam;
+    this.setClass('killcam', `hud-killcam${kc ? ' show' : ''}`);
+    if (kc) this.setText('kcName', kc.name);
 
     // ---- speed lines
     const spd = Math.hypot(match.local.velocity.x, match.local.velocity.z);

@@ -1226,6 +1226,63 @@ body.motion-blur .hud-speedlines {
   color: #ff5a76;
 }
 
+/* ---- killer cam letterbox ---- */
+.hud-killcam {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+.hud-killcam.show {
+  opacity: 1;
+}
+.hud-kc-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  background: #000;
+  transition: height 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.hud-kc-top {
+  top: 0;
+}
+.hud-kc-bottom {
+  bottom: 0;
+}
+.hud-killcam.show .hud-kc-bar {
+  height: 7.5vh;
+}
+.hud-kc-tag {
+  position: absolute;
+  left: 50%;
+  bottom: calc(7.5vh + 14px);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-family: var(--font-display);
+  letter-spacing: 0.14em;
+  opacity: 0;
+  transition: opacity 0.3s ease 0.15s;
+}
+.hud-killcam.show .hud-kc-tag {
+  opacity: 1;
+}
+.hud-kc-name {
+  font-size: 20px;
+  font-weight: 800;
+  color: #ff5a76;
+  text-shadow: 0 0 14px rgba(255, 60, 90, 0.55), 0 2px 6px rgba(0, 0, 0, 0.8);
+}
+.hud-kc-sub {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.72);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+
 /* ---- damage-direction indicators ---- */
 .hud-dmgdirs {
   position: absolute;
