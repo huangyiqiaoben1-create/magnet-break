@@ -97,6 +97,7 @@ export class Hud {
       </div>
 
       <div class="hud-announce" data-el="announce"></div>
+      <div class="hud-spectate" data-el="spectate"></div>
       <div class="hud-countdown" data-el="countdown"></div>
 
       <div class="hud-killfeed" data-el="killfeed"></div>
@@ -352,6 +353,11 @@ export class Hud {
 
     this.setText('objective', s.objective);
     this.setText('hudNote', x.hudNote || '');
+
+    // ---- spectate label (death cam watching a living player)
+    const spec = x.spectate ?? null;
+    this.setText('spectate', spec ? `SPECTATING — ${spec.toUpperCase()}` : '');
+    this.setStyle('spectate', spec ? 'opacity:1' : 'opacity:0');
 
     // ---- announcement & countdown
     if (x.announcement) {

@@ -720,6 +720,21 @@ body.motion-blur .hud-speedlines {
   transition: opacity 0.25s ease, transform 0.25s ease;
   pointer-events: none;
 }
+.hud-spectate {
+  position: absolute;
+  top: 33%;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(12px, 1.4vw, 18px);
+  letter-spacing: 0.22em;
+  color: rgba(155, 246, 255, 0.85);
+  text-shadow: 0 0 12px rgba(47, 230, 255, 0.45);
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
+}
 .hud-countdown {
   position: absolute;
   top: 44%;

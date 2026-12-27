@@ -55,6 +55,7 @@ const r1 = await page.evaluate(() => {
   m.cameraCtrl.killcam = null;
   m.firstBlood = false; // bots may have scored earlier — force the first-blood branch
   m.damagePlayer(me, foe, 999, 'probe', foe.chestPosition.clone());
+  me.respawnTimer = 60; // keep the death window open so spectate is observable
   // pin the killer so bot AI can't carry it out of the orbit mid-check
   const px = foe.position.x, py = foe.position.y, pz = foe.position.z;
   window.__pinFoe = setInterval(() => {
@@ -104,6 +105,22 @@ const r3 = await page.evaluate(() => ({
 }));
 check('killcam releases after its window', r3.killcam === null, JSON.stringify(r3.killcam));
 check('overlay hides after release', !r3.overlay.includes('show'), r3.overlay);
+
+// spectate: the death cam should keep orbiting the killer until respawn
+await sleep(300);
+const r4 = await page.evaluate(() => {
+  const m = window.__magnetBreak.match;
+  const cam = m.cameraCtrl.camera.position;
+  const tgt = m.cameraCtrl.spectate;
+  return {
+    dead: !m.local.alive,
+    spec: tgt ? tgt.name : null,
+    dist: tgt ? Math.hypot(cam.x - tgt.position.x, cam.z - tgt.position.z) : 1e9,
+    label: document.querySelector('[data-el="spectate"]')?.textContent ?? '',
+  };
+});
+check('spectate cam tracks a living enemy after killcam', r4.dead && r4.spec !== null && r4.dist < 15, JSON.stringify(r4));
+check('spectate HUD label shows the target', r4.label.includes('SPECTATING'), r4.label);
 
 check('no console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 

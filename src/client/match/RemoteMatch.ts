@@ -410,6 +410,10 @@ export class RemoteMatch implements HudHost {
   private hbT = 0;
   /** Guest killer cam: orbit the killer's replicated view after my death. */
   private killcam: { key: string; name: string; weapon: string; t: number; dur: number } | null = null;
+  /** SPECTATE (guest): keep orbiting a living player after the killcam until respawn. */
+  private specKey: string | null = null;
+  private specName = '';
+  private specT = 0;
   private localSelf: NetPlayerState | null = null;
   private hasInitialYaw = false;
 
@@ -1097,6 +1101,8 @@ export class RemoteMatch implements HudHost {
       // my death → orbit the killer's replicated position (killer cam)
       if (ev.vk === this.myKey && ev.kk && this.playerViews.has(ev.kk)) {
         this.killcam = { key: ev.kk, name: ev.n, weapon: ev.w ?? '', t: 2.4, dur: 2.4 };
+        this.specKey = ev.kk || null;
+        this.specT = 0;
       }
     }
   }
@@ -1629,6 +1635,48 @@ export class RemoteMatch implements HudHost {
       }
     }
 
+    // ---- SPECTATE (guest): after the killcam beat, orbit a living player
+    // until the respawn snapshot marks us alive again.
+    const meDead = !!this.localSelf && this.localSelf.alive === false;
+    if (!meDead) {
+      this.specKey = null;
+      this.specName = '';
+    } else {
+      let pv = this.specKey ? this.playerViews.get(this.specKey) : undefined;
+      if (!pv || !pv.alive) {
+        pv = undefined;
+        for (const v of this.playerViews.values()) {
+          if (v.alive) {
+            pv = v;
+            break;
+          }
+        }
+      }
+      if (pv) {
+        this.specT += dt;
+        const a = pv.yaw + Math.PI * 0.5 + this.specT * 0.3;
+        const r = 6.4;
+        const tx = pv.pos.x + Math.sin(a) * r;
+        const tz = pv.pos.z + Math.cos(a) * r;
+        const ty = pv.pos.y + 3.6 + Math.min(1.4, this.specT * 0.25);
+        const k = 1 - Math.exp(-dt * 4);
+        this.camPos.x += (tx - this.camPos.x) * k;
+        this.camPos.y += (ty - this.camPos.y) * k;
+        this.camPos.z += (tz - this.camPos.z) * k;
+        this.camera.position.copy(this.camPos);
+        this.camera.lookAt(pv.pos.x, pv.pos.y + 1.2, pv.pos.z);
+        const sFov = this.settings.fov * 0.96;
+        this.fovCurrent += (sFov - this.fovCurrent) * Math.min(1, dt * 6);
+        if (Math.abs(this.camera.fov - this.fovCurrent) > 0.05) {
+          this.camera.fov = this.fovCurrent;
+          this.camera.updateProjectionMatrix();
+        }
+        this.specName = pv.name;
+        return;
+      }
+      this.specName = '';
+    }
+
     const targetBlend = this.view === 'first' ? 1 : 0;
     this.viewBlend += (targetBlend - this.viewBlend) * Math.min(1, dt * 14);
     const scoped = !!this.localSelf && (this.localSelf.slot === 0 ? this.localSelf.weapon : this.localSelf.secondary) === 'rail' && this.localSelf.aiming;
@@ -1814,6 +1862,7 @@ export class RemoteMatch implements HudHost {
       damageFlash: this.damageFlash,
       damageDirs: this.dmgDirs,
       killcam: this.killcam ? { name: this.killcam.name, weapon: this.killcam.weapon, t: this.killcam.t } : null,
+      spectate: this.localSelf && this.localSelf.alive === false && !this.killcam ? this.specName || null : null,
       killFeed: this.killFeed,
       scoreboard: board,
       announcement: this.announcement,

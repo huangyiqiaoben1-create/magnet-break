@@ -34,6 +34,16 @@ export class CameraController {
   revivalInfo: RevivalCamInfo | null = null;
   /** KILLER CAM: brief cinematic orbit around the player who killed you. */
   killcam: { target: Player; t: number; dur: number } | null = null;
+  /** SPECTATE: living player the death cam keeps orbiting until respawn. */
+  spectate: Player | null = null;
+  private specT = 0;
+
+  setSpectate(p: Player | null): void {
+    if (this.spectate !== p) {
+      this.spectate = p;
+      this.specT = 0;
+    }
+  }
 
   startKillcam(target: Player, dur = 2.4): void {
     this.killcam = { target, t: dur, dur };
@@ -212,6 +222,45 @@ export class CameraController {
       }
     }
 
+    // ---- SPECTATE: after the killcam beat, keep orbiting a living enemy
+    // until the respawn timer runs out (or the match ends in BR).
+    if (!player.alive && this.spectate) {
+      const tgt = this.spectate;
+      if (!tgt.alive) {
+        this.spectate = null;
+      } else {
+        this.specT += dt;
+        this.recoil *= Math.exp(-dt * 9);
+        this.shake = Math.max(0, this.shake - dt * 2.6);
+        this.shakeTime += dt * 34;
+        const a = tgt.yaw + Math.PI * 0.5 + this.specT * 0.3;
+        const r = 6.4;
+        const tx = tgt.position.x + Math.sin(a) * r;
+        const tz = tgt.position.z + Math.cos(a) * r;
+        const ty = tgt.position.y + 3.6 + Math.min(1.4, this.specT * 0.25);
+        const k = 1 - Math.exp(-dt * 4);
+        this.currentPos.x += (tx - this.currentPos.x) * k;
+        this.currentPos.y += (ty - this.currentPos.y) * k;
+        this.currentPos.z += (tz - this.currentPos.z) * k;
+        this.camera.position.copy(this.currentPos);
+        if (this.shake > 0.001 && settings.cameraShake) {
+          const s = this.shake * 0.14;
+          this.camera.position.x += Math.sin(this.shakeTime * 1.7) * s;
+          this.camera.position.y += Math.cos(this.shakeTime * 2.3) * s;
+          this.camera.position.z += Math.sin(this.shakeTime * 1.3 + 1) * s;
+        }
+        this.camera.lookAt(tgt.chestPosition.x, tgt.chestPosition.y + 0.2, tgt.chestPosition.z);
+        const sFov = this.baseFov * 0.96;
+        this.fovCurrent = THREE.MathUtils.lerp(this.fovCurrent, sFov, 1 - Math.exp(-dt * 6));
+        if (Math.abs(this.camera.fov - this.fovCurrent) > 0.01) {
+          this.camera.fov = this.fovCurrent;
+          this.camera.updateProjectionMatrix();
+        }
+        this.initialized = true;
+        return;
+      }
+    }
+
     // ---- death cam: slow orbital drift around the wreck while respawn ticks down
     if (!player.alive) {
       this.deathT += dt;
@@ -314,6 +363,8 @@ export class CameraController {
   snap(player: Player, physics: PhysicsWorld, settings: Settings): void {
     this.initialized = false;
     this.revivalCam.reset();
+    this.spectate = null;
+    this.specT = 0;
     this.yaw = player.yaw;
     this.pitch = 0;
     this.recoil = 0;

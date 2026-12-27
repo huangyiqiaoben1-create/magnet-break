@@ -141,6 +141,8 @@ export interface HudExtra {
   br?: BrHudExtra | null;
   /** KILLER CAM overlay: who eliminated you and remaining cinematic time. */
   killcam?: { name: string; weapon?: string; place?: number; t: number } | null;
+  /** SPECTATE label: name of the living player the death cam is watching. */
+  spectate?: string | null;
 }
 
 /** BATTLE ROYALE tactical overview + inventory data for the HUD. */
@@ -405,6 +407,7 @@ export class Match {
   private botAim = new Map<number, boolean>();
   private streaks = new Map<number, number>();
   private firstBlood = false;
+  private lastKiller: Player | null = null;
   private multiKills = new Map<number, { count: number; lastAt: number }>();
   private modeHost: ModeHost;
   /** ZERO CURRENT linear course (story mode only). */
@@ -2536,6 +2539,7 @@ export class Match {
 
     // KILLER CAM: orbit the killer for a beat so you see what finished you
     // (skipped when the revival pipeline takes over — it owns the camera)
+    if (victim.isLocal) this.lastKiller = killer;
     if (victim.isLocal && killer && killer !== victim && killer.alive && this.isEnemy(killer, victim)) {
       this.cameraCtrl.startKillcam(killer, victim.noRespawn ? 3.2 : 2.3);
       this.kcWeapon = weaponLabel;
@@ -2775,6 +2779,7 @@ export class Match {
     this.updateRevivalVisuals(dt);
 
     // ---- render-rate visuals
+    this.updateSpectateTarget();
     this.cameraCtrl.update(dt, this.local, this.physics, this.settings, this.localAiming);
     if (!this.finished) {
       const wh = this.weapons.getHud(this.local);
@@ -3554,6 +3559,31 @@ export class Match {
     this.deps.onFinished(result);
   }
 
+  /** While dead, point the death cam at the killer (or nearest living enemy). */
+  private updateSpectateTarget(): void {
+    const me = this.local;
+    const cc = this.cameraCtrl;
+    if (me.alive) {
+      if (cc.spectate) cc.setSpectate(null);
+      return;
+    }
+    let tgt: Player | null = null;
+    const k = this.lastKiller;
+    if (k && k !== me && k.alive && this.isEnemy(k, me)) tgt = k;
+    if (!tgt) {
+      let best = Infinity;
+      for (const p of this.players) {
+        if (p === me || !p.alive || !this.isEnemy(p, me)) continue;
+        const d = p.position.distanceToSquared(me.position);
+        if (d < best) {
+          best = d;
+          tgt = p;
+        }
+      }
+    }
+    cc.setSpectate(tgt);
+  }
+
   private buildScoreboard(): ScoreEntry[] {
     const entries: ScoreEntry[] = this.players.map((p) => ({
       id: p.id,
@@ -3806,6 +3836,7 @@ export class Match {
       damageFlash: this.damageFlash,
       damageDirs: this.dmgDirs,
       killcam: this.cameraCtrl.killcam ? { name: this.cameraCtrl.killcam.target.name, weapon: this.kcWeapon, place: this.kcPlace, t: this.cameraCtrl.killcam.t } : null,
+      spectate: !this.local.alive && !this.cameraCtrl.killcam && this.cameraCtrl.spectate?.alive ? this.cameraCtrl.spectate.name : null,
       killFeed: this.killFeed,
       // Scoreboard rows are only rendered while Tab is held; skip rebuilding them every frame.
       scoreboard: this.showScoreboard ? this.buildScoreboard() : EMPTY_SCOREBOARD,
