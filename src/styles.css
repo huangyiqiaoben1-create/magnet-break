@@ -1226,6 +1226,25 @@ body.motion-blur .hud-speedlines {
   color: #ff5a76;
 }
 
+/* ---- damage-direction indicators ---- */
+.hud-dmgdirs {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.dmgdir-tick {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 24px;
+  background: #ff4d5e;
+  clip-path: polygon(50% 0, 100% 100%, 62% 72%, 50% 88%, 38% 72%, 0 100%);
+  filter: drop-shadow(0 0 6px rgba(255, 60, 80, 0.8));
+  will-change: transform, opacity;
+}
+
 /* ---- respawn overlay ---- */
 .hud-respawn {
   position: absolute;

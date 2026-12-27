@@ -43,6 +43,7 @@ export class Hud {
   private boardKey = '';
   private boardTimer = 0;
   private dmgPool: HTMLDivElement[] = [];
+  private dmgDirPool: HTMLDivElement[] = [];
   private tagPool: HTMLDivElement[] = [];
   private radarPool: HTMLDivElement[] = [];
   private chatItems: { msg: OnlineChatMsg; expires: number }[] = [];
@@ -153,6 +154,7 @@ export class Hud {
       <div class="hud-help" data-el="help"></div>
 
       <div class="hud-dmg-layer" data-el="dmgLayer"></div>
+      <div class="hud-dmgdirs" data-el="dmgDirs"></div>
       <div class="hud-nametags" data-el="nametags"></div>
 
       <div class="hud-radar" data-el="radar" aria-hidden="true">
@@ -222,6 +224,14 @@ export class Hud {
       d.style.display = 'none';
       this.el.dmgLayer.appendChild(d);
       this.dmgPool.push(d);
+    }
+    // damage-direction indicator pool (edge-of-screen threat ticks)
+    for (let i = 0; i < 8; i++) {
+      const t = document.createElement('div');
+      t.className = 'dmgdir-tick';
+      t.style.display = 'none';
+      this.el.dmgDirs.appendChild(t);
+      this.dmgDirPool.push(t);
     }
     // nametag pool
     for (let i = 0; i < 14; i++) {
@@ -589,6 +599,22 @@ export class Hud {
       el.className = `dmg-num${dn.crit ? ' crit' : ''}${dn.kill ? ' kill' : ''}`;
       const txt = dn.kill ? `${dn.amount} ✕` : String(dn.amount);
       if (el.textContent !== txt) el.textContent = txt;
+    }
+
+    // ---- damage-direction indicators (threat ticks around the crosshair)
+    const dirs = x.damageDirs;
+    const rad = Math.min(w, h) * 0.3;
+    for (let i = 0; i < this.dmgDirPool.length; i++) {
+      const el = this.dmgDirPool[i];
+      const d = dirs?.[i];
+      if (!d) {
+        if (el.style.display !== 'none') el.style.display = 'none';
+        continue;
+      }
+      const a = (-d.rel * 180) / Math.PI;
+      el.style.display = 'block';
+      el.style.opacity = String(Math.min(1, Math.max(0, d.t * 1.8)));
+      el.style.transform = `translate(-50%,-50%) rotate(${a.toFixed(1)}deg) translateY(${-rad.toFixed(0)}px)`;
     }
 
     // ---- kill streak badge

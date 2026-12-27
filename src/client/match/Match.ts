@@ -117,6 +117,8 @@ export interface HudExtra {
   hitMarker: number;
   hitMarkerKill: boolean;
   damageFlash: number;
+  /** Edge-of-screen threat ticks: rel = bearing vs view (0 = ahead), t = life 0..1. */
+  damageDirs?: { rel: number; t: number }[];
   killFeed: KillEvent[];
   scoreboard: ScoreEntry[];
   announcement: { text: string; css: string; until: number } | null;
@@ -360,6 +362,8 @@ export class Match {
   hitMarker = 0;
   hitMarkerKill = false;
   damageFlash = 0;
+  /** Damage-direction indicators: rel = bearing vs camera yaw (0 = ahead), t = remaining life. */
+  dmgDirs: { rel: number; t: number }[] = [];
   killFeed: KillEvent[] = [];
   announcement: { text: string; css: string; until: number } | null = null;
   showScoreboard = false;
@@ -2375,6 +2379,18 @@ export class Match {
       this.damageFlash = Math.min(1, this.damageFlash + dealt / 42);
       this.audio.damage();
       this.cameraCtrl.addShake(0.12 + Math.min(0.5, dealt / 110));
+      // damage-direction indicator: bearing of the damage source vs camera yaw
+      const src = attacker ? attacker.chestPosition : point;
+      const ox = src.x - target.position.x;
+      const oz = src.z - target.position.z;
+      if (ox * ox + oz * oz > 0.04) {
+        const worldYaw = Math.atan2(-ox, -oz);
+        let rel = worldYaw - this.cameraCtrl.yaw;
+        while (rel > Math.PI) rel -= Math.PI * 2;
+        while (rel < -Math.PI) rel += Math.PI * 2;
+        this.dmgDirs.push({ rel, t: 1 });
+        if (this.dmgDirs.length > 8) this.dmgDirs.shift();
+      }
     }
 
     if (before && !target.alive) {
@@ -2756,6 +2772,10 @@ export class Match {
     this.built.result.update?.(dt, this.time);
     this.hitMarker = Math.max(0, this.hitMarker - dt * 3.2);
     this.damageFlash = Math.max(0, this.damageFlash - dt * 1.6);
+    for (let i = this.dmgDirs.length - 1; i >= 0; i--) {
+      this.dmgDirs[i].t -= dt * 1.5;
+      if (this.dmgDirs[i].t <= 0) this.dmgDirs.splice(i, 1);
+    }
 
     // MAG-SWING tether line
     const sw = this.local.swingAnchor;
@@ -3734,6 +3754,7 @@ export class Match {
       hitMarker: this.hitMarker,
       hitMarkerKill: this.hitMarkerKill,
       damageFlash: this.damageFlash,
+      damageDirs: this.dmgDirs,
       killFeed: this.killFeed,
       // Scoreboard rows are only rendered while Tab is held; skip rebuilding them every frame.
       scoreboard: this.showScoreboard ? this.buildScoreboard() : EMPTY_SCOREBOARD,
