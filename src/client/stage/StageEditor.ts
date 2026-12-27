@@ -370,6 +370,8 @@ export class StageEditor {
         <div class="se-count" style="font-size:11px;color:#9fb4cc;letter-spacing:1px;"></div>
         <div style="flex:1"></div>
         <button class="se-btn se-edit" style="${btnCss};border-color:rgba(180,107,255,.55);color:#c9a2ff;" title="Command menu (F3)">EDIT</button>
+        <button class="se-btn se-undo" style="${btnCss}" title="Undo (Ctrl+Z)">↶</button>
+        <button class="se-btn se-redo" style="${btnCss}" title="Redo (Ctrl+Shift+Z)">↷</button>
         <button class="se-btn se-lib" style="${btnCss}">LIBRARY</button>
         <button class="se-btn se-net" style="${btnCss};border-color:rgba(47,230,255,.6);color:#7fd8ff;">NETWORK</button>
         <button class="se-btn se-test" style="${btnCss};border-color:rgba(77,255,168,.6);color:#4dffa8;">TEST PLAY</button>
@@ -455,6 +457,8 @@ export class StageEditor {
     this.buildSnapBar(root.querySelector('.se-snapbar') as HTMLElement);
     this.buildViewGizmo(root.querySelector('.se-viewgizmo') as HTMLElement);
     root.querySelector('.se-edit')!.addEventListener('click', () => this.openPalette());
+    root.querySelector('.se-undo')!.addEventListener('click', () => this.undo());
+    root.querySelector('.se-redo')!.addEventListener('click', () => this.redo());
     this.el.name.addEventListener('focus', () => { this.nameUndoSnap = this.takeSnapshot(); });
     this.el.name.addEventListener('input', () => {
       this.state.stage.name = (this.el.name as HTMLInputElement).value || 'UNTITLED STAGE';
