@@ -369,6 +369,23 @@ const xrayOff = await run(`(() => {
 })()`);
 check('x-ray off restores materials', xrayOff > 0.5, `opacity=${xrayOff}`);
 
+// ---------- TEST: beginner/pro UI mode ----------
+await run(`ed.toggleUiMode()`);
+await sleep(150);
+const uiBeg = await run(`({
+  snap: getComputedStyle(document.querySelector('.se-snapbar')).display,
+  gizmo: getComputedStyle(document.querySelector('.se-viewgizmo')).display,
+  out: getComputedStyle(document.querySelector('.se-out-head')).display,
+  pal: getComputedStyle(ed.paletteEl).display !== 'none',
+})`);
+check('beginner hides snap bar', uiBeg.snap === 'none');
+check('beginner hides view gizmo', uiBeg.gizmo === 'none');
+check('beginner hides outliner', uiBeg.out === 'none');
+check('beginner keeps palette', uiBeg.pal === true);
+await run(`ed.toggleUiMode()`);
+await sleep(150);
+check('pro restores snap bar', await run(`getComputedStyle(document.querySelector('.se-snapbar')).display !== 'none'`));
+
 // ---------- errors ----------
 check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 

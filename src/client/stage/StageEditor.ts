@@ -262,6 +262,10 @@ export class StageEditor {
    *  selectable. Session + localStorage persisted; materials are cloned per
    *  mesh and cached in userData so toggling never leaks or rebuilds. */
   private xrayMode = false;
+  /** BEGINNER hides advanced chrome (snap bar, view gizmo, outliner); PRO
+   *  shows everything. Persisted — the core place/select/save flow is
+   *  identical in both modes. */
+  private uiMode: 'beginner' | 'pro' = 'pro';
   /** Collection names hidden via the outliner — a view pref, not stage data. */
   private hiddenCollections = new Set<string>();
   /** Grid step for move/place snapping. */
@@ -332,6 +336,7 @@ export class StageEditor {
       const rc = JSON.parse(localStorage.getItem('mb.se.recent') ?? 'null');
       if (Array.isArray(rc)) this.recentPrefabs = rc.filter((x): x is string => typeof x === 'string').slice(0, 8);
       this.xrayMode = localStorage.getItem('mb.se.xray') === '1';
+      if (localStorage.getItem('mb.se.uimode') === 'beginner') this.uiMode = 'beginner';
     } catch { /* corrupt prefs must not break the editor */ }
     this.ghostMat = new THREE.MeshBasicMaterial({ color: GHOST_OK, transparent: true, opacity: 0.45, depthWrite: false });
     this.scene.add(this.levelRoot);
@@ -347,6 +352,7 @@ export class StageEditor {
     };
     this.buildDom();
     this.bindInput();
+    this.applyUiMode();
     this.resize();
     this.physicsReady = this.initPhysics().catch(() => { /* physics optional — editor still works */ });
   }
@@ -900,6 +906,23 @@ export class StageEditor {
     try { localStorage.setItem('mb.se.xray', this.xrayMode ? '1' : '0'); } catch { /* private mode */ }
     this.applyXray();
     this.hooks.toast(`X-RAY ${this.xrayMode ? 'ON — OTHERS TRANSLUCENT' : 'OFF'}`);
+  }
+
+  private toggleUiMode(): void {
+    this.uiMode = this.uiMode === 'pro' ? 'beginner' : 'pro';
+    try { localStorage.setItem('mb.se.uimode', this.uiMode); } catch { /* private mode */ }
+    this.applyUiMode();
+    this.hooks.toast(`UI MODE: ${this.uiMode.toUpperCase()}`);
+  }
+
+  /** BEGINNER strips advanced chrome — snap bar, view gizmo and the outliner.
+   *  Palette, props, validation and every shortcut keep working. */
+  private applyUiMode(): void {
+    const beginner = this.uiMode === 'beginner';
+    for (const sel of ['.se-snapbar', '.se-viewgizmo', '.se-out-head', '.se-out-list']) {
+      const el = this.uiRoot.querySelector<HTMLElement>(sel);
+      if (el) el.style.display = beginner ? 'none' : '';
+    }
   }
 
   /** Swap non-selected placements to a cached translucent material clone.
@@ -4350,6 +4373,7 @@ export class StageEditor {
       C('View: Toggle Bounds Outline', 'build-bounds rectangle', () => this.toggleViewLayer('bounds')),
       C('View: Toggle Rail Network', 'committed rail tubes', () => this.toggleViewLayer('rails')),
       C('View: Toggle X-Ray', 'non-selected parts become translucent', () => this.toggleXray()),
+      C('UI Mode: Beginner ⇄ Pro', 'beginner hides snap bar, view gizmo, outliner', () => this.toggleUiMode()),
       // snap
       C('Toggle Snap (Shift+Tab)', '', () => this.toggleSnap()),
       C('Grid Size: 0.1', '', () => { this.gridSize = 0.1; this.refreshSnapBar(); }),
