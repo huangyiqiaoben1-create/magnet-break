@@ -3199,6 +3199,38 @@ export class StageEditor {
     this.hooks.toast('STAGE EXPORTED');
   }
 
+  /** Copy the raw stage JSON to the clipboard — paste into chat/tools to
+   *  share a layout without a file round-trip. */
+  private copyStageJson(): void {
+    const payload = JSON.stringify(this.state.stage);
+    void navigator.clipboard?.writeText(payload).then(
+      () => this.hooks.toast('STAGE JSON COPIED'),
+      () => this.hooks.toast('CLIPBOARD UNAVAILABLE'),
+    );
+  }
+
+  /** Import a stage from clipboard JSON — same sanitize path as file import. */
+  private pasteStageJson(): void {
+    void navigator.clipboard?.readText().then((text) => {
+      let raw: unknown;
+      try { raw = JSON.parse(text); } catch { this.hooks.toast('PASTE FAILED — NOT JSON'); return; }
+      const candidate = (raw as { stage?: unknown })?.stage ?? raw;
+      const parsed = parseStage(candidate);
+      if (!parsed) { this.hooks.toast('PASTE FAILED — INVALID STAGE DATA'); return; }
+      this.state.stage = parsed;
+      this.state.selected.clear();
+      this.selectedRailPath = null;
+      this.state.undo = [];
+      this.state.redo = [];
+      this.envUndoSnap = null;
+      this.nameUndoSnap = null;
+      (this.el.name as HTMLInputElement).value = parsed.name;
+      this.refreshAll();
+      this.markDirty();
+      this.hooks.toast(`IMPORTED "${parsed.name}"`);
+    }).catch(() => this.hooks.toast('CLIPBOARD READ FAILED'));
+  }
+
   /** Load a stage JSON file. Accepts the export envelope or a bare stage
    *  object; parseStage() sanitizes + migrates, rejecting corrupt data. */
   private importStageFile(): void {
@@ -4400,6 +4432,8 @@ export class StageEditor {
       C('Save (Ctrl+S)', '', () => void this.save()),
       C('Export Stage File…', 'download .mbstage.json backup', () => this.exportStageFile()),
       C('Import Stage File…', 'load a .mbstage.json / stage JSON', () => this.importStageFile()),
+      C('Copy Stage JSON', 'stage data to clipboard for sharing', () => this.copyStageJson()),
+      C('Paste Stage JSON', 'import stage data from clipboard', () => this.pasteStageJson()),
       C('Test Play (Ctrl+Enter / P)', '', () => this.testPlay()),
       C('Library', 'stage browser', () => this.toggleLibrary()),
       C('Map Network', '', () => this.hooks.onNetwork?.()),
