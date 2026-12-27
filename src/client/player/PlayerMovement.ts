@@ -153,6 +153,7 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
   p.wallRunCd = Math.max(0, p.wallRunCd - dt);
   p.wallRunTime = Math.max(0, p.wallRunTime - dt);
   p.invuln = Math.max(0, p.invuln - dt);
+  p.dmgRelT = Math.max(0, p.dmgRelT - dt * 1.5);
   p.timeSinceDamage += dt;
   p.timeSinceEnergyUse += dt;
 

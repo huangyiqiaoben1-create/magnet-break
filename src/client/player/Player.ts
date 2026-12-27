@@ -67,6 +67,9 @@ export class Player {
   /** BATTLE ROYALE: structures placed by this player (sync + cap). */
   battleBuilt = 0;
   invuln = 0;
+  /** Last damage-source bearing vs this player's view yaw (radians); dmgRelT = freshness 0..1. */
+  dmgRel = 0;
+  dmgRelT = 0;
   timeSinceDamage = 99;
   timeSinceEnergyUse = 99;
   /** seconds during which magnet energy cannot regenerate (TYPHOON FALL fumble) */

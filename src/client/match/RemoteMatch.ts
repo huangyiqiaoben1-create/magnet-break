@@ -405,6 +405,8 @@ export class RemoteMatch implements HudHost {
   private hitMarker = 0;
   private hitMarkerKill = false;
   private damageFlash = 0;
+  /** Guest-side damage-direction ticks, fed by host-replicated dmgRel bearings. */
+  private dmgDirs: { rel: number; t: number }[] = [];
   private localSelf: NetPlayerState | null = null;
   private hasInitialYaw = false;
 
@@ -687,6 +689,10 @@ export class RemoteMatch implements HudHost {
         if (ps.flash > this.damageFlash + 0.05) {
           this.deps.audio.damage();
           this.shake = Math.min(0.8, this.shake + 0.16);
+          if (ps.dmgRel !== undefined) {
+            this.dmgDirs.push({ rel: ps.dmgRel, t: 1 });
+            if (this.dmgDirs.length > 8) this.dmgDirs.shift();
+          }
         }
         if (ps.hit > 0.7 && this.hitMarker < 0.4) {
           if (ps.hitKill) this.deps.audio.kill();
@@ -1449,6 +1455,10 @@ export class RemoteMatch implements HudHost {
     this.hitMarker = Math.max(0, this.hitMarker - dt * 3.2);
     if (this.hitMarker <= 0) this.hitMarkerKill = false;
     this.damageFlash = Math.max(0, this.damageFlash - dt * 1.6);
+    for (let i = this.dmgDirs.length - 1; i >= 0; i--) {
+      this.dmgDirs[i].t -= dt * 1.5;
+      if (this.dmgDirs[i].t <= 0) this.dmgDirs.splice(i, 1);
+    }
     if (this.announcement && this.time > this.announcement.until) this.announcement = null;
   }
 
@@ -1750,6 +1760,7 @@ export class RemoteMatch implements HudHost {
       hitMarker: this.hitMarker,
       hitMarkerKill: this.hitMarkerKill,
       damageFlash: this.damageFlash,
+      damageDirs: this.dmgDirs,
       killFeed: this.killFeed,
       scoreboard: board,
       announcement: this.announcement,

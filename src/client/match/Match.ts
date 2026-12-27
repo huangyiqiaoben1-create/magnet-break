@@ -2168,6 +2168,7 @@ export class Match {
         targetDist: target ? target.position.distanceTo(p.chestPosition) : 0,
         canCombine,
         flash: rt ? rt.flash : 0,
+        dmgRel: p.dmgRelT > 0.05 ? p.dmgRel : undefined,
         hit: rt ? rt.hit : 0,
         hitKill: rt ? rt.hitKill : false,
         streak: this.streaks.get(p.id) ?? 0,
@@ -2375,22 +2376,29 @@ export class Match {
     if (trt) trt.flash = Math.min(1, trt.flash + dealt / 42);
     this.pushNetEvent({ k: 'hit', x: point.x, y: point.y, z: point.z, color: target.teamColor(), crit });
 
+    // damage-direction bearing vs the victim's view (local: camera yaw; remote: body yaw —
+    // replicated to guests via dmgRel so their HUD can show the same threat ticks)
+    const src = attacker ? attacker.chestPosition : point;
+    const ox = src.x - target.position.x;
+    const oz = src.z - target.position.z;
+    if (ox * ox + oz * oz > 0.04) {
+      const viewYaw = target.isLocal ? this.cameraCtrl.yaw : target.yaw;
+      const worldYaw = Math.atan2(-ox, -oz);
+      let rel = worldYaw - viewYaw;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      target.dmgRel = rel;
+      target.dmgRelT = 1;
+      if (target.isLocal) {
+        this.dmgDirs.push({ rel, t: 1 });
+        if (this.dmgDirs.length > 8) this.dmgDirs.shift();
+      }
+    }
+
     if (target.isLocal) {
       this.damageFlash = Math.min(1, this.damageFlash + dealt / 42);
       this.audio.damage();
       this.cameraCtrl.addShake(0.12 + Math.min(0.5, dealt / 110));
-      // damage-direction indicator: bearing of the damage source vs camera yaw
-      const src = attacker ? attacker.chestPosition : point;
-      const ox = src.x - target.position.x;
-      const oz = src.z - target.position.z;
-      if (ox * ox + oz * oz > 0.04) {
-        const worldYaw = Math.atan2(-ox, -oz);
-        let rel = worldYaw - this.cameraCtrl.yaw;
-        while (rel > Math.PI) rel -= Math.PI * 2;
-        while (rel < -Math.PI) rel += Math.PI * 2;
-        this.dmgDirs.push({ rel, t: 1 });
-        if (this.dmgDirs.length > 8) this.dmgDirs.shift();
-      }
     }
 
     if (before && !target.alive) {

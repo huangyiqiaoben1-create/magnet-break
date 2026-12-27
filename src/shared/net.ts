@@ -281,6 +281,8 @@ export interface NetPlayerState {
   canCombine: boolean;
   /** Damage flash 0..1 (for this player's own screen). */
   flash: number;
+  /** Bearing of the last damage source vs this player's view yaw (radians), fresh hits only. */
+  dmgRel?: number;
   /** Hit marker 0..1 (for this player's own crosshair). */
   hit: number;
   hitKill: boolean;
