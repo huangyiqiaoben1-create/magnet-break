@@ -88,6 +88,7 @@ export const defaultSettings = (): Settings => ({
   defaultView: 'third',
   cameraDistance: 4.4,
   cameraShoulder: 0.55,
+  deathCams: true,
   crosshairColor: '#7ff4ff',
   colorblind: false,
   reduceMotion: prefersReducedMotion(),

@@ -1099,7 +1099,7 @@ export class RemoteMatch implements HudHost {
       this.effects.burst(p, ev.crit ? 0xffd27a : ev.color, { count: ev.crit ? 12 : 6, speed: 5, size: 0.1, life: 0.3 });
     } else if (ev.k === 'kill') {
       // my death → orbit the killer's replicated position (killer cam)
-      if (ev.vk === this.myKey && ev.kk && this.playerViews.has(ev.kk)) {
+      if (ev.vk === this.myKey && ev.kk && this.playerViews.has(ev.kk) && this.settings.deathCams !== false) {
         this.killcam = { key: ev.kk, name: ev.n, weapon: ev.w ?? '', t: 2.4, dur: 2.4 };
         this.specKey = ev.kk || null;
         this.specT = 0;
@@ -1637,7 +1637,7 @@ export class RemoteMatch implements HudHost {
 
     // ---- SPECTATE (guest): after the killcam beat, orbit a living player
     // until the respawn snapshot marks us alive again.
-    const meDead = !!this.localSelf && this.localSelf.alive === false;
+    const meDead = this.settings.deathCams !== false && !!this.localSelf && this.localSelf.alive === false;
     if (!meDead) {
       this.specKey = null;
       this.specName = '';

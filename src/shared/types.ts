@@ -381,6 +381,8 @@ export interface Settings {
   defaultView: 'third' | 'first';
   cameraDistance: number;
   cameraShoulder: number;
+  /** Killer cam + death spectate cinematics on death. */
+  deathCams: boolean;
   crosshairColor: string;
   colorblind: boolean;
   showFps: boolean;

@@ -2540,7 +2540,7 @@ export class Match {
     // KILLER CAM: orbit the killer for a beat so you see what finished you
     // (skipped when the revival pipeline takes over — it owns the camera)
     if (victim.isLocal) this.lastKiller = killer;
-    if (victim.isLocal && killer && killer !== victim && killer.alive && this.isEnemy(killer, victim)) {
+    if (victim.isLocal && this.settings.deathCams !== false && killer && killer !== victim && killer.alive && this.isEnemy(killer, victim)) {
       this.cameraCtrl.startKillcam(killer, victim.noRespawn ? 3.2 : 2.3);
       this.kcWeapon = weaponLabel;
       this.kcPlace = 0;
@@ -3563,7 +3563,7 @@ export class Match {
   private updateSpectateTarget(): void {
     const me = this.local;
     const cc = this.cameraCtrl;
-    if (me.alive) {
+    if (me.alive || this.settings.deathCams === false) {
       if (cc.spectate) cc.setSpectate(null);
       return;
     }

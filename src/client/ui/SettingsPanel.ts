@@ -217,6 +217,7 @@ export function renderSettings(ctx: PanelCtx, returnTo: ReturnTo): HTMLElement {
         toggle('BLOOM', 'ブルーム発光', () => s.bloom, (v) => set('bloom', v)),
         toggle('MOTION BLUR', 'モーションブラー（画面効果）', () => s.motionBlur, (v) => set('motionBlur', v)),
         toggle('CAMERA SHAKE', 'カメラシェイク', () => s.cameraShake, (v) => set('cameraShake', v)),
+        toggle('DEATH CAMS', 'キルカム＆観戦カメラ', () => s.deathCams !== false, (v) => set('deathCams', v)),
         el('p', { class: 'set-hint' }, 'LOW プリセットはスマートフォン向けです。ULTRA PERF は FPS を最優先し、影・ブルーム・パーティクル・解像度を最低限に抑えます（ゲーム内容は変わりません）。解像度スケールを下げるとフレームレートが向上します。'),
       );
     } else if (tab === 'controls') {
