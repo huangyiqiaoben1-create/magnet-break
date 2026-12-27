@@ -1,7 +1,20 @@
 import { defineConfig } from 'vite';
+import path from 'node:path';
 
 export default defineConfig({
   base: './',
+  resolve: {
+    alias: [
+      {
+        // rapier3d-compat embeds its wasm as ~4MB of base64 inside the JS bundle.
+        // vendor/rapier-compat.mjs is the same file with that payload stripped;
+        // PhysicsWorld.init() passes the real .wasm asset URL to RAPIER.init().
+        // Exact match only — subpath imports must not be rewritten.
+        find: /^@dimforge\/rapier3d-compat$/,
+        replacement: path.resolve(import.meta.dirname, 'vendor/rapier-compat.mjs'),
+      },
+    ],
+  },
   server: {
     host: true,
     port: 5173,

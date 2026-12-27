@@ -1,4 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
+// vite alias swaps the compat bundle for vendor/rapier-compat.mjs, which has the
+// embedded base64 wasm stripped — init() below feeds it this real .wasm asset.
+import rapierWasmUrl from '../../../vendor/rapier_wasm3d_bg.wasm?url';
 import * as THREE from 'three';
 import { FIXED_DT } from '../../shared/constants';
 
@@ -32,7 +35,9 @@ export class PhysicsWorld {
 
   async init(): Promise<void> {
     if (this.initialised) return;
-    await RAPIER.init();
+    // compat typings declare init() with no args, but the runtime forwards
+    // module_or_path to wasm-bindgen (string URL -> fetch + instantiateStreaming)
+    await (RAPIER.init as unknown as (input?: string) => Promise<void>)(rapierWasmUrl);
     this.world = new RAPIER.World({ x: 0, y: -26, z: 0 });
     this.world.timestep = FIXED_DT;
     this.levelBody = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
