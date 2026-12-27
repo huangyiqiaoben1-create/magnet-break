@@ -177,7 +177,7 @@ export class Hud {
       <div class="hud-killcam" data-el="killcam">
         <div class="hud-kc-bar hud-kc-top"></div>
         <div class="hud-kc-bar hud-kc-bottom"></div>
-        <div class="hud-kc-tag"><span class="hud-kc-name" data-el="kcName"></span><span class="hud-kc-sub">ELIMINATED YOU</span></div>
+        <div class="hud-kc-tag"><span class="hud-kc-name" data-el="kcName"></span><span class="hud-kc-sub" data-el="kcSub">ELIMINATED YOU</span></div>
       </div>
 
       <div class="hud-revival" data-el="revival">
@@ -562,7 +562,10 @@ export class Hud {
     // ---- killer cam letterbox + killer name
     const kc = x.killcam;
     this.setClass('killcam', `hud-killcam${kc ? ' show' : ''}`);
-    if (kc) this.setText('kcName', kc.name);
+    if (kc) {
+      this.setText('kcName', kc.name);
+      this.setText('kcSub', `ELIMINATED YOU${kc.weapon ? ` · ${kc.weapon}` : ''}${kc.place ? ` · #${kc.place}` : ''}`);
+    }
 
     // ---- speed lines
     const spd = Math.hypot(match.local.velocity.x, match.local.velocity.z);

@@ -140,7 +140,7 @@ export interface HudExtra {
   /** BATTLE ROYALE: inventory panel, item bag, loot prompt and tactical-map data. */
   br?: BrHudExtra | null;
   /** KILLER CAM overlay: who eliminated you and remaining cinematic time. */
-  killcam?: { name: string; t: number } | null;
+  killcam?: { name: string; weapon?: string; place?: number; t: number } | null;
 }
 
 /** BATTLE ROYALE tactical overview + inventory data for the HUD. */
@@ -367,6 +367,8 @@ export class Match {
   /** Damage-direction indicators: rel = bearing vs camera yaw (0 = ahead), t = remaining life. */
   dmgDirs: { rel: number; t: number }[] = [];
   private hbT = 0;
+  private kcWeapon = '';
+  private kcPlace = 0;
   killFeed: KillEvent[] = [];
   announcement: { text: string; css: string; until: number } | null = null;
   showScoreboard = false;
@@ -2531,6 +2533,12 @@ export class Match {
     // (skipped when the revival pipeline takes over — it owns the camera)
     if (victim.isLocal && killer && killer !== victim && killer.alive && this.isEnemy(killer, victim)) {
       this.cameraCtrl.startKillcam(killer, victim.noRespawn ? 3.2 : 2.3);
+      this.kcWeapon = weaponLabel;
+      this.kcPlace = 0;
+      if (this.modeId === 'free' || this.modeId === 'battleroyale') {
+        const idx = this.buildScoreboard().findIndex((b) => b.isSelf);
+        this.kcPlace = idx >= 0 ? idx + 1 : 0;
+      }
     }
 
     // death burst
@@ -2542,6 +2550,7 @@ export class Match {
       vk: this.netKeyOf(victim),
       kk: killer && killer !== victim ? this.netKeyOf(killer) : '',
       n: killer && killer !== victim ? killer.name : 'VOID',
+      w: weaponLabel,
     });
     this.effects.burst(victim.chestPosition, burstColor, {
       count: 36,
@@ -3791,7 +3800,7 @@ export class Match {
       hitMarkerKill: this.hitMarkerKill,
       damageFlash: this.damageFlash,
       damageDirs: this.dmgDirs,
-      killcam: this.cameraCtrl.killcam ? { name: this.cameraCtrl.killcam.target.name, t: this.cameraCtrl.killcam.t } : null,
+      killcam: this.cameraCtrl.killcam ? { name: this.cameraCtrl.killcam.target.name, weapon: this.kcWeapon, place: this.kcPlace, t: this.cameraCtrl.killcam.t } : null,
       killFeed: this.killFeed,
       // Scoreboard rows are only rendered while Tab is held; skip rebuilding them every frame.
       scoreboard: this.showScoreboard ? this.buildScoreboard() : EMPTY_SCOREBOARD,

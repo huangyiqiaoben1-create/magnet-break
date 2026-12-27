@@ -391,6 +391,8 @@ export interface NetEventKill {
   kk: string;
   /** killer display name for the letterbox tag */
   n: string;
+  /** weapon label that scored the kill */
+  w: string;
 }
 
 export type NetEvent = NetEventShot | NetEventBoom | NetEventHit | NetEventKill;

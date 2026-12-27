@@ -409,7 +409,7 @@ export class RemoteMatch implements HudHost {
   private dmgDirs: { rel: number; t: number }[] = [];
   private hbT = 0;
   /** Guest killer cam: orbit the killer's replicated view after my death. */
-  private killcam: { key: string; name: string; t: number; dur: number } | null = null;
+  private killcam: { key: string; name: string; weapon: string; t: number; dur: number } | null = null;
   private localSelf: NetPlayerState | null = null;
   private hasInitialYaw = false;
 
@@ -1096,7 +1096,7 @@ export class RemoteMatch implements HudHost {
     } else if (ev.k === 'kill') {
       // my death → orbit the killer's replicated position (killer cam)
       if (ev.vk === this.myKey && ev.kk && this.playerViews.has(ev.kk)) {
-        this.killcam = { key: ev.kk, name: ev.n, t: 2.4, dur: 2.4 };
+        this.killcam = { key: ev.kk, name: ev.n, weapon: ev.w ?? '', t: 2.4, dur: 2.4 };
       }
     }
   }
@@ -1813,7 +1813,7 @@ export class RemoteMatch implements HudHost {
       hitMarkerKill: this.hitMarkerKill,
       damageFlash: this.damageFlash,
       damageDirs: this.dmgDirs,
-      killcam: this.killcam ? { name: this.killcam.name, t: this.killcam.t } : null,
+      killcam: this.killcam ? { name: this.killcam.name, weapon: this.killcam.weapon, t: this.killcam.t } : null,
       killFeed: this.killFeed,
       scoreboard: board,
       announcement: this.announcement,
