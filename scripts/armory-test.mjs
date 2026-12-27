@@ -24,6 +24,8 @@ await sleep(800);
 
 const browser = await puppeteer.launch({ executablePath: exe, headless: 'new', args: ['--window-size=1400,900'] });
 const page = await browser.newPage();
+
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 await page.setViewport({ width: 1400, height: 900 });
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });

@@ -17,6 +17,8 @@ for (let i = 0; i < 80; i++) { try { const r = await fetch(`http://localhost:${P
 await sleep(500);
 const browser = await puppeteer.launch({ executablePath: exe, headless: 'new', args: ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader', '--mute-audio', '--no-sandbox', '--window-size=960,540'], defaultViewport: { width: 960, height: 540 } });
 const page = await browser.newPage();
+
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
 await page.goto(`http://localhost:${PORT}/`, { waitUntil: 'domcontentloaded' });
 await page.waitForFunction(() => window.__magnetBreak && window.__magnetBreak.mode === 'menu', { timeout: 30000 });

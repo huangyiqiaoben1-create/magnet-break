@@ -32,6 +32,8 @@ const browser = await puppeteer.launch({
   defaultViewport: { width: 960, height: 540 },
 });
 const page = await browser.newPage();
+
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 const errors = [];
 page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });

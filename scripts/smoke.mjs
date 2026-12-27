@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
+import { launchMatchUI } from './lib/ui-flow.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(ROOT, 'test-output');
@@ -63,6 +64,8 @@ const browser = await puppeteer.launch({
 });
 
 const page = await browser.newPage();
+
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 if (MOBILE) {
   await page.setUserAgent(
     'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
@@ -142,12 +145,12 @@ await shot(MOBILE ? 'm01-title' : '01-title');
 
 if (!MOBILE) {
   console.log('== navigate menus ==');
-  await clickText('ARSENAL');
-  await shot('02-arsenal');
+  await clickText('LOADOUT');
+  await shot('02-loadout');
   await clickText('BACK');
 
-  await clickText('COLLECTION');
-  await shot('03-collection');
+  await clickText('OPERATOR');
+  await shot('03-operator');
   await clickText('BACK');
 
   await clickText('SETTINGS');
@@ -160,19 +163,19 @@ if (!MOBILE) {
   await shot('06-help');
   await clickText('BACK');
 
-  await clickText('ONLINE');
-  await shot('07-online');
+  await clickText('FEEDBACK');
+  await shot('07-feedback');
+  await clickText('BACK');
+
+  await clickText('ACCOUNT');
+  await shot('08-account');
   await clickText('BACK');
 }
 
 console.log('== launch match ==');
-await clickText(MOBILE ? 'DEPLOY' : 'DEPLOY');
-await sleep(500);
-if (!MOBILE) await shot('08-mode-select');
-// pick training mode & first map, then launch
-await clickText('TRAINING');
-await sleep(300);
-await shot(MOBILE ? 'm02-mode-select' : '09-mode-training');
+await launchMatchUI(page, 'TRAINING', null);
+await sleep(400);
+if (!MOBILE) await shot('09-match-launch');
 const launched = await page.evaluate(() => {
   const btn = document.querySelector('.btn-launch');
   if (btn) {

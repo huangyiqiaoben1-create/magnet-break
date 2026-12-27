@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
+import { launchMatchUI } from './lib/ui-flow.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(ROOT, 'test-output');
@@ -37,6 +38,8 @@ const browser = await puppeteer.launch({
   defaultViewport: { width: 960, height: 540 },
 });
 const page = await browser.newPage();
+
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 const errors = [];
 page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));
 page.on('console', (m) => {
@@ -74,20 +77,7 @@ async function clickText(t) {
 const G = (fn, arg) => page.evaluate(fn, arg);
 
 // launch a bot match on a normal arena (revival-enabled mode)
-await page.evaluate(() => window.__magnetBreak.toTitle());
-await sleep(400);
-await clickText('プレイ');
-await sleep(300);
-await clickText('ローカル');
-await sleep(400);
-await clickText('FREE MAGNET');
-await sleep(400);
-await clickText('次へ');
-await sleep(600);
-await clickText('SKYLINE DISTRICT');
-await sleep(300);
-await page.evaluate(() => document.querySelector('.btn-launch')?.click() ?? [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('DEPLOY'))?.click());
-await sleep(500);
+await launchMatchUI(page, 'FREE MAGNET', 'SKYLINE DISTRICT');
 await page.waitForFunction(() => window.__magnetBreak.match && !window.__magnetBreak.match.finished, { timeout: 20000 });
 
 // fast-forward past the countdown
@@ -99,6 +89,15 @@ check('match running', await G(() => window.__magnetBreak.match.countdown <= 0))
 check('revival layout exists', await G(() => !!window.__magnetBreak.match.built.result.revival));
 check('revival systems active', await G(() => !!window.__magnetBreak.match.revivalRails && !!window.__magnetBreak.match.revivalEnergy));
 
+// Freeze the live rAF loop's match.update so manual stepping below is the only
+// sim driver — otherwise wall-clock updates race the SELECT auto-confirm window.
+await G(() => {
+  const m = window.__magnetBreak.match;
+  window.__rtUpdate = m.update.bind(m);
+  window.__rtFrozen = true;
+  m.update = (dt) => { if (!window.__rtFrozen) window.__rtUpdate(dt); };
+});
+
 const PHASE = { NONE: 0, PREP: 1, SELECT: 2, RAIL: 3, EXIT: 4, MAT: 5 };
 const step = (n = 1) =>
   G((count) => {
@@ -106,7 +105,7 @@ const step = (n = 1) =>
     const me = m.local;
     const trace = [];
     for (let i = 0; i < count; i++) {
-      m.update(1 / 60);
+      window.__rtUpdate(1 / 60);
       if (me.alive) me.invuln = Math.max(me.invuln, 30); // keep bots from re-killing mid-test
       trace.push({
         ph: me.revivalPhase,
@@ -129,20 +128,30 @@ const prep = tr.find((s) => s.ph === PHASE.PREP);
 check('entered PREP phase', !!prep, JSON.stringify(tr.slice(0, 3)));
 check('model hidden during PREP', prep ? !prep.vis : true);
 
-// SELECT phase — exercise rail selection input
-tr = await step(80);
+// SELECT phase — advance in small chunks and stop the moment it begins so the
+// 2.2s auto-confirm window cannot expire before the rail-select evaluate runs.
+tr = [];
+for (let k = 0; k < 40 && !tr.some((s) => s.ph === PHASE.SELECT); k++) tr = tr.concat(await step(5));
 const sel = tr.find((s) => s.ph === PHASE.SELECT);
 check('entered SELECT phase', !!sel);
 check('model hidden during SELECT', sel ? !sel.vis : true);
 
-// pick UPPER rail (index 0) then confirm via the public HUD path
-await G(() => {
+// pick UPPER rail (index 0) then confirm via the public HUD path.
+// Atomic inside one evaluate: the live rAF loop can otherwise burn through the
+// 2.2s SELECT window between separate evaluate calls and auto-confirm rail 1.
+const selRes = await G(() => {
   const m = window.__magnetBreak.match;
+  const me = m.local;
+  for (let i = 0; i < 400 && (me.revivalPhase === 0 || me.revivalPhase === 1); i++) window.__rtUpdate(1 / 60);
+  if (me.revivalPhase !== 2) return { phase: me.revivalPhase };
   m.railSelect(0);
-  return m.local.revivalRail;
+  const highlighted = me.revivalRail;
+  m.railConfirm();
+  for (let i = 0; i < 5; i++) window.__rtUpdate(1 / 60);
+  return { phase: me.revivalPhase, highlighted, global: me.revivalRailGlobal };
 });
-check('railSelect highlights upper rail', (await G(() => window.__magnetBreak.match.local.revivalRail)) === 0);
-await G(() => window.__magnetBreak.match.railConfirm());
+check('railSelect highlights upper rail', selRes.highlighted === 0, JSON.stringify(selRes));
+check('rail confirm accepted', selRes.phase === 3, JSON.stringify(selRes));
 
 // ride the rail, exit, materialize — one continuous trace covering the whole pipeline
 tr = await step(60 * 20);

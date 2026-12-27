@@ -46,6 +46,8 @@ const browser = await puppeteer.launch({
 
 for (const vp of VIEWPORTS) {
   const page = await browser.newPage();
+
+  await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
   await page.setViewport({ width: vp.width, height: vp.height, isMobile: vp.mobile, hasTouch: vp.mobile });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));

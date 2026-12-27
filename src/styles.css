@@ -1716,7 +1716,7 @@ body.is-mobile .hud-rail-name {
   color: #ffe2ae;
 }
 .tc-dash {
-  right: calc(16px + 184px * var(--tc-scale));
+  right: calc(16px + 260px * var(--tc-scale));
   bottom: calc(18px + 114px * var(--tc-scale));
   width: calc(60px * var(--tc-scale));
   height: calc(60px * var(--tc-scale));
@@ -1853,7 +1853,7 @@ body.is-mobile .hud-rail-name {
   right: auto;
 }
 .touch-controls.left-handed .tc-dash {
-  left: calc(16px + 184px * var(--tc-scale));
+  left: calc(16px + 260px * var(--tc-scale));
   right: auto;
 }
 .touch-controls.left-handed .tc-mode {

@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
+import { launchMatchUI } from './lib/ui-flow.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(ROOT, 'test-output');
@@ -33,6 +34,8 @@ const browser = await puppeteer.launch({
   defaultViewport: { width: 960, height: 540 },
 });
 const page = await browser.newPage();
+
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 const errors = [];
 page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -61,20 +64,7 @@ async function clickText(t) {
 const G = (fn, arg) => page.evaluate(fn, arg);
 
 // ---- launch sandbox match (no bots needed; weapon test only)
-await page.evaluate(() => window.__magnetBreak.toTitle());
-await sleep(400);
-await clickText('プレイ');
-await sleep(300);
-await clickText('ローカル');
-await sleep(400);
-await clickText('FREE MAGNET');
-await sleep(400);
-await clickText('次へ');
-await sleep(600);
-await clickText('SKYLINE DISTRICT');
-await sleep(300);
-await page.evaluate(() => document.querySelector('.btn-launch')?.click() ?? [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('DEPLOY'))?.click());
-await sleep(500);
+await launchMatchUI(page, 'FREE MAGNET', 'SKYLINE DISTRICT');
 await page.waitForFunction(() => window.__magnetBreak.match && !window.__magnetBreak.match.finished, { timeout: 20000 });
 await G(() => {
   const m = window.__magnetBreak.match;

@@ -4,6 +4,7 @@ import path from 'node:path';
 const exe = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find((p) => existsSync(p));
 const browser = await puppeteer.launch({ executablePath: exe, headless: 'new' });
 const page = await browser.newPage();
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 const root = path.resolve(import.meta.dirname, '..').split(path.sep).join('/');
 for (const f of process.argv.slice(2)) {
   const url = 'file:///' + root + '/' + f;

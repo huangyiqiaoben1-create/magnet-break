@@ -35,6 +35,7 @@ await new Promise((r) => server.listen(4899, r));
 const exe = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const browser = await puppeteer.launch({ executablePath: exe, headless: 'new' });
 const page = await browser.newPage();
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 for (const f of process.argv.slice(2)) {
   const info = await page.evaluate(async (u) => {
     const v = document.createElement('video');

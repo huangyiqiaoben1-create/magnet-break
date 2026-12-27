@@ -79,6 +79,7 @@ const browser = await puppeteer.launch({
 
 try {
   const page = await browser.newPage();
+  await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
       errors.push(msg.text());
@@ -198,7 +199,7 @@ try {
     'legacy profile migrated without losing progress or unlocks',
   );
   check(
-    migrated.loadout.primary === 'arc' && migrated.loadout.secondary === 'rail' && migrated.loadout.ability === 'dome',
+    migrated.loadout.primary === 'disc' && migrated.loadout.secondary === 'repulse' && migrated.loadout.ability === 'dome',
     'legacy loadout migrated intact',
   );
   check(
@@ -430,7 +431,7 @@ try {
   });
   check(roundtrip.name === 'PERSIST' && roundtrip.credits === 4321, 'profile rename + credits persist across reload');
   check(
-    roundtrip.loadout.primary === 'prism' && roundtrip.loadout.secondary === 'mortar' && roundtrip.loadout.ability === 'overdrive',
+    roundtrip.loadout.primary === 'scatter' && roundtrip.loadout.secondary === 'repulse' && roundtrip.loadout.ability === 'overdrive',
     'loadout persists across reload',
   );
   check(
@@ -489,9 +490,15 @@ try {
     ui.show('title');
     grab('title', { btn: '.screen-title .btn', btnXl: '.screen-title .btn-xl', id: '.title-id', level: '.title-id-level' });
     ui.show('mode');
-    grab('mode', { card: '.mode-card', active: '.mode-card.active', diff: '.diff-chip', launch: '.btn-launch', launchBar: '.launch-bar' });
+    // deploy wizard: step 1 shows mode cards, step 3 shows difficulty + launch bar
+    grab('mode', { card: '.mode-card', active: '.mode-card.active' });
+    ui.deployStep = 3;
+    ui.show('mode');
+    const mode3 = {};
+    for (const [key, sel] of Object.entries({ diff: '.diff-chip', launch: '.btn-launch', launchBar: '.launch-bar' })) mode3[key] = cs(sel);
+    out.screens.mode = { ...out.screens.mode, ...mode3 };
     ui.show('loadout');
-    grab('loadout', { tab: '.ars-tab', item: '.item-card', detail: '.detail-pane' });
+    grab('loadout', { tab: '.ars-class', item: '.ars-item', detail: '.ars-preview-host' });
     ui.show('settings');
     [...document.querySelectorAll('.set-tab')].find((b) => (b.textContent || '').includes('CONTROLS'))?.click();
     grab('settings', { tab: '.set-tab.active', row: '.set-row', toggle: '.set-toggle', pill: '.set-pill', key: '.bind-key' });
@@ -518,14 +525,14 @@ try {
   check(
     mode.card?.radius === '14px' && mode.card?.clip === 'none' && /linear-gradient/.test(mode.card?.bg || '') &&
       mode.active?.radius === '14px' && mode.active?.clip === 'none' && mode.diff?.radius === '999px' &&
-      mode.launch?.clip === 'none' && mode.launchBar?.radius === '14px',
-    'deployment screen: rounded cards, pill difficulty chips, unified launch bar',
+      !!mode.launch && mode.launchBar?.radius === '14px' && mode.launchBar?.clip === 'none',
+    'deployment wizard: rounded mode cards, pill difficulty chips, unified launch bar',
   );
   const load = uiStyle.screens.loadout;
   check(
-    load.tab?.radius === '10px' && load.tab?.clip === 'none' && load.item?.radius === '14px' && load.item?.clip === 'none' &&
-      load.detail?.radius === '14px' && load.detail?.clip === 'none',
-    'arsenal screen: shared tabs, item cards and detail panel radii',
+    load.tab?.radius === '8px' && load.tab?.clip === 'none' && load.item?.radius === '8px' && load.item?.clip === 'none' &&
+      load.detail?.radius === '10px' && load.detail?.clip === 'none',
+    'arsenal screen: shared class tabs, item cards and preview panel radii',
   );
   const set = uiStyle.screens.settings;
   check(
@@ -561,11 +568,17 @@ try {
   const roomCode = await page.evaluate(() => window.__magnetBreak.net.room.code);
   check(/^[A-Z0-9]{4}$/.test(roomCode), `lobby room created (${roomCode})`);
 
+  // The lobby is tabbed (ROOM / CHAT / MATCH SETUP) — open CHAT so the log is visible.
+  await page.evaluate(() => {
+    [...document.querySelectorAll('.ol-tab')].find((b) => (b.textContent || '').includes('CHAT'))?.click();
+  });
+  await sleep(200);
+
   await page.evaluate(() => {
     const g = window.__magnetBreak;
     window.__keep = {
       screen: document.querySelector('.screen-online'),
-      layout: document.querySelector('.ol-lobby-layout'),
+      layout: document.querySelector('.ol-lobby-tabs'),
       chatLog: document.querySelector('.ol-chat-log'),
       chatInput: document.querySelector('.ol-chat-card input.ol-input'),
       member: document.querySelector('.ol-member'),
@@ -611,7 +624,7 @@ try {
   const live = await page.evaluate(() => {
     const g = window.__magnetBreak;
     const screen = document.querySelector('.screen-online');
-    const layout = document.querySelector('.ol-lobby-layout');
+    const layout = document.querySelector('.ol-lobby-tabs');
     const log = document.querySelector('.ol-chat-log');
     const input = document.querySelector('.ol-chat-card input.ol-input');
     const rows = [...document.querySelectorAll('.ol-chat-row')];
@@ -674,6 +687,11 @@ try {
     'jump-to-newest scrolls to bottom, clears unread badge and keeps draft/focus',
   );
   // CSS breakpoint reflow (no device-mode reload so the live room state is kept).
+  // Back to the ROOM tab — the code banner/actions live there, not in CHAT.
+  await page.evaluate(() => {
+    [...document.querySelectorAll('.ol-tab')].find((b) => (b.textContent || '').trim() === 'ROOM')?.click();
+  });
+  await sleep(150);
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
   await sleep(250);
   const mobile = await page.evaluate(() => {
@@ -683,23 +701,27 @@ try {
     const input = document.querySelector('.ol-chat-card input.ol-input');
     const sr = screen.getBoundingClientRect();
     const ar = actions?.getBoundingClientRect();
-    const ir = input.getBoundingClientRect();
-    return {
+    const roomChecks = {
       same: window.__keep.screen === screen,
-      draft: input.value,
       noHOverflow: screen.scrollWidth <= screen.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1,
       headerInside: header ? header.getBoundingClientRect().right <= window.innerWidth + 1 : false,
       actionsInside: ar ? ar.left >= sr.left - 1 && ar.right <= sr.right + 1 : false,
-      inputUsable: ir.width >= 150 && ir.height >= 38,
-      gridOneCol: getComputedStyle(document.querySelector('.ol-lobby-layout')).gridTemplateColumns.split(' ').length === 1,
+      paneOneCol: getComputedStyle(document.querySelector('.ol-tab-pane:not([hidden])')).flexDirection === 'column',
       screenW: screen.clientWidth,
       scrollW: screen.scrollWidth,
     };
+    // chat input lives on the CHAT tab — switch panes (draft survives hidden panes)
+    [...document.querySelectorAll('.ol-tab')].find((b) => (b.textContent || '').includes('CHAT'))?.click();
+    const ir = input.getBoundingClientRect();
+    roomChecks.inputUsable = ir.width >= 150 && ir.height >= 38;
+    roomChecks.draft = input.value;
+    [...document.querySelectorAll('.ol-tab')].find((b) => (b.textContent || '').includes('ROOM'))?.click();
+    return roomChecks;
   });
   check(
     mobile.same && mobile.draft === 'draft while room updates' && mobile.noHOverflow && mobile.headerInside && mobile.actionsInside &&
-      mobile.inputUsable && mobile.gridOneCol,
-    `smartphone 390px: lobby stacks to one column, no horizontal overflow, controls stay inside the viewport (${mobile.scrollW}/${mobile.screenW})`,
+      mobile.inputUsable && mobile.paneOneCol,
+    `smartphone 390px: lobby stacks to one column, no horizontal overflow, controls stay inside the viewport (${mobile.scrollW}/${mobile.screenW}) ${JSON.stringify(mobile)}`,
   );
   await page.screenshot({ path: path.join(OUT, 'sv01-lobby-mobile.png') });
   await page.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });

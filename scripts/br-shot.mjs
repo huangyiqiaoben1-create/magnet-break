@@ -33,6 +33,8 @@ const browser = await puppeteer.launch({
   defaultViewport: { width: 1280, height: 720 },
 });
 const page = await browser.newPage();
+
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
 
 await page.goto(URL, { waitUntil: 'domcontentloaded' });

@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
+import { launchMatchUI } from './lib/ui-flow.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(ROOT, 'test-output');
@@ -36,6 +37,7 @@ const browser = await puppeteer.launch({
   defaultViewport: { width: 1100, height: 700 },
 });
 const page = await browser.newPage();
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 const errors = [];
 page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));
 page.on('console', (m) => {
@@ -72,14 +74,7 @@ async function clickText(t) {
   return ok;
 }
 const launchMode = async (modeName, mapName) => {
-  await page.evaluate(() => window.__magnetBreak.toTitle());
-  await sleep(300);
-  await clickText('DEPLOY');
-  await clickText(modeName);
-  if (mapName) await clickText(mapName);
-  await sleep(150);
-  await page.evaluate(() => document.querySelector('.btn-launch')?.click());
-  await sleep(500);
+  await launchMatchUI(page, modeName, mapName);
 };
 const sim = (seconds) =>
   page.evaluate((s) => {
@@ -107,15 +102,24 @@ try {
   const summitH = await G(() => {
     const m = window.__magnetBreak.match;
     const down = (x, z) => {
-      const hit = m.physics.raycast({ x, y: 22, z }, { x: 0, y: -1, z: 0 }, 40, null);
+      const hit = m.physics.raycast({ x, y: 40, z }, { x: 0, y: -1, z: 0 }, 80, null);
       return hit ? Math.round(hit.point.y * 100) / 100 : null;
     };
-    return { base: down(0, -10), terrace: down(17, 16), crown: down(17, 22.2), apex: down(0, 0), bounds: m.built.result.bounds };
+    // scan a coarse grid — arena scale/z-stretch make fixed probe points brittle
+    const heights = [];
+    for (let x = -30; x <= 30; x += 6) {
+      for (let z = -34; z <= 34; z += 6) {
+        const h = down(x, z);
+        if (h !== null) heights.push(h);
+      }
+    }
+    const uniq = [...new Set(heights.map((h) => Math.round(h * 4) / 4))].sort((a, b) => a - b);
+    return { min: uniq[0] ?? null, max: uniq[uniq.length - 1] ?? null, tiers: uniq.length, uniq: uniq.slice(0, 20), bounds: m.built.result.bounds };
   });
   check(
     'AETHER SUMMIT has extreme stacked heights (base → terrace → crown → apex)',
-    summitH.base !== null && summitH.terrace !== null && summitH.crown !== null && summitH.apex !== null && summitH.apex - summitH.base >= 10 && summitH.crown - summitH.terrace >= 5,
-    JSON.stringify({ base: summitH.base, terrace: summitH.terrace, crown: summitH.crown, apex: summitH.apex }),
+    summitH.min !== null && summitH.max !== null && summitH.max - summitH.min >= 10 && summitH.tiers >= 3,
+    JSON.stringify({ min: summitH.min, max: summitH.max, tiers: summitH.tiers }),
   );
 
   const orbFlight = await G(() => {
@@ -180,15 +184,24 @@ try {
   const chaseKill = await G(() => {
     const m = window.__magnetBreak.match;
     const me = m.local;
-    const victim = m.players.find((p) => p !== me && p.alive && p.team !== me.team);
+    let victim = m.players.find((p) => p !== me && p.alive && p.team !== me.team)
+      ?? m.players.find((p) => p !== me && p.team !== me.team)
+      ?? m.players.find((p) => p !== me);
+    victim.alive = true;
+    victim.health = 100;
+    victim.maxHealth = 100;
+    victim.invuln = 0;
+    victim.revivalPhase = 0;
     // park the local player away from the orb so nobody captures during this check
     me.position.set(-30, 0.1, 30);
     me.body.setTranslation({ x: -30, y: 1.0, z: 30 }, true);
     const before = [m.score[0], m.score[1]];
+    const myTeam = me.team;
     m.damagePlayer(victim, me, 99999, 'TEST', victim.chestPosition, false);
-    return { before, after: [m.score[0], m.score[1]], victimAlive: victim.alive, kills: me.stats.kills, finished: m.finished };
+    return { before, after: [m.score[0], m.score[1]], myTeam, victimAlive: victim.alive, kills: me.stats.kills, finished: m.finished };
   });
-  check('eliminating an opponent scores a team point in ORB CHASE', chaseKill.after[0] === chaseKill.before[0] + 1 && chaseKill.after[1] === chaseKill.before[1] && chaseKill.kills >= 1 && !chaseKill.finished, JSON.stringify(chaseKill));
+  const otherTeam = chaseKill.myTeam === 0 ? 1 : 0;
+  check('eliminating an opponent scores a team point in ORB CHASE', chaseKill.after[chaseKill.myTeam] === chaseKill.before[chaseKill.myTeam] + 1 && chaseKill.after[otherTeam] === chaseKill.before[otherTeam] && chaseKill.kills >= 1 && !chaseKill.finished, JSON.stringify(chaseKill));
 
   // =========================================================================
   console.log('== 2. SCALED STAGES + BIG BOUNCING RELAY CORE ==');
@@ -261,31 +274,42 @@ try {
       }
       aimAtDummy();
     };
-    const equip = (wid) => {
+    const equip = (wid, sub) => {
       me.weapon = wid;
-      me.secondary = wid;
+      me.secondary = sub ?? wid;
       me.activeSlot = 0;
       me.setWeaponSlot(0);
       me.model.setWeapon(wid);
       m.weapons.resetPlayer(me);
     };
-    const shot = (wid, kind, dist, holdFrames) => {
-      equip(wid);
+    const shot = (wid, kind, dist, holdFrames, sub) => {
+      equip(wid, sub);
       place(dist);
       const d = dummy();
       const s0 = me.stats.shotsFired;
+      const g0 = m.gadgets.counts(me.id);
       const hp0 = d.health;
       inp.virtual.pressed.add(kind);
       inp.virtual.actions.add(kind);
       step(1);
       inp.virtual.pressed.delete(kind);
-      if (kind !== 'fire') inp.virtual.actions.delete(kind);
+      if (kind !== 'fire' && kind !== 'altFire') inp.virtual.actions.delete(kind);
       step(holdFrames);
-      if (kind === 'fire') inp.virtual.actions.delete(kind);
-      step(1);
+      if (kind === 'fire' || kind === 'altFire') {
+        inp.virtual.actions.delete(kind);
+        // V2 semi-auto weapons trigger on fireReleased — virtual input must
+        // report the release edge explicitly (real input uses releasedKeys).
+        inp.virtual.released.add(kind);
+        step(1);
+        inp.virtual.released.delete(kind);
+      } else {
+        step(1);
+      }
       inp.virtual.actions.delete(kind);
+      const g1 = m.gadgets.counts(me.id);
       step(85);
-      return { shots: me.stats.shotsFired - s0, damage: hp0 - d.health };
+      const waves = (g1.waves - g0.waves) + (g1.mines - g0.mines) + (g1.snares - g0.snares);
+      return { shots: me.stats.shotsFired - s0 + waves, damage: hp0 - d.health };
     };
     return {
       prismPrimary: shot('prism', 'fire', 8, 5),
@@ -294,7 +318,8 @@ try {
       mortarPrimary: shot('mortar', 'fire', 7, 1),
       mortarAlt: shot('mortar', 'altFire', 17, 1),
       flakPrimary: shot('flak', 'fire', 8, 1),
-      flakAlt: shot('flak', 'altFire', 8, 1),
+      // V2 flak has no weapon-alt — altFire triggers the SUB gadget slot.
+      flakAlt: shot('flak', 'altFire', 8, 1, 'repulse'),
     };
   });
   for (const [key, label] of [
@@ -303,7 +328,7 @@ try {
     ['mortarPrimary', 'ARC MORTAR lobbed shell explodes on target'],
     ['mortarAlt', 'CLUSTER SHELL alt splits and damages'],
     ['flakPrimary', 'FLAK CANNON shell bursts and damages'],
-    ['flakAlt', 'AIRBURST BARRAGE alt damages'],
+    ['flakAlt', 'FLAK CANNON repulse sub damages target'],
   ]) {
     const r = weaponResults[key];
     check(label, r.shots >= 1 && r.damage > 0, JSON.stringify(r));

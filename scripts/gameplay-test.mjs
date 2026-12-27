@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
+import { launchMatchUI } from './lib/ui-flow.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(ROOT, 'test-output');
@@ -36,6 +37,7 @@ const browser = await puppeteer.launch({
   defaultViewport: { width: 960, height: 540 },
 });
 const page = await browser.newPage();
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 const errors = [];
 page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));
 page.on('console', (m) => {
@@ -72,14 +74,7 @@ async function clickText(t) {
   return ok;
 }
 const launchMode = async (modeName, mapName) => {
-  await page.evaluate(() => window.__magnetBreak.toTitle());
-  await sleep(300);
-  await clickText('DEPLOY');
-  await clickText(modeName);
-  if (mapName) await clickText(mapName);
-  await sleep(150);
-  await page.evaluate(() => document.querySelector('.btn-launch')?.click());
-  await sleep(450);
+  await launchMatchUI(page, modeName, mapName);
 };
 const sim = (seconds) =>
   page.evaluate((s) => {
@@ -161,19 +156,21 @@ check('sustained fire killed the dummy', !fireRes.dummyAlive && fireRes.kills >=
 await sim(2.6);
 check('dummy respawned after kill', await G(() => window.__magnetBreak.match.players.find((p) => p !== window.__magnetBreak.match.local).alive));
 
-// --- alt fire (right mouse) ---
-await G(() => {
+// --- alt fire = aim-down-sights (RMB); verify aim state engages and releases ---
+const aimRes = await G(() => {
   const inp = window.__magnetBreak.input;
+  const m = window.__magnetBreak.match;
   inp.virtual.pressed.add('altFire');
   inp.virtual.actions.add('altFire');
-  const m = window.__magnetBreak.match;
-  for (let i = 0; i < 3; i++) m.update(1 / 60);
+  let aiming = false;
+  for (let i = 0; i < 10; i++) { m.update(1 / 60); aiming = aiming || !!m.localAim?.aiming; }
   inp.virtual.pressed.delete('altFire');
-  for (let i = 0; i < 30; i++) m.update(1 / 60);
   inp.virtual.actions.delete('altFire');
+  for (let i = 0; i < 30; i++) m.update(1 / 60);
+  return { aiming, released: !m.localAim?.aiming };
 });
-const altShots = await G(() => window.__magnetBreak.match.local.stats.shotsFired);
-check('alt-fire executed', altShots > fireRes.shots, `shots=${altShots}`);
+check('alt-fire engages aim', aimRes.aiming === true, JSON.stringify(aimRes));
+check('aim releases after alt-fire', aimRes.released === true);
 
 // --- secondary weapon / reload / view toggle (edge actions must be consumed in the same tick) ---
 const slotSwap = await G(() => {
@@ -339,12 +336,18 @@ const capRes = await G(() => {
   for (const p of m.players) if (p !== me) p.alive = false;
   me.alive = true;
   me.health = 100;
-  me.position.set(-15, 0.05, 0);
-  me.body.setTranslation({ x: -15, y: 0.05 + 0.94, z: 0 }, true);
-  me.velocity.set(0, 0, 0);
+  // stand on the WEST terminal (position is map-scale adjusted at runtime)
+  const west = m.mode.terminals?.find((t) => t.pos.x < 0 && Math.abs(t.pos.z) < 1) ?? m.mode.terminals?.[1];
+  const tx = west ? west.pos.x : -15, tz = west ? west.pos.z : 0;
+  // respawn() clears revival/rail state that would otherwise pin the position
+  me.respawn({ pos: [tx, 0.05, tz], yaw: 0 });
   const s0 = m.score[0];
-  for (let i = 0; i < 300; i++) m.update(1 / 60);
-  return { s0, s1: m.score[0], note: m.mode.hudNote, objective: m.mode.objective };
+  for (let i = 0; i < 300; i++) {
+    me.position.set(tx, 0.05, tz);
+    me.velocity.set(0, 0, 0);
+    m.update(1 / 60);
+  }
+  return { s0, s1: m.score[0], note: m.mode.hudNote, objective: m.mode.objective, tx, tz };
 });
 check('standing on a terminal captures it for CYAN', capRes.note.includes('WEST:CYAN') || capRes.s1 > 0, `note="${capRes.note}" score=${capRes.s0}->${capRes.s1.toFixed(1)}`);
 check('owned terminal generates score over time', capRes.s1 > 0, `score0=${capRes.s1.toFixed(1)}`);

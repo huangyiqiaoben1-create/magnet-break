@@ -96,7 +96,11 @@ const clickBtn = (page, match) =>
 
 try {
   const host = await browser.newPage();
+
+  await host.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
   const guest = await browser.newPage();
+
+  await guest.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
   attachErrors(host, 'host');
   attachErrors(guest, 'guest');
 

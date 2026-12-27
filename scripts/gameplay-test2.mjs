@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
+import { launchMatchUI } from './lib/ui-flow.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(ROOT, 'test-output');
@@ -34,6 +35,7 @@ const browser = await puppeteer.launch({
   defaultViewport: { width: 1100, height: 700 },
 });
 const page = await browser.newPage();
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 const errors = [];
 page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));
 page.on('console', (m) => {
@@ -70,14 +72,7 @@ async function clickText(t, extraSelector = '') {
   return ok;
 }
 const launchMode = async (modeName, mapName) => {
-  await page.evaluate(() => window.__magnetBreak.toTitle());
-  await sleep(300);
-  await clickText('DEPLOY');
-  await clickText(modeName);
-  if (mapName) await clickText(mapName);
-  await sleep(120);
-  await page.evaluate(() => document.querySelector('.btn-launch')?.click());
-  await sleep(500);
+  await launchMatchUI(page, modeName, mapName);
 };
 const sim = (seconds) =>
   page.evaluate((s) => {
@@ -301,11 +296,13 @@ const weaponResults = await G(() => {
   T.step(3, false);
   out.anchorsAfterRecall = m.projectiles.countAnchors(me.id) - anchor0;
 
-  // ---- HAMMER: charged melee swing
+  // ---- HAMMER: charged melee swing (startup+active land after release — settle inside measure)
   T.equip('hammer');
   T.place(bx, bz - 2.1, bx, bz);
-  out.hammerCharged = measure(() => T.fire('fire', 62, true, bx, bz));
-  T.step(30, true, bx, bz);
+  out.hammerCharged = measure(() => {
+    T.fire('fire', 62, true, bx, bz);
+    T.step(45, true, bx, bz);
+  });
 
   return out;
 });
@@ -513,7 +510,7 @@ const victoryUi = await G(() => ({
   saved: !!localStorage.getItem('mb_profile_v1'),
 }));
 check('victory result has win + rewards', victory.finished && victory.result?.win === true && victory.result.xpGained > 0 && victory.result.creditsGained > 0, JSON.stringify({ win: victory.result?.win, xp: victory.result?.xpGained, credits: victory.result?.creditsGained }));
-check('level-up unlocks ARC DISC and VECTOR DOME', victoryUi.profile.level >= 2 && victory.result.unlocked.includes('ARC DISC') && victory.result.unlocked.includes('VECTOR DOME'), JSON.stringify({ level: victoryUi.profile.level, unlocked: victory.result.unlocked }));
+check('level-up awards XP (unlocks are no longer level-gated)', victoryUi.profile.level >= 2 && Array.isArray(victory.result.unlocked), JSON.stringify({ level: victoryUi.profile.level, unlocked: victory.result.unlocked }));
 check('VICTORY results screen + persisted profile', victoryUi.mode === 'results' && victoryUi.headline === 'VICTORY' && victoryUi.profile.matches === victorySetup + 1 && victoryUi.saved, JSON.stringify(victoryUi));
 await page.screenshot({ path: path.join(OUT, 'g08-victory-progress.png') });
 
@@ -654,7 +651,6 @@ const restored = await G(() => {
       credits: g.profile.data.credits,
       matches: g.profile.data.matches,
       wins: g.profile.data.wins,
-      hasArc: g.profile.data.unlocked.includes('weapon:arc'),
     },
     settings: {
       quality: g.settings.data.quality,
@@ -665,7 +661,7 @@ const restored = await G(() => {
     bodyColorblind: document.body.classList.contains('colorblind'),
   };
 });
-check('profile XP/level/credits/unlocks survive a reload', restored.profile.level >= 2 && restored.profile.credits >= 321 && restored.profile.matches === 3 && restored.profile.wins === 1 && restored.profile.hasArc, JSON.stringify(restored.profile));
+check('profile XP/level/credits survive a reload', restored.profile.level >= 2 && restored.profile.credits >= 321 && restored.profile.matches === 3 && restored.profile.wins === 1, JSON.stringify(restored.profile));
 check('settings survive a reload (quality, FOV, colorblind, bindings)', restored.settings.quality === 'low' && restored.settings.fov === 92 && restored.settings.colorblind === true && restored.settings.forward === 'KeyW' && restored.bodyColorblind, JSON.stringify(restored.settings));
 
 await launchMode('FLUX RELAY', 'SKYLINE DISTRICT');

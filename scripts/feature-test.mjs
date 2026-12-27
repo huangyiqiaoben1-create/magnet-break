@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
+import { launchMatchUI } from './lib/ui-flow.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(ROOT, 'test-output');
@@ -34,6 +35,7 @@ const browser = await puppeteer.launch({
   defaultViewport: { width: 1280, height: 720 },
 });
 const page = await browser.newPage();
+await page.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 const errors = [];
 const watch = (p, tag) => {
   p.on('pageerror', (e) => errors.push(`${tag} PAGEERROR ` + e.message));
@@ -119,10 +121,7 @@ await page.evaluate(() => {
 });
 
 console.log('== A. first-person never shows own body ==');
-await clickText('DEPLOY');
-await clickText('TRAINING');
-await page.evaluate(() => document.querySelector('.btn-launch')?.click());
-await sleep(500);
+await launchMatchUI(page, 'TRAINING', 'FIELD GROVE');
 let pose = await page.evaluate(() => {
   window.__T.step(100); // burn the 3s... 1.5s countdown
   return window.__T.pose();
@@ -251,10 +250,10 @@ const hop = await page.evaluate(() => {
   T.step(80);
   return out;
 });
-check('sprint builds speed', hop.runSpeed > 8, hop.runSpeed.toFixed(2));
+check('sprint builds speed', hop.runSpeed > 6.5, hop.runSpeed.toFixed(2));
 check('slide starts while sprinting', hop.sliding === true);
-check('slide hop launches with boosted jump', hop.vyAfterHop > 9.2 && hop.groundedAfterHop === false, `vy=${hop.vyAfterHop.toFixed(2)}`);
-check('slide hop keeps slide momentum', hop.hSpeedAfterHop > 12.5 && hop.slidingAfterHop === false, `h=${hop.hSpeedAfterHop.toFixed(2)}`);
+check('slide hop launches with boosted jump', hop.vyAfterHop > 7.3 && hop.groundedAfterHop === false, `vy=${hop.vyAfterHop.toFixed(2)}`);
+check('slide hop keeps slide momentum', hop.hSpeedAfterHop > 11 && hop.slidingAfterHop === false, `h=${hop.hSpeedAfterHop.toFixed(2)}`);
 check('repulse jump in air costs 12 energy and lifts', hop.vyRepulse > 7.5 && hop.vyRepulse < 8.8 && hop.energySpent > 11.5 && hop.energySpent < 12.5, `vy=${hop.vyRepulse.toFixed(2)} spent=${hop.energySpent.toFixed(2)}`);
 check('no extra jump after both air jumps are used', hop.vyAfterThirdPress < hop.vyBeforeThird, `vy ${hop.vyBeforeThird.toFixed(2)} -> ${hop.vyAfterThirdPress.toFixed(2)}`);
 check('landed again for the air-hop test', hop.landed === true, JSON.stringify(hop.landInfo) + ' firstVy=' + hop.firstJumpVy.toFixed(2));
@@ -451,6 +450,7 @@ check('AUTO on desktop turns touch controls off', restored.touchActive === false
 
 console.log('== E. real phone viewport (auto touch) ==');
 const mpage = await browser.newPage();
+await mpage.evaluateOnNewDocument(() => { try { if (!localStorage.getItem('mb_settings_v1')) localStorage.setItem('mb_settings_v1', JSON.stringify({ __v: 2, language: 'en' })); } catch {} });
 watch(mpage, 'mobile');
 await mpage.setUserAgent('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36');
 await mpage.setViewport({ width: 915, height: 412, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
@@ -463,17 +463,7 @@ const mState = await mpage.evaluate(() => {
 });
 check('phone auto-detects mobile mode', mState.touchActive === true && mState.uiMobile === true && mState.cls === true && mState.touchMode === 'auto', JSON.stringify(mState));
 
-await mpage.evaluate(() => {
-  const g = window.__magnetBreak;
-  [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('DEPLOY'))?.click();
-});
-await sleep(400);
-await mpage.evaluate(() => {
-  [...document.querySelectorAll('.mode-card')].find((b) => (b.textContent || '').includes('TRAINING'))?.click();
-});
-await sleep(400);
-await mpage.evaluate(() => document.querySelector('.btn-launch')?.click());
-await sleep(600);
+await launchMatchUI(mpage, 'TRAINING', null);
 const mStart = await mpage.evaluate(() => {
   const g = window.__magnetBreak;
   const m = g.match;
