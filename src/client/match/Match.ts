@@ -404,6 +404,7 @@ export class Match {
   private botOutMap = new Map<number, BotOutput>();
   private botAim = new Map<number, boolean>();
   private streaks = new Map<number, number>();
+  private firstBlood = false;
   private multiKills = new Map<number, { count: number; lastAt: number }>();
   private modeHost: ModeHost;
   /** ZERO CURRENT linear course (story mode only). */
@@ -2488,6 +2489,10 @@ export class Match {
         // mastery: attribute the kill to the weapon in hand at the moment of the kill
         const ws = (this.weaponStats[killer.activeWeapon] ??= { shots: 0, kills: 0 });
         ws.kills++;
+      }
+      if (!this.firstBlood) {
+        this.firstBlood = true;
+        this.announce(`FIRST BLOOD — ${killer.name}`, '#ff5f5f');
       }
       if (mkCount === 2) {
         this.announce(`${killer.name} — DOUBLE BREAK!`, '#4dffa8');

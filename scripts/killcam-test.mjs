@@ -53,6 +53,7 @@ const r1 = await page.evaluate(() => {
   foe.position.set(me.position.x + 8, me.position.y, me.position.z);
   foe.body?.setTranslation({ x: foe.position.x, y: foe.position.y + 0.94, z: foe.position.z }, true);
   m.cameraCtrl.killcam = null;
+  m.firstBlood = false; // bots may have scored earlier — force the first-blood branch
   m.damagePlayer(me, foe, 999, 'probe', foe.chestPosition.clone());
   // pin the killer so bot AI can't carry it out of the orbit mid-check
   const px = foe.position.x, py = foe.position.y, pz = foe.position.z;
@@ -63,10 +64,12 @@ const r1 = await page.evaluate(() => {
   }, 50);
   return {
     dead: !me.alive,
+    ann: m.announcement?.text ?? '',
     killcam: m.cameraCtrl.killcam ? { name: m.cameraCtrl.killcam.target.name, t: m.cameraCtrl.killcam.t } : null,
   };
 });
 check('local player died', r1.dead);
+check('FIRST BLOOD announced on first kill', r1.ann.includes('FIRST BLOOD'), r1.ann);
 check('killcam engaged on the killer', !!r1.killcam && r1.killcam.t > 2, JSON.stringify(r1.killcam));
 
 // sample over the killcam window — the camera sweeps in from its last
