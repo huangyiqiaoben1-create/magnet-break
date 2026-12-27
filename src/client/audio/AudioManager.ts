@@ -372,6 +372,15 @@ export class AudioManager {
     this.tone(f, f * 0.5, 0.045, 'sine', v * 0.8, bus);
   }
 
+  /** Low-HP heartbeat: lub-dub sine thump pair; intensity 0..1 scales gain. */
+  heartbeat(intensity: number): void {
+    const bus = this.sfx();
+    if (!bus) return;
+    const v = 0.045 + Math.min(1, intensity) * 0.085;
+    this.tone(62, 38, 0.14, 'sine', v, bus, 0, 240);
+    this.tone(54, 36, 0.11, 'sine', v * 0.65, bus, 0.17, 200);
+  }
+
   dash(): void {
     const bus = this.sfx();
     if (!bus) return;

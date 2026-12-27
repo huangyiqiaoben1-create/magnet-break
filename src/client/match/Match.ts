@@ -364,6 +364,7 @@ export class Match {
   damageFlash = 0;
   /** Damage-direction indicators: rel = bearing vs camera yaw (0 = ahead), t = remaining life. */
   dmgDirs: { rel: number; t: number }[] = [];
+  private hbT = 0;
   killFeed: KillEvent[] = [];
   announcement: { text: string; css: string; until: number } | null = null;
   showScoreboard = false;
@@ -2784,6 +2785,18 @@ export class Match {
       this.dmgDirs[i].t -= dt * 1.5;
       if (this.dmgDirs[i].t <= 0) this.dmgDirs.splice(i, 1);
     }
+    // low-HP heartbeat: lub-dub thumps that accelerate as health nears zero
+    const lp = this.local;
+    if (lp?.alive) {
+      const pct = lp.health / lp.maxHealth;
+      if (pct < 0.3) {
+        this.hbT -= dt;
+        if (this.hbT <= 0) {
+          this.hbT = 0.5 + pct * 1.6;
+          this.audio.heartbeat(Math.min(1, (0.3 - pct) / 0.3 + 0.35));
+        }
+      } else this.hbT = 0.15;
+    } else this.hbT = 0.15;
 
     // MAG-SWING tether line
     const sw = this.local.swingAnchor;

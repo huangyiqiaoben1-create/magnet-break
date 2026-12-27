@@ -407,6 +407,7 @@ export class RemoteMatch implements HudHost {
   private damageFlash = 0;
   /** Guest-side damage-direction ticks, fed by host-replicated dmgRel bearings. */
   private dmgDirs: { rel: number; t: number }[] = [];
+  private hbT = 0;
   private localSelf: NetPlayerState | null = null;
   private hasInitialYaw = false;
 
@@ -1459,6 +1460,18 @@ export class RemoteMatch implements HudHost {
       this.dmgDirs[i].t -= dt * 1.5;
       if (this.dmgDirs[i].t <= 0) this.dmgDirs.splice(i, 1);
     }
+    // low-HP heartbeat, same cadence as the host-side Match
+    const me = this.localSelf;
+    if (me?.alive) {
+      const pct = me.hp / Math.max(1, me.maxHp);
+      if (pct < 0.3) {
+        this.hbT -= dt;
+        if (this.hbT <= 0) {
+          this.hbT = 0.5 + pct * 1.6;
+          this.deps.audio.heartbeat(Math.min(1, (0.3 - pct) / 0.3 + 0.35));
+        }
+      } else this.hbT = 0.15;
+    } else this.hbT = 0.15;
     if (this.announcement && this.time > this.announcement.until) this.announcement = null;
   }
 
