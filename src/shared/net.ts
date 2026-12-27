@@ -383,7 +383,17 @@ export interface NetEventHit {
   crit: boolean;
 }
 
-export type NetEvent = NetEventShot | NetEventBoom | NetEventHit;
+export interface NetEventKill {
+  k: 'kill';
+  /** victim net key — guests filter for their own death to trigger killer cam */
+  vk: string;
+  /** killer net key (peerId or `bot:<id>`); empty for environmental deaths */
+  kk: string;
+  /** killer display name for the letterbox tag */
+  n: string;
+}
+
+export type NetEvent = NetEventShot | NetEventBoom | NetEventHit | NetEventKill;
 
 export interface NetBoardEntry {
   key: string;

@@ -2536,6 +2536,13 @@ export class Match {
     // death burst
     const burstColor = killer ? killer.teamColor() : 0x8fa6b8;
     this.pushNetEvent({ k: 'boom', x: victim.chestPosition.x, y: victim.chestPosition.y, z: victim.chestPosition.z, color: burstColor, r: 4.2 });
+    // killer cam for guests: they orbit the killer's replicated position
+    this.pushNetEvent({
+      k: 'kill',
+      vk: this.netKeyOf(victim),
+      kk: killer && killer !== victim ? this.netKeyOf(killer) : '',
+      n: killer && killer !== victim ? killer.name : 'VOID',
+    });
     this.effects.burst(victim.chestPosition, burstColor, {
       count: 36,
       speed: 10,

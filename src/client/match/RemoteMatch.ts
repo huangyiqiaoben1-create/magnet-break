@@ -408,6 +408,8 @@ export class RemoteMatch implements HudHost {
   /** Guest-side damage-direction ticks, fed by host-replicated dmgRel bearings. */
   private dmgDirs: { rel: number; t: number }[] = [];
   private hbT = 0;
+  /** Guest killer cam: orbit the killer's replicated view after my death. */
+  private killcam: { key: string; name: string; t: number; dur: number } | null = null;
   private localSelf: NetPlayerState | null = null;
   private hasInitialYaw = false;
 
@@ -685,6 +687,7 @@ export class RemoteMatch implements HudHost {
           this.yaw = ps.yaw;
           this.pitch = 0;
           this.damageFlash = 0;
+          this.killcam = null;
           this.deps.audio.respawn();
         }
         if (ps.flash > this.damageFlash + 0.05) {
@@ -1090,6 +1093,11 @@ export class RemoteMatch implements HudHost {
     } else if (ev.k === 'hit') {
       const p = _v.set(ev.x, ev.y, ev.z);
       this.effects.burst(p, ev.crit ? 0xffd27a : ev.color, { count: ev.crit ? 12 : 6, speed: 5, size: 0.1, life: 0.3 });
+    } else if (ev.k === 'kill') {
+      // my death → orbit the killer's replicated position (killer cam)
+      if (ev.vk === this.myKey && ev.kk && this.playerViews.has(ev.kk)) {
+        this.killcam = { key: ev.kk, name: ev.n, t: 2.4, dur: 2.4 };
+      }
     }
   }
 
@@ -1590,6 +1598,37 @@ export class RemoteMatch implements HudHost {
       return;
     }
     this.revivalCam.reset();
+
+    // ---- KILLER CAM (guest): orbit the killer's live replicated position
+    if (this.killcam) {
+      const kc = this.killcam;
+      kc.t -= dt;
+      const pv = this.playerViews.get(kc.key);
+      if (kc.t <= 0 || !pv || !pv.alive) {
+        this.killcam = null;
+      } else {
+        const elapsed = kc.dur - kc.t;
+        const a = pv.yaw + Math.PI * 0.5 + elapsed * 0.55;
+        const r = 5.4 - Math.min(1.6, elapsed * 0.5);
+        const tx = pv.pos.x + Math.sin(a) * r;
+        const tz = pv.pos.z + Math.cos(a) * r;
+        const ty = pv.pos.y + 2.7 + Math.min(0.9, elapsed * 0.3);
+        const k = 1 - Math.exp(-dt * 6);
+        this.camPos.x += (tx - this.camPos.x) * k;
+        this.camPos.y += (ty - this.camPos.y) * k;
+        this.camPos.z += (tz - this.camPos.z) * k;
+        this.camera.position.copy(this.camPos);
+        this.camera.lookAt(pv.pos.x, pv.pos.y + 1.2, pv.pos.z);
+        const kcFov = this.settings.fov * 0.92;
+        this.fovCurrent += (kcFov - this.fovCurrent) * Math.min(1, dt * 6);
+        if (Math.abs(this.camera.fov - this.fovCurrent) > 0.05) {
+          this.camera.fov = this.fovCurrent;
+          this.camera.updateProjectionMatrix();
+        }
+        return;
+      }
+    }
+
     const targetBlend = this.view === 'first' ? 1 : 0;
     this.viewBlend += (targetBlend - this.viewBlend) * Math.min(1, dt * 14);
     const scoped = !!this.localSelf && (this.localSelf.slot === 0 ? this.localSelf.weapon : this.localSelf.secondary) === 'rail' && this.localSelf.aiming;
@@ -1774,6 +1813,7 @@ export class RemoteMatch implements HudHost {
       hitMarkerKill: this.hitMarkerKill,
       damageFlash: this.damageFlash,
       damageDirs: this.dmgDirs,
+      killcam: this.killcam ? { name: this.killcam.name, t: this.killcam.t } : null,
       killFeed: this.killFeed,
       scoreboard: board,
       announcement: this.announcement,
