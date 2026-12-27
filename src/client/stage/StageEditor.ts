@@ -3330,8 +3330,11 @@ export class StageEditor {
       this.rightPanelEl.style.width = `${this.panelWidths.right}px`;
       this.leftPanelEl.style.zIndex = '';
       this.rightPanelEl.style.zIndex = '';
-      this.leftPanelEl.style.display = '';
-      this.rightPanelEl.style.display = '';
+      // must restore 'flex' explicitly — the panels' display:flex lives in
+      // their inline style attribute, so '' would fall back to display:block
+      // and break every inner scroll area (palette grew to 8000px unscrollable)
+      this.leftPanelEl.style.display = 'flex';
+      this.rightPanelEl.style.display = 'flex';
       for (const h of this.panelHandles) h.style.display = 'block';
       return;
     }
