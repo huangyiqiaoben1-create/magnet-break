@@ -733,6 +733,7 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
     p.footstepTimer -= dt;
     if (p.footstepTimer <= 0) {
       p.footstepTimer = Math.max(0.18, 0.5 - hSpeed * 0.025);
+      if (p.isLocal) deps.audio.footstep(Math.min(1, hSpeed / PLAYER.sprintSpeed));
       deps.effects.burst(p.position.clone(), 0x6a7d8c, {
         count: 1,
         speed: 0.6,

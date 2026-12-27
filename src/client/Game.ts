@@ -18,9 +18,9 @@ import { NetClient } from './net/NetClient';
 import { accountApi } from './net/Account';
 import type { NetLoadout, NetPracticePose, OnlineStartMsg } from '../shared/net';
 import { Hud } from './ui/Hud';
-import { StageEditor } from './stage/StageEditor';
+import type { StageEditor } from './stage/StageEditor';
 import { StageStore } from './stage/StageStore';
-import { MapNetwork } from './ui/MapNetwork';
+import type { MapNetwork } from './ui/MapNetwork';
 import type { CustomStageDefinition } from '../shared/stage';
 import { LabOverlay } from './ui/LabOverlay';
 import { UIManager, type UIActions, type MenuScreen } from './ui/UIManager';
@@ -29,8 +29,8 @@ import { STORY_BOSSES, STORY_STAGE_MAP, STORY_STAGES, mainStages, storyAtmo, sta
 import { storyProgress } from './story/StoryProgress';
 import { achievementStore } from './story/AchievementStore';
 import { achievementName } from '../shared/achievements';
-import { WildshiftSession } from './wildshift/WildshiftSession';
-import { WildshiftHud } from './wildshift/WildshiftHud';
+import type { WildshiftSession } from './wildshift/WildshiftSession';
+import type { WildshiftHud } from './wildshift/WildshiftHud';
 import { wildshiftProgress } from './wildshift/WildshiftProgress';
 import type { WildRift } from '../shared/wildshift';
 import { regionAt } from '../shared/wildshift';
@@ -98,6 +98,7 @@ export class Game implements UIActions {
   /** WILDSHIFT open-world session (VAELORA). */
   wildshift: WildshiftSession | null = null;
   private wildshiftHud: WildshiftHud | null = null;
+  private wildshiftBooting = false;
   private wsErrAt = 0;
   /** Set when a rift match should return to WILDSHIFT instead of results. */
   private wildshiftReturn: string | null = null;
@@ -126,8 +127,10 @@ export class Game implements UIActions {
   private quickCallIdx = 0;
   mode: GameMode = 'boot';
   private stageEditor: StageEditor | null = null;
+  private stageEditorLoading = false;
   private stageTestStage: CustomStageDefinition | null = null;
   private mapNetwork: MapNetwork | null = null;
+  private mapNetworkLoading = false;
   lastConfig: MatchConfig | null = null;
   audioStarted = false;
 
@@ -1259,49 +1262,63 @@ export class Game implements UIActions {
   // ---- STAGE CREATOR --------------------------------------------------------
 
   onStageCreator(): void {
-    this.openStageEditor(null);
+    void this.openStageEditor(null);
   }
 
-  openStageEditor(stage?: CustomStageDefinition | null): void {
-    if (this.stageEditor) return;
+  async openStageEditor(stage?: CustomStageDefinition | null): Promise<void> {
+    if (this.stageEditor || this.stageEditorLoading) return;
+    this.stageEditorLoading = true;
     this.ui.show('none');
     this.mode = 'stage';
     this.audio?.startMusic?.(0);
-    const ed = new StageEditor(this.renderer.renderer, this.renderer.renderer.domElement, this.uiRoot, {
-      onTestPlay: (s) => this.testCustomStage(s, 'sandbox'),
-      onAiTest: (s) => this.testCustomStage(s, 'taiman'),
-      onExit: () => this.closeStageEditor(),
-      onNetwork: () => this.openMapNetwork(),
-      toast: (m) => toast(this.uiRoot, m, 'info'),
-    });
-    this.stageEditor = ed;
-    void ed.open(stage ?? null);
+    try {
+      // code-split: the editor chunk (~7k lines) loads only when STAGE CREATOR opens
+      const { StageEditor } = await import('./stage/StageEditor');
+      if (this.mode !== 'stage') return; // user navigated away while the chunk loaded
+      const ed = new StageEditor(this.renderer.renderer, this.renderer.renderer.domElement, this.uiRoot, {
+        onTestPlay: (s) => this.testCustomStage(s, 'sandbox'),
+        onAiTest: (s) => this.testCustomStage(s, 'taiman'),
+        onExit: () => this.closeStageEditor(),
+        onNetwork: () => { void this.openMapNetwork(); },
+        toast: (m) => toast(this.uiRoot, m, 'info'),
+      });
+      this.stageEditor = ed;
+      void ed.open(stage ?? null);
+    } finally {
+      this.stageEditorLoading = false;
+    }
   }
 
   // ---- COMMUNITY MAP NETWORK -------------------------------------------------
 
   onMapNetwork(): void {
-    this.openMapNetwork();
+    void this.openMapNetwork();
   }
 
   /** Open the map-network overlay. Safe to call from menu or inside the editor —
    *  it floats above whatever is currently shown and returns to it on close. */
-  openMapNetwork(): void {
-    if (this.mapNetwork) return;
-    const net = new MapNetwork(this.uiRoot, {
-      onPlayStage: (s) => {
-        this.mapNetwork = null;
-        this.testCustomStage(s, 'sandbox');
-      },
-      onEditStage: (s) => {
-        this.mapNetwork = null;
-        this.closeStageEditor();
-        this.openStageEditor(s);
-      },
-      onExit: () => { this.mapNetwork = null; },
-      toast: (m) => toast(this.uiRoot, m, 'info'),
-    });
-    this.mapNetwork = net;
+  async openMapNetwork(): Promise<void> {
+    if (this.mapNetwork || this.mapNetworkLoading) return;
+    this.mapNetworkLoading = true;
+    try {
+      const { MapNetwork } = await import('./ui/MapNetwork');
+      const net = new MapNetwork(this.uiRoot, {
+        onPlayStage: (s) => {
+          this.mapNetwork = null;
+          this.testCustomStage(s, 'sandbox');
+        },
+        onEditStage: (s) => {
+          this.mapNetwork = null;
+          this.closeStageEditor();
+          void this.openStageEditor(s);
+        },
+        onExit: () => { this.mapNetwork = null; },
+        toast: (m) => toast(this.uiRoot, m, 'info'),
+      });
+      this.mapNetwork = net;
+    } finally {
+      this.mapNetworkLoading = false;
+    }
   }
 
   closeStageEditor(): void {
@@ -1346,7 +1363,7 @@ export class Game implements UIActions {
     if (!stage) { this.toTitle(); return; }
     const fallback = stage;
     void StageStore.get(stage.id).then((saved) => {
-      this.openStageEditor(saved ?? fallback);
+      void this.openStageEditor(saved ?? fallback);
     });
   }
 
@@ -1656,7 +1673,7 @@ export class Game implements UIActions {
       kicker: lp ? 'RETURNING TO THE LIVING FIELD' : 'MAGNET BREAK: WILDSHIFT',
       title: 'VAELORA',
       sub: region ? `${region.name}${region.nameJp ? ` · ${region.nameJp}` : ''}` : (ja ? '世界 VAELORA' : 'THE CONTINENT OF VAELORA'),
-    }, () => this.startWildshift(), this.audio, motionReduced(this.settings.data));
+    }, () => { void this.startWildshift(); }, this.audio, motionReduced(this.settings.data));
   }
 
   /** UIActions: wipe WILDSHIFT progress (fresh expedition). */
@@ -1693,7 +1710,10 @@ export class Game implements UIActions {
     return null;
   }
 
-  startWildshift(): void {
+  async startWildshift(): Promise<void> {
+    if (this.wildshift || this.wildshiftBooting) return;
+    this.wildshiftBooting = true;
+    try {
     if (!this.audioStarted) this.unlockAudio();
     else this.audio.resume();
     this.destroyMatch();
@@ -1701,6 +1721,15 @@ export class Game implements UIActions {
     this.wsMapOpen = false;
     this.wsJournalOpen = false;
     this.wildshiftHud?.closeOverlays();
+
+    // code-split: the VAELORA world chunk loads only when WILDSHIFT launches
+    const modeBeforeBoot = this.mode;
+    const [{ WildshiftSession }, { WildshiftHud }] = await Promise.all([
+      import('./wildshift/WildshiftSession'),
+      import('./wildshift/WildshiftHud'),
+    ]);
+    // bail if the user navigated elsewhere (match/title) while the chunk loaded
+    if (this.mode !== modeBeforeBoot) return;
 
     const session = new WildshiftSession({
       physics: this.physics,
@@ -1748,6 +1777,9 @@ export class Game implements UIActions {
     this.wildshiftHud.update(session.getHud(), null, wildshiftProgress.data.shards);
     if (wildshiftProgress.data.storyStep === 0) {
       toast(this.uiRoot, 'THE LIVING FIELD — RESONATE THE GREENHEART SPIRE TO MAP THE BASIN', 'info');
+    }
+    } finally {
+      this.wildshiftBooting = false;
     }
   }
 
@@ -1817,7 +1849,7 @@ export class Game implements UIActions {
   private restartWildshift(): void {
     // Reload the world from the save slice (position, discoveries persist).
     this.ui.hide();
-    this.startWildshift();
+    void this.startWildshift();
   }
 
   /** Leave WILDSHIFT back to its expedition hub screen. */
@@ -2121,7 +2153,7 @@ export class Game implements UIActions {
       wildshiftProgress.save();
       this.audio.stopMusic();
       toast(this.uiRoot, result.win ? `RIFT SEALED — ${label} (+20 ⬡)` : `RIFT COLLAPSED — ${label} (+6 ⬡)`, result.win ? 'good' : 'warn');
-      this.startWildshift();
+      void this.startWildshift();
       return;
     }
     this.ui.clearDialogue();

@@ -359,6 +359,19 @@ export class AudioManager {
     this.tone(120, 60, 0.14, 'sine', 0.1, bus);
   }
 
+  private stepAlt = false;
+
+  /** Subtle boot-tap laid on the movement footstep rhythm (local player only). */
+  footstep(intensity: number): void {
+    const bus = this.sfx();
+    if (!bus) return;
+    this.stepAlt = !this.stepAlt;
+    const v = 0.016 + Math.min(1, intensity) * 0.045;
+    const f = this.stepAlt ? 230 : 185;
+    this.noise(0.045, v, bus, f * 3.4, 1.2, 'bandpass');
+    this.tone(f, f * 0.5, 0.045, 'sine', v * 0.8, bus);
+  }
+
   dash(): void {
     const bus = this.sfx();
     if (!bus) return;

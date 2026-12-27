@@ -2453,6 +2453,9 @@ export class Match {
         this.hitMarker = 1;
         this.hitMarkerKill = true;
         this.audio.kill();
+        // kill hitstop: a beat of slow-mo so eliminations land with weight
+        this.slowMoScale = Math.min(this.slowMoScale, 0.08);
+        this.slowMoT = Math.max(this.slowMoT, 0.1);
         // mastery: attribute the kill to the weapon in hand at the moment of the kill
         const ws = (this.weaponStats[killer.activeWeapon] ??= { shots: 0, kills: 0 });
         ws.kills++;
