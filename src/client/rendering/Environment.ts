@@ -86,7 +86,8 @@ export const loadHdriEnvironment = async (
     pmrem.dispose();
     tex.dispose();
     return env;
-  } catch {
+  } catch (e) {
+    console.warn('[env] HDRI load failed, keeping procedural env', e);
     return null;
   }
 };

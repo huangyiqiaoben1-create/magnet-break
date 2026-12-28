@@ -142,6 +142,7 @@ export class Renderer {
     // upgrade to the photo HDRI when it arrives; procedural env stays as fallback
     void loadHdriEnvironment(this.renderer, 'assets/env/kloppenheim_06_1k.hdr').then((tex) => {
       if (!tex) return;
+      tex.userData.hdri = true;
       this.envMap = tex;
       if (this.scene.environment === tex) return;
       const prev = this.scene.environment;
