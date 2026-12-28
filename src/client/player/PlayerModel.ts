@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { addRimLight } from '../rendering/Environment';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { Team, WeaponId } from '../../shared/types';
 import type { ArsenalModel } from '../../shared/arsenal';
@@ -102,6 +103,7 @@ export class PlayerModel {
         emissive: emissive || 0x000000,
         emissiveIntensity: ei,
       });
+      addRimLight(m, 0x9fd8ff, 2.6);
       this.materials.push(m);
       return m;
     };

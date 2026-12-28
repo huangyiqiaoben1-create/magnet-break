@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 
 /**
  * Image-based lighting environment: a custom outdoor PMREM scene — blue
@@ -60,12 +61,52 @@ export const createEnvironmentMap = (renderer: THREE.WebGLRenderer): THREE.Textu
   const pmrem = new THREE.PMREMGenerator(renderer);
   const env = pmrem.fromScene(envScene, 0.04).texture;
   pmrem.dispose();
-  skyMat.dispose();
-  ground.geometry.dispose();
-  (ground.material as THREE.Material).dispose();
-  sun.geometry.dispose();
-  (sun.material as THREE.Material).dispose();
+  envScene.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.geometry.dispose();
+      (o.material as THREE.Material).dispose();
+    }
+  });
   return env;
+};
+
+/**
+ * Photo-real HDRI: loads a .hdr equirect and PMREM-bakes it for IBL.
+ * Returns null on any failure so callers can keep the procedural env.
+ */
+export const loadHdriEnvironment = async (
+  renderer: THREE.WebGLRenderer,
+  url: string,
+): Promise<THREE.Texture | null> => {
+  try {
+    const tex = await new HDRLoader().loadAsync(url);
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const env = pmrem.fromEquirectangular(tex).texture;
+    pmrem.dispose();
+    tex.dispose();
+    return env;
+  } catch {
+    return null;
+  }
+};
+
+/** Fresnel rim-light injection for standard materials — cheap character pop. */
+export const addRimLight = (mat: THREE.MeshStandardMaterial, color: number, power = 0.9): void => {
+  const rimColor = new THREE.Color(color);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRimColor = { value: rimColor };
+    shader.uniforms.uRimPower = { value: power };
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uRimColor;\nuniform float uRimPower;')
+      .replace(
+        '#include <opaque_fragment>',
+        `float rimF = pow(1.0 - saturate(dot(normalize(vNormal), normalize(vViewPosition))), uRimPower);
+         outgoingLight += uRimColor * rimF * 0.6;
+         #include <opaque_fragment>`,
+      );
+  };
+  mat.needsUpdate = true;
 };
 
 /** Deterministic value-noise heightfield → tangent-space normal map. */

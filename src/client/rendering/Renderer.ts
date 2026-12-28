@@ -5,8 +5,9 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { AfterimagePass } from 'three/examples/jsm/postprocessing/AfterimagePass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { N8AOPostPass } from 'n8ao';
 import type { Settings } from '../../shared/types';
-import { createEnvironmentMap } from './Environment';
+import { createEnvironmentMap, loadHdriEnvironment } from './Environment';
 
 /**
  * WebGL renderer + post-processing with automatic performance scaling:
@@ -23,6 +24,7 @@ export class Renderer {
   private envMap: THREE.Texture;
   private afterimage: AfterimagePass;
   private gradePass: ShaderPass;
+  private n8ao: N8AOPostPass | null = null;
   camera: THREE.PerspectiveCamera;
   scene: THREE.Scene;
   private settings: Settings;
@@ -73,6 +75,18 @@ export class Renderer {
     this.afterimage = new AfterimagePass();
     this.afterimage.uniforms['damp'].value = 0.62;
     this.composer.addPass(this.afterimage);
+    // N8AO: screen-space ambient occlusion — grounding/contact darkening.
+    // high/ultra only; half-res keeps the extra pass cheap.
+    try {
+      this.n8ao = new N8AOPostPass(scene, camera, 1, 1);
+      this.n8ao.configuration.aoRadius = 1.4;
+      this.n8ao.configuration.distanceFalloff = 1;
+      this.n8ao.configuration.intensity = 2.4;
+      this.n8ao.configuration.halfRes = true;
+      this.composer.addPass(this.n8ao);
+    } catch {
+      this.n8ao = null;
+    }
     this.gradePass = new ShaderPass({
       uniforms: {
         tDiffuse: { value: null },
@@ -125,6 +139,16 @@ export class Renderer {
     this.envMap = createEnvironmentMap(this.renderer);
     this.scene.environment = this.envMap;
     this.scene.environmentIntensity = 0.85;
+    // upgrade to the photo HDRI when it arrives; procedural env stays as fallback
+    void loadHdriEnvironment(this.renderer, 'assets/env/kloppenheim_06_1k.hdr').then((tex) => {
+      if (!tex) return;
+      this.envMap = tex;
+      if (this.scene.environment === tex) return;
+      const prev = this.scene.environment;
+      this.scene.environment = tex;
+      this.scene.environmentIntensity = 1.15; // real HDRI carries more energy
+      if (prev && prev !== this.envMap) prev.dispose?.();
+    });
 
     this.applySettings(settings);
     this.resize();
@@ -172,6 +196,7 @@ export class Renderer {
     // motion blur: afterimage pass only where the user enabled it and the
     // preset has headroom (skipped on low/boost to protect frame rate).
     this.afterimage.enabled = s.motionBlur && quality !== 'low' && quality !== 'boost';
+    if (this.n8ao) this.n8ao.enabled = quality === 'ultra' || quality === 'high';
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.resize();
     // Quality change resets adaptation so a new preset starts from the user's intended resolution.
@@ -272,6 +297,7 @@ export class Renderer {
     this.renderer.setSize(this.width, this.height, false);
     this.composer.setSize(this.width, this.height);
     this.bloomPass.resolution.set(this.width, this.height);
+    this.n8ao?.setSize(this.width, this.height);
     this.redrawRequested = true;
     this.renderer.shadowMap.needsUpdate = true;
   }
