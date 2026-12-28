@@ -1,15 +1,70 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 /**
- * Image-based lighting environment: PMREM-filtered RoomEnvironment gives every
- * MeshStandardMaterial real specular reflections and sky/ground ambient fill —
- * the "HDRI" layer without shipping a multi-MB .hdr asset.
+ * Image-based lighting environment: a custom outdoor PMREM scene — blue
+ * gradient sky, warm sun disk, dark ground — baked once and shared by every
+ * scene. Matches the game's sky art direction far better than a studio HDRI,
+ * and gives metals believable sky/sun/ground reflections.
  */
 export const createEnvironmentMap = (renderer: THREE.WebGLRenderer): THREE.Texture => {
+  const envScene = new THREE.Scene();
+  const sunDir = new THREE.Vector3(0.45, 0.8, 0.35).normalize();
+
+  // gradient sky dome with horizon band + sun glow (matches createSky palette)
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSun;
+      varying vec3 vDir;
+      void main() {
+        float h = clamp(vDir.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 top = vec3(0.043, 0.173, 0.314);   // #0b2c50
+        vec3 mid = vec3(0.05, 0.10, 0.18);
+        vec3 bot = vec3(0.008, 0.020, 0.043);   // #02050b
+        vec3 col = mix(bot, mix(mid, top, smoothstep(0.35, 1.0, h)), smoothstep(0.0, 0.35, h));
+        float s = max(dot(normalize(vDir), normalize(uSun)), 0.0);
+        col += vec3(0.35, 0.55, 0.7) * pow(s, 8.0) * 0.5;    // broad sky glow
+        col += vec3(1.0, 0.9, 0.7) * pow(s, 60.0) * 1.6;      // sun disk
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+    uniforms: { uSun: { value: sunDir } },
+  });
+  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(60, 32, 16), skyMat));
+
+  // dark ground plane — grounds the reflections
+  const ground = new THREE.Mesh(
+    new THREE.CircleGeometry(60, 32),
+    new THREE.MeshBasicMaterial({ color: 0x0a1420 }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -4;
+  envScene.add(ground);
+
+  // hot sun quad for crisp specular highlights on metals
+  const sun = new THREE.Mesh(
+    new THREE.SphereGeometry(3.2, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0xfff2d0 }),
+  );
+  sun.position.copy(sunDir).multiplyScalar(45);
+  envScene.add(sun);
+
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const env = pmrem.fromScene(envScene, 0.04).texture;
   pmrem.dispose();
+  skyMat.dispose();
+  ground.geometry.dispose();
+  (ground.material as THREE.Material).dispose();
+  sun.geometry.dispose();
+  (sun.material as THREE.Material).dispose();
   return env;
 };
 

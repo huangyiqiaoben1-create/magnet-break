@@ -80,6 +80,8 @@ export class Renderer {
         uContrast: { value: 1.045 },
         uVignette: { value: 0.32 },
         uWarm: { value: 0.03 },
+        uTime: { value: 0 },
+        uGrain: { value: 0.028 },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -94,7 +96,12 @@ export class Renderer {
         uniform float uContrast;
         uniform float uVignette;
         uniform float uWarm;
+        uniform float uTime;
+        uniform float uGrain;
         varying vec2 vUv;
+        float grainHash(vec2 p) {
+          return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+        }
         void main() {
           vec4 c = texture2D(tDiffuse, vUv);
           float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
@@ -105,6 +112,8 @@ export class Renderer {
           c.rgb += vec3(uWarm, uWarm * 0.4, -uWarm) * smoothstep(0.45, 1.0, l);
           float d = distance(vUv, vec2(0.5));
           c.rgb *= 1.0 - uVignette * smoothstep(0.38, 0.85, d);
+          // animated film grain — kills banding, adds cinematic texture
+          c.rgb += (grainHash(vUv * vec2(1920.0, 1080.0) + fract(uTime) * 61.7) - 0.5) * uGrain;
           gl_FragColor = c;
         }
       `,
@@ -275,6 +284,7 @@ export class Renderer {
       if (this.frame % every === 0) this.renderer.shadowMap.needsUpdate = true;
     }
     this.frame++;
+    this.gradePass.uniforms['uTime'].value = performance.now() / 1000;
     if (this.currentBloom) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
   }
