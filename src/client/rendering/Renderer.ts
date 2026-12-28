@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { AfterimagePass } from 'three/examples/jsm/postprocessing/AfterimagePass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { Settings } from '../../shared/types';
+import { createEnvironmentMap } from './Environment';
 
 /**
  * WebGL renderer + post-processing with automatic performance scaling:
@@ -17,6 +20,9 @@ export class Renderer {
   composer: EffectComposer;
   renderPass: RenderPass;
   bloomPass: UnrealBloomPass;
+  private envMap: THREE.Texture;
+  private afterimage: AfterimagePass;
+  private gradePass: ShaderPass;
   camera: THREE.PerspectiveCamera;
   scene: THREE.Scene;
   private settings: Settings;
@@ -64,7 +70,52 @@ export class Renderer {
     this.composer.addPass(this.renderPass);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.62, 0.5, 0.82);
     this.composer.addPass(this.bloomPass);
+    this.afterimage = new AfterimagePass();
+    this.afterimage.uniforms['damp'].value = 0.62;
+    this.composer.addPass(this.afterimage);
+    this.gradePass = new ShaderPass({
+      uniforms: {
+        tDiffuse: { value: null },
+        uSaturation: { value: 1.06 },
+        uContrast: { value: 1.045 },
+        uVignette: { value: 0.32 },
+        uWarm: { value: 0.03 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform float uSaturation;
+        uniform float uContrast;
+        uniform float uVignette;
+        uniform float uWarm;
+        varying vec2 vUv;
+        void main() {
+          vec4 c = texture2D(tDiffuse, vUv);
+          float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+          c.rgb = mix(vec3(l), c.rgb, uSaturation);
+          c.rgb = (c.rgb - 0.5) * uContrast + 0.5;
+          // split-tone: shadows cool, highlights warm
+          c.rgb += vec3(-uWarm, 0.0, uWarm) * (1.0 - smoothstep(0.0, 0.6, l));
+          c.rgb += vec3(uWarm, uWarm * 0.4, -uWarm) * smoothstep(0.45, 1.0, l);
+          float d = distance(vUv, vec2(0.5));
+          c.rgb *= 1.0 - uVignette * smoothstep(0.38, 0.85, d);
+          gl_FragColor = c;
+        }
+      `,
+    });
+    this.composer.addPass(this.gradePass);
     this.composer.addPass(new OutputPass());
+
+    // IBL environment: one PMREM bake shared by every scene this renderer draws.
+    this.envMap = createEnvironmentMap(this.renderer);
+    this.scene.environment = this.envMap;
+    this.scene.environmentIntensity = 0.85;
 
     this.applySettings(settings);
     this.resize();
@@ -95,7 +146,8 @@ export class Renderer {
     this.renderer.setPixelRatio(dpr);
     this.shadowsOn = s.shadows && quality !== 'low' && !boost;
     this.renderer.shadowMap.enabled = this.shadowsOn;
-    this.renderer.shadowMap.type = quality === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    // NOTE: r187 removed PCFSoftShadowMap — PCFShadowMap is the soft path now.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.shadowEvery = quality === 'ultra' ? 1 : quality === 'high' ? 2 : 3;
     this.camera.fov = s.fov;
     this.camera.far = Math.max(boost ? 420 : 620, s.drawDistance);
@@ -105,6 +157,12 @@ export class Renderer {
     this.bloomPass.strength = quality === 'ultra' ? 0.8 : quality === 'high' ? 0.66 : 0.52;
     this.bloomPass.radius = 0.45;
     this.bloomPass.threshold = 0.8;
+    // IBL fill scales with quality — low/boost keep ambience cheap.
+    this.scene.environmentIntensity =
+      quality === 'ultra' ? 1.0 : quality === 'high' ? 0.9 : quality === 'medium' ? 0.75 : 0.55;
+    // motion blur: afterimage pass only where the user enabled it and the
+    // preset has headroom (skipped on low/boost to protect frame rate).
+    this.afterimage.enabled = s.motionBlur && quality !== 'low' && quality !== 'boost';
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.resize();
     // Quality change resets adaptation so a new preset starts from the user's intended resolution.
@@ -117,6 +175,9 @@ export class Renderer {
   setScene(scene: THREE.Scene): void {
     this.scene = scene;
     this.renderPass.scene = scene;
+    scene.environment = this.envMap;
+    scene.environmentIntensity =
+      this.settings.quality === 'ultra' ? 1.0 : this.settings.quality === 'high' ? 0.9 : this.settings.quality === 'medium' ? 0.75 : 0.55;
     this.redrawRequested = true;
     this.renderer.shadowMap.needsUpdate = true;
   }

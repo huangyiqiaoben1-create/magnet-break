@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { QualityLevel } from '../../shared/types';
+import { createLightShafts } from './Environment';
 
 export interface SkyHandle {
   mesh: THREE.Mesh;
@@ -123,6 +124,11 @@ export const createLighting = (
     light.castShadow = false;
     group.add(light);
     accentLights.push(light);
+  }
+
+  // fake volumetric shafts under the accent lights (skipped on low/boost)
+  if (quality !== 'low' && quality !== 'boost') {
+    group.add(createLightShafts(accent, accentPositions));
   }
 
   scene.add(group);

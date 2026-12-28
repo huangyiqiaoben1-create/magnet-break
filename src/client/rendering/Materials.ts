@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { makeNormalTexture } from './Environment';
 
 export interface MaterialLib {
   panel: THREE.MeshStandardMaterial;
@@ -17,6 +18,7 @@ export interface MaterialLib {
   hazardTex: THREE.Texture;
   panelTex: THREE.Texture;
   grateTex: THREE.Texture;
+  normalTex: THREE.Texture;
   dispose(): void;
 }
 
@@ -173,36 +175,56 @@ export const createMaterialLib = (accentColor: number): MaterialLib => {
   );
   roughTex.colorSpace = THREE.NoColorSpace;
 
+  // Procedural normal map: fine machined grain + panel seams give the big
+  // metal surfaces real micro-relief under the IBL environment reflections.
+  const normalTex = makeNormalTexture(256, 2.0, 11);
+  normalTex.repeat.set(2, 2);
+
   const panel = new THREE.MeshStandardMaterial({
     color: 0x51677d,
     map: panelTex,
     metalness: 0.72,
     roughness: 0.42,
     roughnessMap: roughTex,
+    normalMap: normalTex,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    envMapIntensity: 0.85,
   });
   const panelDark = new THREE.MeshStandardMaterial({
     color: 0x263442,
     metalness: 0.82,
     roughness: 0.38,
     roughnessMap: roughTex,
+    normalMap: normalTex,
+    normalScale: new THREE.Vector2(0.5, 0.5),
+    envMapIntensity: 0.7,
   });
   const panelLight = new THREE.MeshStandardMaterial({
     color: 0x93a9bb,
     metalness: 0.55,
     roughness: 0.46,
     roughnessMap: roughTex,
+    normalMap: normalTex,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    envMapIntensity: 0.9,
   });
   const steel = new THREE.MeshStandardMaterial({
     color: 0xa8bccb,
     metalness: 0.95,
     roughness: 0.24,
     roughnessMap: roughTex,
+    normalMap: normalTex,
+    normalScale: new THREE.Vector2(0.35, 0.35),
+    envMapIntensity: 1.25,
   });
   const darkMetal = new THREE.MeshStandardMaterial({
     color: 0x16222e,
     metalness: 0.9,
     roughness: 0.35,
     roughnessMap: roughTex,
+    normalMap: normalTex,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    envMapIntensity: 0.9,
   });
   const accent = new THREE.MeshStandardMaterial({
     color: accentColor,
@@ -234,15 +256,25 @@ export const createMaterialLib = (accentColor: number): MaterialLib => {
     metalness: 0.5,
     roughness: 0.55,
   });
-  const rubber = new THREE.MeshStandardMaterial({
+  // sheen approximates soft subsurface scatter on rubber/suit trim — a cheap
+  // fabric-like rim glow without a transmission render pass.
+  const rubber = new THREE.MeshPhysicalMaterial({
     color: 0x1b2530,
     metalness: 0.1,
     roughness: 0.9,
+    sheen: 0.5,
+    sheenRoughness: 0.6,
+    sheenColor: new THREE.Color(0x3a5a78),
+    envMapIntensity: 0.5,
   });
-  const white = new THREE.MeshStandardMaterial({
+  const white = new THREE.MeshPhysicalMaterial({
     color: 0xe8f4ff,
     metalness: 0.35,
     roughness: 0.35,
+    sheen: 0.35,
+    sheenRoughness: 0.5,
+    sheenColor: new THREE.Color(0xbfd8ff),
+    envMapIntensity: 0.7,
   });
   const gold = new THREE.MeshStandardMaterial({
     color: 0xffc44d,
@@ -276,6 +308,7 @@ export const createMaterialLib = (accentColor: number): MaterialLib => {
     hazardTex,
     panelTex,
     grateTex,
+    normalTex,
     dispose() {
       [panel, panelDark, panelLight, steel, darkMetal, accent, accentSoft, glass, hazard, rubber, white, gold, hologram].forEach(
         (m) => m.dispose(),
@@ -284,6 +317,7 @@ export const createMaterialLib = (accentColor: number): MaterialLib => {
       panelTex.dispose();
       grateTex.dispose();
       roughTex.dispose();
+      normalTex.dispose();
     },
   };
   // shared-library materials are reused across every placement — tag them so

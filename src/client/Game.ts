@@ -5,6 +5,7 @@ import { MAP_ORDER, MAPS, MODES, WEAPON_ORDER } from '../shared/gameData';
 import { ownsArsenal } from '../shared/arsenal';
 import { Renderer } from './rendering/Renderer';
 import { createSky } from './rendering/Lighting';
+import { createLightShafts } from './rendering/Environment';
 import { PhysicsWorld } from './physics/PhysicsWorld';
 import { AudioManager } from './audio/AudioManager';
 import { InputManager } from './input/InputManager';
@@ -273,6 +274,7 @@ export class Game implements UIActions {
     const rimAmber = new THREE.PointLight(0xffa42e, 80, 36, 2);
     rimAmber.position.set(4, -1.5, -6);
     scene.add(rimAmber);
+    scene.add(createLightShafts(0x2fe6ff, [[-7, 4.5, -5], [7, 2.5, 5.5], [4, -1.5, -6]]));
 
     // floor grid
     const grid = new THREE.GridHelper(90, 60, 0x2fe6ff, 0x123a55);
