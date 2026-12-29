@@ -70,23 +70,28 @@ export class Renderer {
     this.composer = new EffectComposer(this.renderer);
     this.renderPass = new RenderPass(scene, camera);
     this.composer.addPass(this.renderPass);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.62, 0.5, 0.82);
-    this.composer.addPass(this.bloomPass);
-    this.afterimage = new AfterimagePass();
-    this.afterimage.uniforms['damp'].value = 0.62;
-    this.composer.addPass(this.afterimage);
-    // N8AO: screen-space ambient occlusion — grounding/contact darkening.
-    // high/ultra only; half-res keeps the extra pass cheap.
+    // N8AO renders the scene itself (autoRenderBeauty) — it MUST sit before
+    // bloom/afterimage or their output is discarded. When enabled, renderPass
+    // is disabled so the scene is drawn once, not twice.
     try {
       this.n8ao = new N8AOPostPass(scene, camera, 1, 1);
       this.n8ao.configuration.aoRadius = 1.4;
       this.n8ao.configuration.distanceFalloff = 1;
       this.n8ao.configuration.intensity = 2.4;
       this.n8ao.configuration.halfRes = true;
+      // screen-space radius keeps AO blobs a consistent size — a world-space
+      // radius around the close-up viewmodel weapon was a big dark halo.
+      this.n8ao.configuration.screenSpaceRadius = true;
+      this.n8ao.enabled = false;
       this.composer.addPass(this.n8ao);
     } catch {
       this.n8ao = null;
     }
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.62, 0.5, 0.82);
+    this.composer.addPass(this.bloomPass);
+    this.afterimage = new AfterimagePass();
+    this.afterimage.uniforms['damp'].value = 0.62;
+    this.composer.addPass(this.afterimage);
     this.gradePass = new ShaderPass({
       uniforms: {
         tDiffuse: { value: null },
@@ -202,6 +207,8 @@ export class Renderer {
     // preset has headroom (skipped on low/boost to protect frame rate).
     this.afterimage.enabled = s.motionBlur && quality !== 'low' && quality !== 'boost';
     if (this.n8ao) this.n8ao.enabled = quality === 'ultra' || quality === 'high';
+    // N8AO re-renders the scene itself — skip RenderPass or the scene draws twice.
+    this.renderPass.enabled = !this.n8ao?.enabled;
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.resize();
     // Quality change resets adaptation so a new preset starts from the user's intended resolution.

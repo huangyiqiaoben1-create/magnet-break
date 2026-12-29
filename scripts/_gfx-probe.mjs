@@ -80,6 +80,14 @@ const boost = await page.evaluate(() => {
 });
 console.log('BOOST', JSON.stringify(boost));
 
+// restore high quality so the match exercises the N8AO-on path
+await page.evaluate(() => {
+  const g = window.__magnetBreak;
+  const s = g.settings.data;
+  s.quality = 'high';
+  g.renderer.applySettings(s);
+});
+
 await launchMatchUI(page, 'FREE MAGNET', 'FIELD GROVE', { finalWait: 1500 });
 await sleep(4000); // let N8AO + all passes render real frames
 const match = await page.evaluate(() => {
@@ -89,12 +97,18 @@ const match = await page.evaluate(() => {
   return {
     inMatch: !!m,
     n8aoEnabled: r.n8ao?.enabled ?? null,
+    renderPassEnabled: r.renderPass?.enabled ?? null,
+    passOrder: r.composer?.passes?.map((p) => p.constructor.name) ?? null,
     sceneEnv: !!m?.scene?.environment,
     sceneEnvIsHdri: !!m?.scene?.environment?.userData?.hdri,
     sceneEnvIntensity: m?.scene?.environmentIntensity ?? null,
   };
 });
 console.log('MATCH', JSON.stringify(match));
+
+// high-quality screenshot for the "black circle" check
+await page.screenshot({ path: path.join(OUT, 'gfx-high-match.png') });
+console.log('SHOT gfx-high-match.png');
 console.log('ERRORS', errors.length, errors.slice(0, 5).join(' | '));
 
 await browser.close();
