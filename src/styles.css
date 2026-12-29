@@ -6407,12 +6407,14 @@ body.is-mobile .hud-radar {
   flex: 1;
   min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
   overflow-y: auto;
   padding: 12px 0;
 }
 .play-grid {
+  /* margin:auto centres the grid when it fits, but collapses to 0 when it
+     overflows — align/justify-content:center would push the top out of
+     reach of the scrollport forever. */
+  margin: auto;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
   gap: 12px;
