@@ -39,7 +39,7 @@ import { MagnetSystem } from '../magnet/MagnetSystem';
 import type { MagneticObject } from '../magnet/MagneticObject';
 import { buildMap, type BuiltMap } from '../maps/maps';
 import { Effects } from '../rendering/Effects';
-import { createSky, createLighting, type SkyHandle, type LightingRig } from '../rendering/Lighting';
+import { createSky, createLighting, updateSky, type SkyHandle, type LightingRig } from '../rendering/Lighting';
 import { AbilitySystem, type AbilityContext, type ActiveAbility } from '../abilities/AbilitySystem';
 import { ProjectileSystem, type ProjectileContext } from '../weapons/ProjectileSystem';
 import type {
@@ -2807,7 +2807,10 @@ export class Match {
         attack: this.weapons.getMeleeAnim(this.local),
       });
     }
-    this.local.hideOwnModel = this.cameraCtrl.isFirstPerson || this.cameraCtrl.blend > 0.72;
+    // hide own model in FP — and in third person when geometry drags the
+    // camera into the player's head (helmet reads as a black circle)
+    this.local.hideOwnModel =
+      this.cameraCtrl.isFirstPerson || this.cameraCtrl.blend > 0.72 || this.cameraCtrl.camDist < 1.7;
     for (const p of this.players) {
       const aiming = p.isLocal ? this.localAiming : !!this.botAim.get(p.id);
       p.chargeAnim = this.weapons.getHud(p).charge;
@@ -2816,7 +2819,7 @@ export class Match {
     }
     this.effects.update(dt);
     this.sky.material.uniforms.uTime.value = this.time;
-    this.sky.mesh.position.copy(this.camera.position);
+    updateSky(this.sky, this.camera);
     this.lighting.update(dt, this.time);
     this.built.result.update?.(dt, this.time);
     this.hitMarker = Math.max(0, this.hitMarker - dt * 3.2);

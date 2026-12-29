@@ -386,6 +386,10 @@ export class WildshiftSession {
       this.hemi.groundColor.set(this.palette.fog).multiplyScalar(0.4 + day * 0.6);
     }
     this.skyMesh.position.copy(this.player.position);
+    // dome is authored at r=3000 — far beyond camera.far, so it clipped to
+    // the clear colour and the sky never rendered. Scale it inside the far
+    // plane; the shader only uses direction so the look is unchanged.
+    this.skyMesh.scale.setScalar(Math.max(50, this.deps.camera.far * 0.88) / 3000);
     void targetTop;
     void targetBottom;
   }
@@ -1102,7 +1106,7 @@ export class WildshiftSession {
     }
     if (this.physAccum > FIXED_DT * 3) this.physAccum = 0;
     this.cameraCtrl.update(dt, p, physics, settings, false);
-    if (!this.skiff) p.hideOwnModel = this.cameraCtrl.isFirstPerson || this.cameraCtrl.blend > 0.72;
+    if (!this.skiff) p.hideOwnModel = this.cameraCtrl.isFirstPerson || this.cameraCtrl.blend > 0.72 || this.cameraCtrl.camDist < 1.7;
     p.updateVisuals(dt, false);
     this.effects.update(dt);
     this.lighting.update(dt, t);

@@ -68,6 +68,18 @@ export const createSky = (
   return { mesh, material };
 };
 
+/**
+ * Keep the sky sphere centred on the camera and scaled just inside the far
+ * plane. The sphere is authored at radius 520 — with camera.far below that
+ * (boost tier, or any tightened far) the whole sky clipped to the clear
+ * colour and the background went black. Scaling keeps it valid at any far.
+ */
+export const updateSky = (sky: SkyHandle, camera: THREE.PerspectiveCamera): void => {
+  sky.mesh.position.copy(camera.position);
+  const r = Math.max(50, camera.far * 0.88);
+  sky.mesh.scale.setScalar(r / 520);
+};
+
 export interface LightingRig {
   group: THREE.Group;
   sun: THREE.DirectionalLight;

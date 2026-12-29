@@ -52,7 +52,7 @@ import type { AudioManager } from '../audio/AudioManager';
 import type { InputManager } from '../input/InputManager';
 import type { ProfileStore } from '../core/Storage';
 import { buildMap, type BuiltMap } from '../maps/maps';
-import { createSky, createLighting, type SkyHandle, type LightingRig } from '../rendering/Lighting';
+import { createSky, createLighting, updateSky, type SkyHandle, type LightingRig } from '../rendering/Lighting';
 import { Effects } from '../rendering/Effects';
 import { PlayerModel } from '../player/PlayerModel';
 import { WeaponViewmodel } from '../weapons/WeaponViewmodel';
@@ -1328,7 +1328,13 @@ export class RemoteMatch implements HudHost {
       // ---- REVIVAL RAIL: humanoid hidden during the whole energy pipeline;
       // it only exists (growing in) during MATERIALIZE — identical on every client.
       const materializing = pv.rv === REVIVAL_PHASE.MATERIALIZE;
-      pv.model.root.visible = (pv.alive || materializing) && !(isMe && (this.view === 'first' || this.viewBlend > 0.72));
+      // hide own model in FP — and when the third-person camera is dragged
+      // into the player's head by geometry (helmet reads as a black circle)
+      const cdx = this.camera.position.x - pv.pos.x;
+      const cdy = this.camera.position.y - (pv.pos.y + 1.2);
+      const cdz = this.camera.position.z - pv.pos.z;
+      const camClose = isMe && cdx * cdx + cdy * cdy + cdz * cdz < 2.89;
+      pv.model.root.visible = (pv.alive || materializing) && !(isMe && (this.view === 'first' || this.viewBlend > 0.72 || camClose));
       pv.matT = materializing ? pv.matT + dt : 0;
       pv.respawnFx = Math.max(0, pv.respawnFx - dt * 1.5);
       const attack = this.meleeSwingAnim(isMe ? 'me' : pv.key, pv.weapon, pv.arsenalItem || null, pv.firing, dt);
@@ -1464,7 +1470,7 @@ export class RemoteMatch implements HudHost {
     // ---- world FX
     this.effects.update(dt);
     this.sky.material.uniforms.uTime.value = this.time;
-    this.sky.mesh.position.copy(this.camera.position);
+    updateSky(this.sky, this.camera);
     this.lighting.update(dt, this.time);
     this.built.result.update?.(dt, this.time);
     this.hitMarker = Math.max(0, this.hitMarker - dt * 3.2);

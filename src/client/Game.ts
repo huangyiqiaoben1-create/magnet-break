@@ -142,6 +142,7 @@ export class Game implements UIActions {
   private pausedAt = 0;
   private menuCrates: { mesh: THREE.Mesh; radius: number; y: number; speed: number; phase: number; spin: number }[] = [];
   private menuSkyMat: THREE.ShaderMaterial;
+  private menuSky: THREE.Mesh;
   private menuTime = 0;
   private lockHint: HTMLElement;
   private raf = 0;
@@ -163,7 +164,7 @@ export class Game implements UIActions {
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
     this.touchDevice = isMobileDevice() || coarse;
 
-    this.camera = new THREE.PerspectiveCamera(MENU_FOV, window.innerWidth / Math.max(1, window.innerHeight), 0.08, 800);
+    this.camera = new THREE.PerspectiveCamera(MENU_FOV, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 800);
     this.camera.rotation.order = 'YXZ';
 
     // Debug/test handle (read-only usage encouraged).
@@ -176,6 +177,7 @@ export class Game implements UIActions {
     this.menuRingB = menu.ringB;
     this.menuCrates = menu.crates;
     this.menuSkyMat = menu.skyMat;
+    this.menuSky = menu.skyMesh;
 
     this.renderer = new Renderer(canvas, this.settings.data, this.menuScene, this.camera);
     this.camera.fov = MENU_FOV;
@@ -254,6 +256,7 @@ export class Game implements UIActions {
     ringB: THREE.Mesh;
     crates: { mesh: THREE.Mesh; radius: number; y: number; speed: number; phase: number; spin: number }[];
     skyMat: THREE.ShaderMaterial;
+    skyMesh: THREE.Mesh;
   } {
     const scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(0x040b16, 0.022);
@@ -359,7 +362,7 @@ export class Game implements UIActions {
     );
     scene.add(points);
 
-    return { scene, core, ringA, ringB, crates, skyMat: sky.material };
+    return { scene, core, ringA, ringB, crates, skyMat: sky.material, skyMesh: sky.mesh };
   }
 
   private updateMenu(dt: number): void {
@@ -385,6 +388,9 @@ export class Game implements UIActions {
     // aim slightly to the camera's left so the core sits in the right half of the frame,
     // clear of the title text that lives on the left
     this.camera.lookAt(-Math.sin(camAngle) * 2.9, 0.6, Math.cos(camAngle) * 2.9);
+    // keep the sky dome fitted inside the far plane (radius follows camera.far)
+    const skyR = Math.max(50, this.camera.far * 0.88);
+    this.menuSky.scale.setScalar(skyR / 520);
   }
 
   // =========================================================================

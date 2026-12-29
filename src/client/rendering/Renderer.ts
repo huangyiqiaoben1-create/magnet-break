@@ -193,7 +193,10 @@ export class Renderer {
     // periodic GPU spike. 30/20/15fps shadow refresh still reads as live.
     this.shadowEvery = quality === 'ultra' ? 2 : quality === 'high' ? 3 : 4;
     this.camera.fov = s.fov;
-    this.camera.far = Math.max(boost ? 420 : 620, s.drawDistance);
+    // Tight far plane: fog hides everything past ~350 anyway, and a smaller
+    // far/near ratio is the single biggest depth-precision win against
+    // z-fighting on coplanar decals. The sky dome scales to fit (updateSky).
+    this.camera.far = Math.max(boost ? 420 : 480, s.drawDistance);
     this.camera.updateProjectionMatrix();
     this.currentBloom = s.bloom && quality !== 'low' && !boost;
     this.bloomPass.enabled = this.currentBloom;

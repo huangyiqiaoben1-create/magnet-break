@@ -37,6 +37,9 @@ export class CameraController {
   /** SPECTATE: living player the death cam keeps orbiting until respawn. */
   spectate: Player | null = null;
   private specT = 0;
+  /** Smoothed camera→player-chest distance — used to hide the own model when
+   *  a wall pulls the third-person camera into the player's head. */
+  camDist = 999;
 
   setSpectate(p: Player | null): void {
     if (this.spectate !== p) {
@@ -366,6 +369,7 @@ export class CameraController {
       this.bobTime += dt * speed * 0.9;
       this.camera.position.y += Math.sin(this.bobTime) * 0.018;
     }
+    this.camDist = this.camera.position.distanceTo(player.chestPosition);
   }
 
   /** Snap the camera to avoid a long interpolation after teleport / respawn. */
