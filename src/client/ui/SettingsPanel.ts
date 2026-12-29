@@ -73,16 +73,23 @@ export function renderSettings(ctx: PanelCtx, returnTo: ReturnTo): HTMLElement {
     );
   };
 
-  const toggle = (label: string, sub: string, get: () => boolean, set: (v: boolean) => void): HTMLElement => {
+  const toggle = (label: string, sub: string, get: () => boolean, set: (v: boolean) => void | Promise<void>): HTMLElement => {
+    const sync = (): void => {
+      btn.classList.toggle('on', get());
+      const span = btn.querySelector('span');
+      if (span) span.textContent = get() ? 'ON' : 'OFF';
+    };
     const btn = el(
       'button',
       {
         class: `set-toggle ui-interactive${get() ? ' on' : ''}`,
         type: 'button',
         onclick: () => {
-          set(!get());
-          btn.classList.toggle('on', get());
-          btn.querySelector('span')!.textContent = get() ? 'ON' : 'OFF';
+          const res = set(!get());
+          // async setters (e.g. iOS gyro permission) resolve after the value
+          // actually changes — re-sync the pill when they settle.
+          if (res && typeof (res as Promise<void>).then === 'function') void (res as Promise<void>).then(sync, sync);
+          else sync();
           ctx.actions.audio.uiClick();
           changed();
         },
@@ -254,7 +261,7 @@ export function renderSettings(ctx: PanelCtx, returnTo: ReturnTo): HTMLElement {
           // iOS requires a user-gesture permission prompt before deviceorientation works.
           const doe = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
           if (v && typeof doe.requestPermission === 'function') {
-            void doe.requestPermission().then((r) => {
+            return doe.requestPermission().then((r) => {
               if (r === 'granted') {
                 set('gyroEnabled', true);
                 changed();
@@ -262,10 +269,8 @@ export function renderSettings(ctx: PanelCtx, returnTo: ReturnTo): HTMLElement {
                 ctx.toast('ジャイロの使用が許可されませんでした', 'warn');
               }
             });
-            return;
           }
           set('gyroEnabled', v);
-          changed();
         }),
         slider('GYRO SENSITIVITY', 'ジャイロ感度', () => s.gyroSensitivity, (v) => set('gyroSensitivity', v), 0.2, 3, 0.05, (v) => v.toFixed(2)),
         el('div', { class: 'set-row' },

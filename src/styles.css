@@ -4795,6 +4795,10 @@ body.is-mobile .hud-objective {
   .screen {
     overflow-y: auto;
   }
+  /* phones: 3-across mode cards instead of wide flat bars */
+  .mode-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(215px, 100%), 1fr));
+  }
   .mode-layout {
     display: flex;
     flex-direction: column;
@@ -5036,9 +5040,9 @@ body.is-mobile .hud-objective {
   }
 }
 
-/* touch devices in landscape: keep controls clear of HUD */
+/* touch devices in landscape: keep controls clear of notch / gesture safe areas */
 body.is-mobile .screen {
-  padding: 10px 14px;
+  padding: calc(10px + var(--sat-t)) calc(14px + var(--sat-r)) calc(10px + var(--sat-b)) calc(14px + var(--sat-l));
 }
 body.is-mobile .title-menu .btn-ghost,
 body.is-mobile .title-menu .btn-secondary {
