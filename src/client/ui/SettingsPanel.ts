@@ -163,7 +163,7 @@ export function renderSettings(ctx: PanelCtx, returnTo: ReturnTo): HTMLElement {
     if (tab === 'video') {
       pane.append(
         el('div', { class: 'set-group-title' }, 'RENDERING QUALITY'),
-        el('p', { class: 'set-hint' }, '画質プリセットは影・パーティクル・解像度スケールをまとめて調整します。一部設定は次回マッチまたは即時に反映されます。'),
+        el('p', { class: 'set-hint' }, '画質プリセットは影・パーティクル・解像度スケールをまとめて調整します。ULTRA PERF はスライダーで盛り返しても上限が掛かる、最軽量保証モードです。'),
         select<QualityLevel>('QUALITY PRESET', '品質プリセット', () => s.quality, (v) => {
           s.quality = v;
           if (v === 'low') {

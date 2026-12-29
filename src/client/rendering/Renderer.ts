@@ -172,7 +172,9 @@ export class Renderer {
     const quality = s.quality;
     const boost = quality === 'boost';
     const dprCap = this.dprCap(quality);
-    const baseDpr = Math.min(window.devicePixelRatio || 1, dprCap) * s.resolutionScale;
+    // boost is the guaranteed-light tier: the resolution slider cannot exceed 80%.
+    const resScale = boost ? Math.min(s.resolutionScale, 0.8) : s.resolutionScale;
+    const baseDpr = Math.min(window.devicePixelRatio || 1, dprCap) * resScale;
     const scaled = baseDpr * this.dynamicScale;
     // Menu backdrop is decorative and blurred behind panels; never spend full HiDPI resolution on it.
     const menuDpr = Math.min(scaled, 1) * 0.9;
@@ -193,7 +195,7 @@ export class Renderer {
     this.bloomPass.threshold = 0.8;
     // IBL fill scales with quality — low/boost keep ambience cheap.
     this.scene.environmentIntensity =
-      quality === 'ultra' ? 1.0 : quality === 'high' ? 0.9 : quality === 'medium' ? 0.75 : 0.55;
+      quality === 'ultra' ? 1.0 : quality === 'high' ? 0.9 : quality === 'medium' ? 0.75 : quality === 'boost' ? 0.4 : 0.55;
     // motion blur: afterimage pass only where the user enabled it and the
     // preset has headroom (skipped on low/boost to protect frame rate).
     this.afterimage.enabled = s.motionBlur && quality !== 'low' && quality !== 'boost';
@@ -212,7 +214,7 @@ export class Renderer {
     this.renderPass.scene = scene;
     scene.environment = this.envMap;
     scene.environmentIntensity =
-      this.settings.quality === 'ultra' ? 1.0 : this.settings.quality === 'high' ? 0.9 : this.settings.quality === 'medium' ? 0.75 : 0.55;
+      this.settings.quality === 'ultra' ? 1.0 : this.settings.quality === 'high' ? 0.9 : this.settings.quality === 'medium' ? 0.75 : this.settings.quality === 'boost' ? 0.4 : 0.55;
     this.redrawRequested = true;
     this.renderer.shadowMap.needsUpdate = true;
   }
@@ -227,7 +229,8 @@ export class Renderer {
   private applyDprOnly(): void {
     const s = this.settings;
     const dprCap = this.dprCap(s.quality);
-    const baseDpr = Math.min(window.devicePixelRatio || 1, dprCap) * s.resolutionScale;
+    const resScale = s.quality === 'boost' ? Math.min(s.resolutionScale, 0.8) : s.resolutionScale;
+    const baseDpr = Math.min(window.devicePixelRatio || 1, dprCap) * resScale;
     const scaled = baseDpr * this.dynamicScale;
     const menuDpr = Math.min(scaled, 1) * 0.9;
     const dpr = Math.max(0.5, this.menuMode ? menuDpr : scaled);

@@ -59,6 +59,27 @@ const after = await page.evaluate(() => {
 });
 console.log('HDRI', JSON.stringify(after), 'swapped=', boot.envUuid !== after.envUuid);
 
+// boost guarantee: max out every slider — clamps must still hold
+const boost = await page.evaluate(() => {
+  const g = window.__magnetBreak;
+  const s = g.settings.data;
+  s.quality = 'boost';
+  s.resolutionScale = 1.5;
+  s.particles = 1.5;
+  s.shadows = true;
+  s.bloom = true;
+  g.renderer.applySettings(s);
+  return {
+    dpr: g.renderer.renderer.getPixelRatio(),
+    bloom: g.renderer.bloomPass.enabled,
+    n8ao: g.renderer.n8ao?.enabled ?? null,
+    afterimage: g.renderer.afterimage.enabled,
+    envIntensity: g.renderer.scene.environmentIntensity,
+    shadows: g.renderer['shadowsOn'],
+  };
+});
+console.log('BOOST', JSON.stringify(boost));
+
 await launchMatchUI(page, 'FREE MAGNET', 'FIELD GROVE', { finalWait: 1500 });
 await sleep(4000); // let N8AO + all passes render real frames
 const match = await page.evaluate(() => {

@@ -81,8 +81,10 @@ export class Effects {
 
   constructor(scene: THREE.Scene, quality: 'low' | 'medium' | 'high' | 'ultra' | 'boost', particles: number) {
     this.scene = scene;
+    // boost is the guaranteed-light tier: the particle slider cannot raise it.
+    const pScale = quality === 'boost' ? Math.min(particles, 0.4) : particles;
     this.maxParticles = Math.round(
-      (quality === 'ultra' ? 3600 : quality === 'high' ? 2600 : quality === 'medium' ? 1800 : quality === 'boost' ? 700 : 1000) * particles,
+      (quality === 'ultra' ? 3600 : quality === 'high' ? 2600 : quality === 'medium' ? 1800 : quality === 'boost' ? 700 : 1000) * pScale,
     );
     const n = this.maxParticles;
     this.arrays = {
