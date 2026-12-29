@@ -2011,6 +2011,7 @@ export class Game implements UIActions {
     const snap = match.getHudSnapshot();
     const extra = match.getHudExtra();
     this.hud.update(snap, extra, match, 0);
+    this.touch?.setModeButtons([]);
     this.touch?.updateCombat(snap.ability, snap.abilityActive);
     this.touch?.setActionVisible('interact', !extra.br || !!extra.br.prompt);
     this.showStoryStageCard(config);
@@ -2343,6 +2344,7 @@ export class Game implements UIActions {
             const snap = m.getHudSnapshot();
             const extra = m.getHudExtra();
             this.hud.update(snap, extra, m, dt);
+            this.touch?.setModeButtons([]);
             this.touch?.updateCombat(snap.ability, snap.abilityActive);
             this.touch?.setActionVisible('interact', !extra.br || !!extra.br.prompt);
             this.labOverlay?.update(dt);
@@ -2363,6 +2365,7 @@ export class Game implements UIActions {
             const snap = rm.getHudSnapshot();
             const extra = rm.getHudExtra();
             this.hud.update(snap, extra, rm, dt);
+            this.touch?.setModeButtons([]);
             this.touch?.updateCombat(snap.ability, snap.abilityActive);
             this.touch?.setActionVisible('interact', !extra.br || !!extra.br.prompt);
           }
@@ -2385,6 +2388,10 @@ export class Game implements UIActions {
         }
         this.renderer.render();
         this.wildshiftHud?.update(ws.getHud(), ws.promptText, wildshiftProgress.data.shards);
+        // WILDSHIFT has no ability gauge / weapon switching / magnet-mode cycle —
+        // hide those buttons; USE appears only while an interact prompt is up.
+        this.touch?.setModeButtons(['ability', 'reload', 'weapon1', 'weapon2', 'magnetMode']);
+        this.touch?.setActionVisible('interact', !!ws.promptText);
         const needLock =
           !this.touchActive && !this.input.pointerLocked && !this.ui.isOpen && !this.wsMapOpen && !this.wsJournalOpen;
         this.lockHint.classList.toggle('show', needLock);

@@ -73,6 +73,7 @@ export class TouchControls {
   private preset: TouchPreset = 'two-thumb';
   private hidden = new Set<string>();
   private ctxHidden = new Set<string>();
+  private modeHidden = new Set<string>();
   private layoutToken = 0;
   private editorMode = false;
   private fireStick: { pointerId: number; knob: HTMLElement | null; cx: number; cy: number } | null = null;
@@ -161,6 +162,17 @@ export class TouchControls {
   setActionVisible(action: ActionName, visible: boolean): void {
     if (visible) this.ctxHidden.delete(action);
     else this.ctxHidden.add(action);
+    this.refreshVisibility();
+  }
+
+  /**
+   * Mode-scoped visibility: actions a game mode does not support are hidden
+   * entirely (e.g. WILDSHIFT has no ability gauge / weapon switching).
+   * Pass an empty array to restore the full set.
+   */
+  setModeButtons(hidden: readonly ActionName[]): void {
+    if (hidden.length === this.modeHidden.size && hidden.every((a) => this.modeHidden.has(a))) return;
+    this.modeHidden = new Set(hidden);
     this.refreshVisibility();
   }
 
@@ -276,7 +288,7 @@ export class TouchControls {
 
   private refreshVisibility(): void {
     for (const [action, btn] of this.buttons) {
-      const hidden = this.hidden.has(action) || this.ctxHidden.has(action);
+      const hidden = this.hidden.has(action) || this.ctxHidden.has(action) || this.modeHidden.has(action);
       btn.style.display = hidden ? 'none' : '';
     }
   }

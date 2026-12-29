@@ -731,6 +731,44 @@ export class WildshiftSession {
     this.deps.onEnterRift(r);
   }
 
+  /** Aim assist: pull the view toward the wildlife nearest the crosshair
+   *  while the resonance trigger is held. */
+  private updateAimAssist(input: InputManager): void {
+    const cc = this.cameraCtrl;
+    const off = () => cc.setAimAssist(0, 0, false);
+    const strength = this.deps.settings.aimAssist;
+    if (strength <= 0 || this.menuOpen || !this.player.alive || !input.isDown('fire')) return off();
+    const eye = this.player.eyePosition;
+    let bestScore = Infinity;
+    let bestYawErr = 0;
+    let bestPitchErr = 0;
+    for (const c of this.wildlife.all) {
+      if (!c.alive) continue;
+      const dx = c.pos.x - eye.x;
+      const dy = c.pos.y + 0.8 - eye.y;
+      const dz = c.pos.z - eye.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > 70 || dist < 1.5) continue;
+      const tYaw = Math.atan2(-dx, -dz);
+      const yawErr = Math.atan2(Math.sin(tYaw - cc.viewYaw), Math.cos(tYaw - cc.viewYaw));
+      const horiz = Math.hypot(dx, dz);
+      const pitchErr = Math.atan2(dy, Math.max(0.5, horiz)) - cc.viewPitch;
+      if (Math.abs(yawErr) > 0.42 || Math.abs(pitchErr) > 0.45) continue;
+      const score = Math.abs(yawErr) * 1.4 + Math.abs(pitchErr) + dist * 0.004;
+      if (score < bestScore) {
+        bestScore = score;
+        bestYawErr = yawErr;
+        bestPitchErr = pitchErr;
+      }
+    }
+    if (bestScore === Infinity) return off();
+    cc.setAimAssist(
+      THREE.MathUtils.clamp(bestYawErr, -0.24, 0.24),
+      THREE.MathUtils.clamp(bestPitchErr, -0.2, 0.2),
+      true,
+    );
+  }
+
   /** LIFEFLOW resonance bolt — hitscan vs wildlife within 70 m. */
   private tryShoot(): void {
     if (this.shootCooldown > 0 || !this.player.alive) return;
@@ -962,6 +1000,7 @@ export class WildshiftSession {
     // look
     const look = this.menuOpen ? { lookX: 0, lookY: 0 } : input.update(dt);
     if (!this.menuOpen) this.cameraCtrl.updateLook(look.lookX, look.lookY, dt, settings);
+    this.updateAimAssist(input);
 
     // movement intent
     const p = this.player;

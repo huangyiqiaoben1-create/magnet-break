@@ -1260,6 +1260,46 @@ export class Match {
     return null;
   }
 
+  /** Aim assist: pick the enemy nearest the crosshair and hand its angular
+   *  error to the camera, which pulls toward it while firing / aiming. */
+  private updateAimAssist(input: InputManager): void {
+    const cc = this.cameraCtrl;
+    const off = () => cc.setAimAssist(0, 0, false);
+    const p = this.local;
+    const strength = this.settings.aimAssist;
+    if (strength <= 0 || this.localMenuOpen || !p.alive) return off();
+    if (!this.localAiming && !input.isDown('fire')) return off();
+    const cp = p.chestPosition;
+    let bestScore = Infinity;
+    let bestYawErr = 0;
+    let bestPitchErr = 0;
+    for (const q of this.players) {
+      if (q === p || !q.alive || !this.isEnemy(p, q)) continue;
+      const dx = q.chestPosition.x - cp.x;
+      const dy = q.chestPosition.y - cp.y;
+      const dz = q.chestPosition.z - cp.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > 90 || dist < 1.5) continue;
+      const tYaw = Math.atan2(-dx, -dz);
+      const yawErr = Math.atan2(Math.sin(tYaw - cc.viewYaw), Math.cos(tYaw - cc.viewYaw));
+      const horiz = Math.hypot(dx, dz);
+      const pitchErr = Math.atan2(dy, Math.max(0.5, horiz)) - cc.viewPitch;
+      if (Math.abs(yawErr) > 0.42 || Math.abs(pitchErr) > 0.45) continue;
+      const score = Math.abs(yawErr) * 1.4 + Math.abs(pitchErr) + dist * 0.004;
+      if (score < bestScore) {
+        bestScore = score;
+        bestYawErr = yawErr;
+        bestPitchErr = pitchErr;
+      }
+    }
+    if (bestScore === Infinity) return off();
+    cc.setAimAssist(
+      THREE.MathUtils.clamp(bestYawErr, -0.24, 0.24),
+      THREE.MathUtils.clamp(bestPitchErr, -0.2, 0.2),
+      true,
+    );
+  }
+
   getObjectByCollider(handle: number): MagneticObject | null {
     return this.magnets.byCollider.get(handle) ?? null;
   }
@@ -2661,6 +2701,7 @@ export class Match {
     // ---- look
     const look = this.localMenuOpen ? { lookX: 0, lookY: 0 } : input.update(dt);
     if (this.local.alive && !this.localMenuOpen) this.cameraCtrl.updateLook(look.lookX, look.lookY, dt, this.settings);
+    this.updateAimAssist(input);
 
     // ---- frame-level actions (edge triggered)
     const actions: FrameActions = this.localMenuOpen

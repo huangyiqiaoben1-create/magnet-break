@@ -27,7 +27,9 @@ export class CameraController {
   private bobTime = 0;
   private baseFov = 78;
   private sensitivityScale = 1;
-  private aimAssistPull = 0;
+  private aimAssistYawErr = 0;
+  private aimAssistPitchErr = 0;
+  private aimAssistActive = false;
   private deathT = 0;
   /** REVIVAL RAIL SYSTEM: cinematic director for the energy-form pipeline */
   readonly revivalCam = new RevivalCamera();
@@ -120,6 +122,22 @@ export class CameraController {
   /** Recoil offset that should be compensated when computing aim direction. */
   get aimPitch(): number {
     return this.pitch + this.recoil;
+  }
+
+  get viewYaw(): number {
+    return this.yaw;
+  }
+
+  get viewPitch(): number {
+    return this.pitch;
+  }
+
+  /** Aim assist target supplied by the match each frame: angular error (rad)
+   *  to the acquired target, or inactive. Applied as a critically-damped pull. */
+  setAimAssist(yawErr: number, pitchErr: number, active: boolean): void {
+    this.aimAssistYawErr = yawErr;
+    this.aimAssistPitchErr = pitchErr;
+    this.aimAssistActive = active;
   }
 
   updateLook(lookX: number, lookY: number, dt: number, settings: Settings): void {
@@ -306,6 +324,15 @@ export class CameraController {
     }
     this.deathT = 0;
 
+    // Aim assist: gently pull the view toward the acquired target while active.
+    if (this.aimAssistActive && settings.aimAssist > 0) {
+      const k = 1 - Math.exp(-settings.aimAssist * 7 * dt);
+      this.yaw += this.aimAssistYawErr * k;
+      this.pitch = THREE.MathUtils.clamp(this.pitch + this.aimAssistPitchErr * k, -1.32, 1.32);
+      if (this.yaw > Math.PI) this.yaw -= Math.PI * 2;
+      if (this.yaw < -Math.PI) this.yaw += Math.PI * 2;
+    }
+
     this.zoomCurrent = THREE.MathUtils.lerp(this.zoomCurrent, this.zoom, 1 - Math.exp(-dt * 14));
     this.recoil *= Math.exp(-dt * 9);
     this.shake = Math.max(0, this.shake - dt * 2.6);
@@ -360,7 +387,6 @@ export class CameraController {
       this.camera.position.x += Math.sin(this.shakeTime * 1.7) * s;
       this.camera.position.y += Math.cos(this.shakeTime * 2.3) * s;
       this.camera.position.z += Math.sin(this.shakeTime * 1.3 + 1) * s;
-      void this.aimAssistPull;
     }
     this.camera.rotation.set(this.pitch + this.recoil, this.yaw, 0, 'YXZ');
 
