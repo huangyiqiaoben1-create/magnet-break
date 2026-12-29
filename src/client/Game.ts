@@ -196,15 +196,6 @@ export class Game implements UIActions {
     this.ui = new UIManager(this.uiRoot, this);
     this.ui.show('title');
 
-    // CITYCORE: human players boot straight into the home city after a short
-    // title beat (clicking any title button cancels the auto-entry). Automated
-    // test drivers (navigator.webdriver) keep the classic title flow.
-    if (typeof navigator !== 'undefined' && !navigator.webdriver) {
-      window.setTimeout(() => {
-        if (this.mode === 'menu' && this.ui.screen === 'title') this.onEnterCity();
-      }, 6000);
-    }
-
     // Account: restore session; while logged in, periodically push a cloud save.
     // On session restore, auto-merge local ↔ cloud (newer wins). If the cloud
     // save was newer it has been written to localStorage — reload once so all
