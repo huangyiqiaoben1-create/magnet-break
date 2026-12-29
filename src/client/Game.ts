@@ -1619,6 +1619,16 @@ export class Game implements UIActions {
     this.ui.show(screen);
   }
 
+  /** UIActions: live touch-controls instance for the layout editor (null off-touch). */
+  touchControls(): TouchControls | null {
+    return this.touch;
+  }
+
+  /** UIActions: re-zero the gyro baseline from the settings panel. */
+  calibrateGyro(): void {
+    this.input.recalibrateGyro();
+  }
+
   /** UIActions: true while a menu overlay is parked on the paused city match. */
   inCityOverlay(): boolean {
     return this.cityOverlay !== null;
@@ -1999,8 +2009,10 @@ export class Game implements UIActions {
     if (config.lab && this.match) this.enterBuildLab(this.match, config.lab);
     // prime HUD once so there is no flash of placeholder values
     const snap = match.getHudSnapshot();
-    this.hud.update(snap, match.getHudExtra(), match, 0);
+    const extra = match.getHudExtra();
+    this.hud.update(snap, extra, match, 0);
     this.touch?.updateCombat(snap.ability, snap.abilityActive);
+    this.touch?.setActionVisible('interact', !extra.br || !!extra.br.prompt);
     this.showStoryStageCard(config);
   }
 
@@ -2329,8 +2341,10 @@ export class Game implements UIActions {
           }
           if (this.mode === 'match' && !m.finished) {
             const snap = m.getHudSnapshot();
-            this.hud.update(snap, m.getHudExtra(), m, dt);
+            const extra = m.getHudExtra();
+            this.hud.update(snap, extra, m, dt);
             this.touch?.updateCombat(snap.ability, snap.abilityActive);
+            this.touch?.setActionVisible('interact', !extra.br || !!extra.br.prompt);
             this.labOverlay?.update(dt);
           }
           this.renderer.render();
@@ -2347,8 +2361,10 @@ export class Game implements UIActions {
           if (limit === 0) this.renderer.noteFrameTime(dtRaw * 1000);
           if (this.mode === 'match' && !rm.finished) {
             const snap = rm.getHudSnapshot();
-            this.hud.update(snap, rm.getHudExtra(), rm, dt);
+            const extra = rm.getHudExtra();
+            this.hud.update(snap, extra, rm, dt);
             this.touch?.updateCombat(snap.ability, snap.abilityActive);
+            this.touch?.setActionVisible('interact', !extra.br || !!extra.br.prompt);
           }
           this.renderer.render();
           const needLock = !this.touchActive && !this.input.pointerLocked && !rm.finished && this.mode === 'match';

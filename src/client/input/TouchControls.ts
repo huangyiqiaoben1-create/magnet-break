@@ -1,504 +1,798 @@
-import type { ActionName, InputManager } from './InputManager';
 import type { Settings } from '../../shared/types';
+import type { InputManager, ActionName } from './InputManager';
+import { el } from '../ui/dom';
 
-interface ButtonSpec {
-  action: ActionName;
-  label: string;
-  sub?: string;
-  cls: string;
-  hold: boolean;
-}
+import {
+  AIM_ANCHOR,
+  BTNS,
+  PRESET_IDS,
+  STICK_ANCHOR,
+  buttonSize,
+  clamp,
+  hiddenOf,
+  layoutUnit,
+  presetOf,
+  stickTypeOf,
+  touchButtonNormPos,
+  type NormPos,
+  type StickType,
+  type TouchPreset,
+} from './touchLayout';
 
-export interface TouchButtonPosition {
+type Role =
+  | { kind: 'stick'; pointerId: number }
+  | { kind: 'aimstick'; pointerId: number }
+  | { kind: 'look'; pointerId: number }
+  | { kind: 'button'; pointerId: number; action: ActionName };
+
+interface LookSrc {
   x: number;
   y: number;
 }
 
-const BUTTONS: ButtonSpec[] = [
-  { action: 'fire', label: 'FIRE', sub: '撃つ', cls: 'tc-fire', hold: true },
-  { action: 'magnet', label: 'MAG', sub: '磁力', cls: 'tc-mag', hold: true },
-  { action: 'jump', label: 'JUMP', sub: '跳', cls: 'tc-jump', hold: false },
-  { action: 'dash', label: 'DASH', sub: '加速', cls: 'tc-dash', hold: false },
-  { action: 'slide', label: 'SLIDE', sub: '滑走', cls: 'tc-slide', hold: true },
-  { action: 'swing', label: 'SWING', sub: '振り', cls: 'tc-swing', hold: false },
-  { action: 'ability', label: 'ULT', sub: '特殊', cls: 'tc-ability', hold: false },
-  { action: 'altFire', label: 'ALT', sub: '副', cls: 'tc-alt', hold: false },
-  { action: 'reload', label: 'R', sub: '換装', cls: 'tc-reload', hold: false },
-  { action: 'weapon1', label: '1', sub: '', cls: 'tc-w1', hold: false },
-  { action: 'weapon2', label: '2', sub: '', cls: 'tc-w2', hold: false },
-  { action: 'view', label: 'VIEW', sub: '視点', cls: 'tc-view', hold: false },
-  { action: 'magnetMode', label: 'MODE', sub: '極性', cls: 'tc-mode', hold: false },
-  { action: 'interact', label: 'USE', sub: '接続', cls: 'tc-use', hold: false },
-  { action: 'pause', label: 'II', sub: '停止', cls: 'tc-pause', hold: false },
-];
-
-/** Apply a stored normalised screen position (0..1 of the viewport) to a button element. */
-function applyCustomPos(el: HTMLElement, pos: TouchButtonPosition): void {
-  el.classList.add('tc-custom');
-  el.style.setProperty('--tx', `${(pos.x * 100).toFixed(3)}%`);
-  el.style.setProperty('--ty', `${(pos.y * 100).toFixed(3)}%`);
+interface StickState {
+  pointerId: number;
+  baseX: number;
+  baseY: number;
+  dx: number;
+  dy: number;
 }
 
-function clearCustomPos(el: HTMLElement): void {
-  el.classList.remove('tc-custom');
-  el.style.removeProperty('--tx');
-  el.style.removeProperty('--ty');
-}
+const AIM_LOOK_SPEED = 0.05;
+const STICK_RADIUS = 52;
 
-function validPos(pos: TouchButtonPosition | undefined): pos is TouchButtonPosition {
-  return !!pos && Number.isFinite(pos.x) && Number.isFinite(pos.y) && pos.x >= 0 && pos.x <= 1 && pos.y >= 0 && pos.y <= 1;
+/** Safe-area insets in px (env() values are exposed as CSS vars on :root). */
+function safeInsets(): { l: number; t: number; r: number; b: number } {
+  const cs = getComputedStyle(document.documentElement);
+  const g = (name: string) => {
+    const v = parseFloat(cs.getPropertyValue(name));
+    return Number.isFinite(v) ? v : 0;
+  };
+  return { l: g('--sat-l'), t: g('--sat-t'), r: g('--sat-r'), b: g('--sat-b') };
 }
 
 export class TouchControls {
-  private root: HTMLDivElement;
-  private stickZone: HTMLDivElement;
-  private stickBase: HTMLDivElement;
-  private stickKnob: HTMLDivElement;
-  private lookLayer: HTMLDivElement;
-  private input: InputManager;
-  private stickPointer: number | null = null;
-  private stickCenter = { x: 0, y: 0 };
-  // Last client position per pointer that drives the camera: every touch that
-  // starts on the look layer OR on a button contributes look deltas, so a drag
-  // begun on top of a button still turns the view while the button stays held.
-  private lookPoints = new Map<number, { x: number; y: number }>();
-  private buttonEls = new Map<ActionName, HTMLDivElement>();
-  private actionPointers = new Map<number, ActionName>();
-  private abilityBtn: HTMLDivElement | null = null;
-  private abilityBadge: HTMLSpanElement | null = null;
-  private fireStickKnob: HTMLDivElement | null = null;
-  private fireStickPointer: number | null = null;
-  private visible = false;
+  private root: HTMLElement;
+  private lookLayer: HTMLElement;
+  private stickZone: HTMLElement;
+  private stickBase: HTMLElement;
+  private stickKnob: HTMLElement;
+  private aimZone: HTMLElement;
+  private aimBase: HTMLElement;
+  private aimKnob: HTMLElement;
+  private buttonLayer: HTMLElement;
+  private buttons = new Map<ActionName, HTMLElement>();
+  private abilityBtn: HTMLElement | null = null;
   private settings: Settings;
+  private input: InputManager | null;
+  private roles = new Map<number, Role>();
+  private lookSources = new Map<number, LookSrc>();
+  private moveStick: StickState | null = null;
+  private aimStick: StickState | null = null;
+  private stickType: StickType = 'fixed';
+  private preset: TouchPreset = 'two-thumb';
+  private hidden = new Set<string>();
+  private ctxHidden = new Set<string>();
+  private layoutToken = 0;
+  private editorMode = false;
+  private fireStick: { pointerId: number; knob: HTMLElement | null; cx: number; cy: number } | null = null;
 
-  constructor(container: HTMLElement, input: InputManager, settings: Settings) {
-    this.input = input;
+  constructor(parent: HTMLElement, input: InputManager | null, settings: Settings) {
     this.settings = settings;
-    this.root = document.createElement('div');
-    this.root.className = 'touch-controls';
-    this.root.style.setProperty('--tc-scale', String(settings.touchButtonScale));
-    this.root.style.setProperty('--tc-opacity', String(settings.touchButtonOpacity));
-    this.root.classList.toggle('left-handed', settings.handedness === 'left');
+    this.input = input;
+    this.applySettings(settings);
 
-    this.lookLayer = document.createElement('div');
-    this.lookLayer.className = 'tc-look-layer';
-    this.root.appendChild(this.lookLayer);
+    this.root = el('div', { class: `touch-controls${settings.handedness === 'left' ? ' left-handed' : ''}` });
+    this.lookLayer = el('div', { class: 'tc-look-layer' });
 
-    this.stickZone = document.createElement('div');
-    this.stickZone.className = 'tc-stick-zone';
-    this.stickBase = document.createElement('div');
-    this.stickBase.className = 'tc-stick-base';
-    this.stickKnob = document.createElement('div');
-    this.stickKnob.className = 'tc-stick-knob';
-    this.stickBase.appendChild(this.stickKnob);
-    this.stickZone.appendChild(this.stickBase);
-    this.root.appendChild(this.stickZone);
+    this.stickZone = el('div', { class: 'tc-stick-zone' });
+    this.stickBase = el('div', { class: 'tc-stick-base' });
+    this.stickKnob = el('div', { class: 'tc-stick-knob' });
+    this.stickBase.append(this.stickKnob);
+    this.stickZone.append(this.stickBase);
 
-    const buttonLayer = document.createElement('div');
-    buttonLayer.className = 'tc-button-layer';
-    for (const spec of BUTTONS) {
-      const el = document.createElement('div');
-      el.className = `tc-btn ${spec.cls}`;
-      el.innerHTML = `<span class="tc-label">${spec.label}</span>${spec.sub ? `<span class="tc-sub">${spec.sub}</span>` : ''}`;
-      el.dataset.action = spec.action;
-      if (spec.action === 'ability') {
-        const badge = document.createElement('span');
-        badge.className = 'tc-charge';
-        badge.textContent = '0%';
-        el.appendChild(badge);
-        this.abilityBtn = el;
-        this.abilityBadge = badge;
+    this.aimZone = el('div', { class: 'tc-aim-zone' });
+    this.aimBase = el('div', { class: 'tc-stick-base tc-aim-base' });
+    this.aimKnob = el('div', { class: 'tc-stick-knob tc-aim-knob' });
+    this.aimBase.append(this.aimKnob);
+    this.aimZone.append(this.aimBase);
+
+    this.buttonLayer = el('div', { class: 'tc-button-layer' });
+
+    for (const def of BTNS) {
+      const label = el('span', { class: 'tc-label' }, def.label);
+      const sub = def.sub ? el('span', { class: 'tc-sub' }, def.sub) : null;
+      const btn = el('div', { class: `tc-btn tc-${def.action}${def.shape === 'pill' ? ' tc-pill' : ''}${def.cls ? ` ${def.cls}` : ''}` }, label, sub);
+      btn.dataset.action = def.action;
+      if (def.action === 'fire') {
+        const knob = el('div', { class: 'tc-fire-knob' });
+        btn.prepend(knob);
       }
-      if (spec.action === 'fire') {
-        const knob = document.createElement('div');
-        knob.className = 'tc-fire-knob';
-        el.appendChild(knob);
-        this.fireStickKnob = knob;
+      if (def.action === 'ability') {
+        const charge = el('span', { class: 'tc-charge', 'data-el': 'charge' }, '');
+        btn.append(charge);
       }
-      el.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        try {
-          el.setPointerCapture(e.pointerId);
-        } catch {
-          /* some browsers reject capture for synthetic pointers — input still works while over the button */
-        }
-        this.actionPointers.set(e.pointerId, spec.action);
-        this.lookPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (spec.action === 'fire') this.fireStickPointer = e.pointerId;
-        this.input.virtual.actions.add(spec.action);
-        this.input.virtual.pressed.add(spec.action);
-        el.classList.add('active');
-      });
-      el.addEventListener('pointermove', (e) => {
-        const last = this.lookPoints.get(e.pointerId);
-        if (!last) return;
-        const dx = e.clientX - last.x;
-        const dy = e.clientY - last.y;
-        last.x = e.clientX;
-        last.y = e.clientY;
-        this.input.virtual.lookX += dx;
-        this.input.virtual.lookY += dy;
-        if (spec.action === 'fire' && this.fireStickKnob && e.pointerId === this.fireStickPointer) {
-          const r = el.getBoundingClientRect();
-          const kx = e.clientX - (r.left + r.width / 2);
-          const ky = e.clientY - (r.top + r.height / 2);
-          const max = Math.max(24, r.width * 0.26);
-          const len = Math.hypot(kx, ky);
-          const clamped = Math.min(1, len / max);
-          const nx = len > 0.001 ? kx / len : 0;
-          const ny = len > 0.001 ? ky / len : 0;
-          this.fireStickKnob.style.transform = `translate(${nx * clamped * max}px, ${ny * clamped * max}px)`;
-        }
-      });
-      const release = (e: PointerEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.actionPointers.delete(e.pointerId);
-        this.lookPoints.delete(e.pointerId);
-        if (spec.action === 'fire' && e.pointerId === this.fireStickPointer) {
-          this.fireStickPointer = null;
-          if (this.fireStickKnob) this.fireStickKnob.style.transform = 'translate(0px, 0px)';
-        }
-        if (![...this.actionPointers.values()].includes(spec.action)) {
-          this.input.virtual.actions.delete(spec.action);
-          this.input.virtual.released.add(spec.action);
-          el.classList.remove('active');
-        }
-      };
-      el.addEventListener('pointerup', release);
-      el.addEventListener('pointercancel', release);
-      el.addEventListener('pointerleave', (e) => {
-        if (this.actionPointers.get(e.pointerId) === spec.action) {
-          // keep hold actions active when the finger drifts, but release taps
-          if (!spec.hold) {
-            this.actionPointers.delete(e.pointerId);
-            this.input.virtual.actions.delete(spec.action);
-            this.input.virtual.released.add(spec.action);
-            el.classList.remove('active');
-          }
-        }
-      });
-      buttonLayer.appendChild(el);
-      this.buttonEls.set(spec.action, el);
+      this.buttons.set(def.action, btn);
+      this.buttonLayer.append(btn);
     }
-    this.root.appendChild(buttonLayer);
-    this.applyLayout();
-    this.applyFireStick();
+    this.abilityBtn = this.buttons.get('ability') ?? null;
 
-    this.lookLayer.addEventListener('pointerdown', (e) => {
-      this.lookPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      try {
-        this.lookLayer.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
-    });
-    this.lookLayer.addEventListener('pointermove', (e) => {
-      // Manual deltas: movementX/Y is unreliable for touch pointers on several mobile browsers.
-      const last = this.lookPoints.get(e.pointerId);
-      if (!last) return;
-      const dx = e.clientX - last.x;
-      const dy = e.clientY - last.y;
-      last.x = e.clientX;
-      last.y = e.clientY;
-      this.input.virtual.lookX += dx;
-      this.input.virtual.lookY += dy;
-    });
-    const endLook = (e: PointerEvent) => {
-      this.lookPoints.delete(e.pointerId);
-    };
-    this.lookLayer.addEventListener('pointerup', endLook);
-    this.lookLayer.addEventListener('pointercancel', endLook);
+    this.root.append(this.lookLayer, this.stickZone, this.aimZone, this.buttonLayer);
+    parent.append(this.root);
 
-    // Roblox-style fixed thumbstick: the base stays parked at the lower-left (or lower-right
-    // when left-handed); touching anywhere in the stick zone drives the knob relative to it.
-    this.stickZone.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      if (this.stickPointer !== null) return;
-      this.stickPointer = e.pointerId;
-      try {
-        this.stickZone.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
-      const baseRect = this.stickBase.getBoundingClientRect();
-      const zoneRect = this.stickZone.getBoundingClientRect();
-      this.stickCenter.x = baseRect.left + baseRect.width / 2 - zoneRect.left;
-      this.stickCenter.y = baseRect.top + baseRect.height / 2 - zoneRect.top;
-      this.stickBase.classList.add('active');
-    });
-    this.stickZone.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== this.stickPointer) return;
-      const rect = this.stickZone.getBoundingClientRect();
-      const x = e.clientX - rect.left - this.stickCenter.x;
-      const y = e.clientY - rect.top - this.stickCenter.y;
-      const max = 56;
-      const len = Math.hypot(x, y);
-      const clamped = Math.min(1, len / max);
-      const nx = len > 0.001 ? x / len : 0;
-      const ny = len > 0.001 ? y / len : 0;
-      this.stickKnob.style.transform = `translate(${nx * clamped * max}px, ${ny * clamped * max}px)`;
-      this.input.virtual.moveX = nx * clamped;
-      this.input.virtual.moveY = -ny * clamped;
-    });
-    const endStick = (e: PointerEvent) => {
-      if (e.pointerId !== this.stickPointer) return;
-      this.stickPointer = null;
-      this.input.virtual.moveX = 0;
-      this.input.virtual.moveY = 0;
-      this.stickKnob.style.transform = 'translate(0px, 0px)';
-      this.stickBase.classList.remove('active');
-    };
-    this.stickZone.addEventListener('pointerup', endStick);
-    this.stickZone.addEventListener('pointercancel', endStick);
+    this.bindPointer(this.lookLayer, (e) => this.onLookDown(e));
+    this.bindPointer(this.stickZone, (e) => this.onStickDown(e));
+    this.bindPointer(this.aimZone, (e) => this.onAimDown(e));
+    for (const [action, btn] of this.buttons) {
+      this.bindButton(btn, action);
+    }
 
-    container.appendChild(this.root);
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('orientationchange', this.onResize);
+    this.onResize();
+    // Aim stick is rate-based: inject its deflection every input frame.
+    this.input?.addFrameHook(() => {
+      if (this.editorMode || !this.aimStick || !this.input) return;
+      const v = this.input.virtual;
+      v.lookX += this.aimStick.dx * AIM_LOOK_SPEED;
+      v.lookY += this.aimStick.dy * AIM_LOOK_SPEED;
+    });
   }
 
-  private applyLayout(): void {
-    const layout = this.settings.touchLayout;
-    for (const spec of BUTTONS) {
-      const el = this.buttonEls.get(spec.action);
-      if (!el) continue;
-      const pos = layout?.[spec.action];
-      if (validPos(pos)) applyCustomPos(el, pos);
-      else clearCustomPos(el);
-    }
+  private onResize = (): void => {
+    // Coalesce rapid resize/orientation events into one layout pass.
+    const token = ++this.layoutToken;
+    requestAnimationFrame(() => {
+      if (token === this.layoutToken) this.layout();
+    });
+  };
+
+  applySettings(s: Settings): void {
+    this.settings = s;
+    this.stickType = stickTypeOf(s);
+    this.preset = presetOf(s);
+    this.hidden = hiddenOf(s);
+    if (s.handedness === 'left') this.root?.classList.add('left-handed');
+    else this.root?.classList.remove('left-handed');
+    if (this.root) this.layout();
+  }
+
+  /** Contextual visibility (e.g. USE only while an interact prompt is active). */
+  setActionVisible(action: ActionName, visible: boolean): void {
+    if (visible) this.ctxHidden.delete(action);
+    else this.ctxHidden.add(action);
+    this.refreshVisibility();
   }
 
   setVisible(v: boolean): void {
-    this.visible = v;
     this.root.classList.toggle('visible', v);
-    if (!v) {
-      this.input.virtual.moveX = 0;
-      this.input.virtual.moveY = 0;
-      this.input.virtual.actions.clear();
-      this.stickPointer = null;
-      this.lookPoints.clear();
-      this.fireStickPointer = null;
-      if (this.fireStickKnob) this.fireStickKnob.style.transform = 'translate(0px, 0px)';
-      this.actionPointers.clear();
-      this.stickBase.classList.remove('active');
-      this.buttonEls.forEach((el) => el.classList.remove('active'));
-    }
   }
 
-  get isVisible(): boolean {
-    return this.visible;
-  }
-
-  /** Mirror the live ability gauge onto the ULT button. */
+  /** Combat HUD state pushed by the game each frame (ability charge 0-100 / active seconds). */
   updateCombat(ability: number, active: number): void {
     if (!this.abilityBtn) return;
     const ready = ability >= 99.5;
     this.abilityBtn.classList.toggle('ready', ready);
     this.abilityBtn.classList.toggle('ability-active', active > 0.05);
-    if (this.abilityBadge) {
-      const text = active > 0.05 ? `${active.toFixed(1)}s` : ready ? 'READY' : `${Math.floor(ability)}%`;
-      if (this.abilityBadge.textContent !== text) this.abilityBadge.textContent = text;
+    const charge = this.abilityBtn.querySelector<HTMLElement>('[data-el="charge"]');
+    const text = active > 0.05 ? `${active.toFixed(1)}s` : ready ? 'READY' : `${Math.floor(ability)}%`;
+    if (charge && charge.textContent !== text) charge.textContent = text;
+  }
+
+  // ------------------------------------------------------------------ layout
+
+  private layout(): void {
+    if (!this.root) return;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const ins = safeInsets();
+    const x0 = ins.l;
+    const y0 = ins.t;
+    const sw = Math.max(120, w - ins.l - ins.r);
+    const sh = Math.max(120, h - ins.t - ins.b);
+    const mirror = this.settings.handedness === 'left';
+    const unit = layoutUnit(sw, sh, this.settings.touchButtonScale);
+    this.root.style.setProperty('--tc-scale', String(unit));
+    this.root.style.setProperty('--tc-opacity', String(this.settings.touchButtonOpacity));
+
+    const layout = this.settings.touchLayout as Record<string, NormPos> | undefined;
+    for (const def of BTNS) {
+      const btn = this.buttons.get(def.action);
+      if (!btn) continue;
+      const norm = touchButtonNormPos(def.action, this.preset, layout, mirror);
+      if (!norm) continue;
+      const size = buttonSize(def, unit, !!this.settings.touchFireStick);
+      // Convert normalised safe-area coords to px, then clamp so the whole
+      // button stays inside the safe rect (no edge clipping, no overlap of edges).
+      let cx = x0 + norm.x * sw;
+      let cy = y0 + norm.y * sh;
+      cx = clamp(cx, x0 + size.w / 2 + 3, x0 + sw - size.w / 2 - 3);
+      cy = clamp(cy, y0 + size.h / 2 + 3, y0 + sh - size.h / 2 - 3);
+      btn.style.left = `${cx}px`;
+      btn.style.top = `${cy}px`;
+      btn.style.width = `${size.w}px`;
+      btn.style.height = `${size.h}px`;
+      btn.style.fontSize = `${Math.max(10, (def.shape === 'circle' ? 12 : 10.5) * unit)}px`;
+      btn.classList.add('tc-placed');
+      btn.classList.toggle('tc-fire-stick', def.action === 'fire' && !!this.settings.touchFireStick);
+    }
+    this.layoutStick(w, h, x0, y0, sw, sh, unit);
+    this.layoutAimStick(x0, y0, sw, sh, unit);
+    this.refreshVisibility();
+  }
+
+  private layoutStick(vw: number, vh: number, x0: number, y0: number, sw: number, sh: number, unit: number): void {
+    const mirror = this.settings.handedness === 'left';
+    const anchor = STICK_ANCHOR[mirror ? 'left' : 'right'];
+    let cx = x0 + anchor.x * sw;
+    let cy = y0 + anchor.y * sh;
+    const d = clamp(150 * unit, 116, 190);
+    const r = d / 2;
+    cx = clamp(cx, x0 + r + 4, x0 + sw - r - 4);
+    cy = clamp(cy, y0 + r + 4, y0 + sh - r - 4);
+    this.root.style.setProperty('--stick-d', `${d}px`);
+    // .tc-stick-base is positioned inside .tc-stick-zone (38%×78% of the
+    // viewport, bottom-anchored; mirrored to the right side when left-handed),
+    // so convert the viewport-space anchor into zone-relative coordinates.
+    const zoneLeft = mirror ? vw * 0.62 : 0;
+    const zoneTop = vh * 0.22;
+    const bx = cx - zoneLeft;
+    const by = cy - zoneTop;
+    if (this.stickType === 'fixed' || this.moveStick) {
+      this.stickBase.style.left = `${bx}px`;
+      this.stickBase.style.top = `${by}px`;
+    }
+    this.stickBase.style.display = this.stickType === 'floating' && !this.moveStick ? 'none' : '';
+  }
+
+  private layoutAimStick(x0: number, y0: number, sw: number, sh: number, unit: number): void {
+    const show = this.preset === 'claw';
+    this.aimZone.style.display = show ? '' : 'none';
+    if (!show) return;
+    const mirror = this.settings.handedness === 'left';
+    const ax = mirror ? 1 - AIM_ANCHOR.x : AIM_ANCHOR.x;
+    const d = clamp(120 * unit, 100, 160);
+    const r = d / 2;
+    // The aim stick is floating: the base appears under the finger, but the
+    // *zone* (where touches are accepted) sits around the anchor.
+    const zx = x0 + ax * sw;
+    const zy = y0 + AIM_ANCHOR.y * sh;
+    const zw = d * 2.4;
+    const zh = d * 2.4;
+    const zoneX = clamp(zx - zw / 2, x0, x0 + sw - zw);
+    const zoneY = clamp(zy - zh / 2, y0, y0 + sh - zh);
+    this.aimZone.style.left = `${zoneX}px`;
+    this.aimZone.style.top = `${zoneY}px`;
+    this.aimZone.style.width = `${zw}px`;
+    this.aimZone.style.height = `${zh}px`;
+    // .tc-aim-base is positioned inside .tc-aim-zone → zone-relative coords.
+    const bx = this.aimStick ? this.aimStick.baseX : zx;
+    const by = this.aimStick ? this.aimStick.baseY : zy;
+    this.aimBase.style.left = `${bx - zoneX}px`;
+    this.aimBase.style.top = `${by - zoneY}px`;
+    if (!this.aimStick) this.aimBase.style.display = 'none';
+    this.root.style.setProperty('--aim-d', `${d}px`);
+  }
+
+  private refreshVisibility(): void {
+    for (const [action, btn] of this.buttons) {
+      const hidden = this.hidden.has(action) || this.ctxHidden.has(action);
+      btn.style.display = hidden ? 'none' : '';
     }
   }
 
-  applySettings(s: Settings): void {
-    this.settings = s;
-    this.root.style.setProperty('--tc-scale', String(s.touchButtonScale));
-    this.root.style.setProperty('--tc-opacity', String(s.touchButtonOpacity));
-    this.root.classList.toggle('left-handed', s.handedness === 'left');
-    this.applyLayout();
-    this.applyFireStick();
+  // -------------------------------------------------------------- pointer io
+
+  private windowListeners: { type: string; fn: EventListener }[] = [];
+
+  private bindPointer(elm: HTMLElement, onDown: (e: PointerEvent) => void): void {
+    elm.addEventListener('pointerdown', (e) => {
+      if (this.editorMode) return;
+      e.preventDefault();
+      try {
+        elm.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      onDown(e);
+    });
+    const move = (e: PointerEvent) => {
+      const role = this.roles.get(e.pointerId);
+      if (!role) return;
+      if (role.kind === 'look') this.lookMove(e);
+      else if (role.kind === 'stick') this.stickMove(e);
+      else if (role.kind === 'aimstick') this.aimStickMove(e);
+      else if (role.kind === 'button' && role.action === 'fire' && this.settings.touchFireStick) {
+        this.fireStickMove(e);
+      }
+    };
+    const up = (e: PointerEvent) => {
+      const role = this.roles.get(e.pointerId);
+      if (!role) return;
+      if (role.kind === 'look') {
+        this.lookSources.delete(e.pointerId);
+      } else if (role.kind === 'stick') {
+        this.moveStick = null;
+        const v = this.input?.virtual;
+        if (v) {
+          v.moveX = 0;
+          v.moveY = 0;
+        }
+        this.stickKnob.style.transform = 'translate(0px, 0px)';
+        this.stickBase.classList.remove('active');
+        if (this.stickType === 'floating') this.stickBase.style.display = 'none';
+      } else if (role.kind === 'aimstick') {
+        this.aimStick = null;
+        this.aimKnob.style.transform = 'translate(0px, 0px)';
+        this.aimBase.classList.remove('active');
+        this.aimBase.style.display = 'none';
+      } else {
+        // Release only when the last finger holding this action lifts.
+        let stillHeld = false;
+        for (const r of this.roles.values()) {
+          if (r.kind === 'button' && r.action === role.action && r.pointerId !== e.pointerId) stillHeld = true;
+        }
+        if (!stillHeld) {
+          const v = this.input?.virtual;
+          if (v) {
+            v.actions.delete(role.action);
+            v.released.add(role.action);
+          }
+          this.buttons.get(role.action)?.classList.remove('active');
+        }
+        if (this.fireStick?.pointerId === e.pointerId) {
+          this.fireStick = null;
+          this.lookSources.delete(e.pointerId);
+        }
+      }
+      this.roles.delete(e.pointerId);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    this.windowListeners.push(
+      { type: 'pointermove', fn: move as EventListener },
+      { type: 'pointerup', fn: up as EventListener },
+      { type: 'pointercancel', fn: up as EventListener },
+    );
   }
 
-  private applyFireStick(): void {
-    this.buttonEls.get('fire')?.classList.toggle('tc-fire-stick', this.settings.touchFireStick);
+  private btnDown(action: ActionName): void {
+    const v = this.input?.virtual;
+    if (!v) return;
+    v.actions.add(action);
+    v.pressed.add(action);
+    this.haptic(10);
+  }
+
+  private haptic(ms: number): void {
+    const s = this.settings as unknown as { touchHaptics?: boolean };
+    if (s.touchHaptics === false) return;
+    try {
+      navigator.vibrate?.(ms);
+    } catch {
+      /* unsupported */
+    }
+  }
+
+  private bindButton(btn: HTMLElement, action: ActionName): void {
+    btn.addEventListener('pointerdown', (e) => {
+      if (this.editorMode) return;
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        btn.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      this.roles.set(e.pointerId, { kind: 'button', pointerId: e.pointerId, action });
+      btn.classList.add('active');
+      this.btnDown(action);
+      // HOLD+DRAG TO AIM: in fire-stick mode the FIRE pad also steers the camera.
+      if (action === 'fire' && this.settings.touchFireStick) {
+        const r = btn.getBoundingClientRect();
+        this.fireStick = {
+          pointerId: e.pointerId,
+          knob: btn.querySelector<HTMLElement>('.tc-fire-knob'),
+          cx: r.left + r.width / 2,
+          cy: r.top + r.height / 2,
+        };
+        this.lookSources.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+    });
+    const up = (e: PointerEvent) => {
+      // Visual release is handled by the shared window pointerup handler.
+      void e;
+    };
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointercancel', up);
+  }
+
+  /** Fire-stick drag: knob follows the finger (clamped) and deltas steer the camera. */
+  private fireStickMove(e: PointerEvent): void {
+    const fs = this.fireStick;
+    if (!fs || e.pointerId !== fs.pointerId) return;
+    const dx = e.clientX - fs.cx;
+    const dy = e.clientY - fs.cy;
+    const max = STICK_RADIUS * 1.6;
+    const len = Math.hypot(dx, dy);
+    const cl = len > max ? max / len : 1;
+    if (fs.knob) fs.knob.style.transform = `translate(${dx * cl}px, ${dy * cl}px)`;
+    // Camera steer uses per-event deltas (same units as the look layer).
+    const src = this.lookSources.get(e.pointerId);
+    const v = this.input?.virtual;
+    if (src && v) {
+      const ddx = e.clientX - src.x;
+      const ddy = e.clientY - src.y;
+      src.x = e.clientX;
+      src.y = e.clientY;
+      v.lookX += ddx;
+      v.lookY += ddy;
+    }
+  }
+
+  private onLookDown(e: PointerEvent): void {
+    // Only touches that start on the look layer itself steer the camera.
+    // Buttons and sticks are separate elements and never reach this handler,
+    // so pressing FIRE/JUMP no longer rotates the view.
+    if (e.target !== this.lookLayer) return;
+    this.roles.set(e.pointerId, { kind: 'look', pointerId: e.pointerId });
+    this.lookSources.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
+
+  private onStickDown(e: PointerEvent): void {
+    if (e.target !== this.stickZone && e.target !== this.stickBase && e.target !== this.stickKnob) return;
+    const rect = this.stickZone.getBoundingClientRect();
+    let bx: number;
+    let by: number;
+    if (this.stickType === 'floating') {
+      // Floating stick: the base appears under the thumb, clamped inside the zone.
+      // baseX/baseY stay in viewport coords for the move math; style.left/top
+      // are zone-relative because .tc-stick-base lives inside .tc-stick-zone.
+      const d = parseFloat(getComputedStyle(this.root).getPropertyValue('--stick-d')) || 150;
+      bx = clamp(e.clientX, rect.left + d / 2, rect.right - d / 2);
+      by = clamp(e.clientY, rect.top + d / 2, rect.bottom - d / 2);
+      this.stickBase.style.left = `${bx - rect.left}px`;
+      this.stickBase.style.top = `${by - rect.top}px`;
+      this.stickBase.style.display = '';
+    } else {
+      const br = this.stickBase.getBoundingClientRect();
+      bx = br.left + br.width / 2;
+      by = br.top + br.height / 2;
+    }
+    this.moveStick = { pointerId: e.pointerId, baseX: bx, baseY: by, dx: 0, dy: 0 };
+    this.roles.set(e.pointerId, { kind: 'stick', pointerId: e.pointerId });
+    this.stickBase.classList.add('active');
+    this.stickMove(e);
+  }
+
+  private stickMove(e: PointerEvent): void {
+    const s = this.moveStick;
+    if (!s || e.pointerId !== s.pointerId) return;
+    const dx = e.clientX - s.baseX;
+    const dy = e.clientY - s.baseY;
+    const len = Math.hypot(dx, dy);
+    const max = STICK_RADIUS;
+    const cl = len > max ? max / len : 1;
+    s.dx = (dx * cl) / max;
+    s.dy = (dy * cl) / max;
+    this.stickKnob.style.transform = `translate(${dx * cl}px, ${dy * cl}px)`;
+    const v = this.input?.virtual;
+    if (v) {
+      v.moveX = s.dx;
+      v.moveY = -s.dy;
+    }
+  }
+
+  private onAimDown(e: PointerEvent): void {
+    if (e.target !== this.aimZone && e.target !== this.aimBase && e.target !== this.aimKnob) return;
+    const d = parseFloat(getComputedStyle(this.root).getPropertyValue('--aim-d')) || 120;
+    const r = this.aimZone.getBoundingClientRect();
+    const bx = clamp(e.clientX, r.left + d / 2, r.right - d / 2);
+    const by = clamp(e.clientY, r.top + d / 2, r.bottom - d / 2);
+    this.aimStick = { pointerId: e.pointerId, baseX: bx, baseY: by, dx: 0, dy: 0 };
+    this.roles.set(e.pointerId, { kind: 'aimstick', pointerId: e.pointerId });
+    // .tc-aim-base lives inside .tc-aim-zone → zone-relative coordinates.
+    this.aimBase.style.left = `${bx - r.left}px`;
+    this.aimBase.style.top = `${by - r.top}px`;
+    this.aimBase.style.display = '';
+    this.aimBase.classList.add('active');
+    this.aimStickMove(e);
+  }
+
+  private aimStickMove(e: PointerEvent): void {
+    const s = this.aimStick;
+    if (!s || e.pointerId !== s.pointerId) return;
+    const dx = e.clientX - s.baseX;
+    const dy = e.clientY - s.baseY;
+    const len = Math.hypot(dx, dy);
+    const max = STICK_RADIUS;
+    const cl = len > max ? max / len : 1;
+    s.dx = (dx * cl) / max;
+    s.dy = (dy * cl) / max;
+    this.aimKnob.style.transform = `translate(${dx * cl}px, ${dy * cl}px)`;
+  }
+
+  private lookMove(e: PointerEvent): void {
+    const src = this.lookSources.get(e.pointerId);
+    if (!src) return;
+    const dx = e.clientX - src.x;
+    const dy = e.clientY - src.y;
+    src.x = e.clientX;
+    src.y = e.clientY;
+    const v = this.input?.virtual;
+    if (v) {
+      v.lookX += dx;
+      v.lookY += dy;
+    }
+  }
+
+  // ------------------------------------------------------------- editor mode
+
+  /**
+   * Full-screen layout editor: drag buttons on a live clone of the controls,
+   * switch presets, hide/show buttons, undo/redo, save or cancel.
+   * Returns a cleanup function.
+   */
+  openEditor(opts: { onSave: () => void; onClose?: () => void }): () => void {
+    this.editorMode = true;
+    const draft = {
+      preset: this.preset,
+      layout: { ...(this.settings.touchLayout ?? {}) } as Record<string, NormPos>,
+      hidden: [...this.hidden],
+    };
+    type Snap = typeof draft;
+    const history: Snap[] = [];
+    const future: Snap[] = [];
+    const snap = (): Snap => JSON.parse(JSON.stringify(draft)) as Snap;
+    const push = (): void => {
+      history.push(snap());
+      if (history.length > 60) history.shift();
+      future.length = 0;
+      refreshEditorButtons();
+    };
+    const undo = (): void => {
+      const s = history.pop();
+      if (!s) return;
+      future.push(snap());
+      Object.assign(draft, s);
+      applyDraft();
+      refreshEditorButtons();
+    };
+    const redo = (): void => {
+      const s = future.pop();
+      if (!s) return;
+      history.push(snap());
+      Object.assign(draft, s);
+      applyDraft();
+      refreshEditorButtons();
+    };
+
+    // Clone the live controls so the editor shows exactly what the player sees.
+    const clone = this.root.cloneNode(true) as HTMLElement;
+    clone.classList.add('tc-editor-clone');
+    clone.style.display = 'block';
+    for (const btn of Array.from(clone.querySelectorAll<HTMLElement>('.tc-btn'))) {
+      btn.classList.add('tc-editable');
+    }
+
+    const overlay = el('div', { class: 'tc-editor' });
+    const presetBar = el('div', { class: 'tc-editor-presets' });
+    const undoBtn = el('button', { class: 'btn btn-ghost btn-sm ui-interactive', type: 'button' }, 'UNDO');
+    const redoBtn = el('button', { class: 'btn btn-ghost btn-sm ui-interactive', type: 'button' }, 'REDO');
+    const resetBtn = el('button', { class: 'btn btn-ghost btn-sm ui-interactive', type: 'button' }, 'RESET ALL');
+    const saveBtn = el('button', { class: 'btn btn-primary btn-sm ui-interactive', type: 'button' }, 'SAVE');
+    const cancelBtn = el('button', { class: 'btn btn-secondary btn-sm ui-interactive', type: 'button' }, 'CANCEL');
+    undoBtn.onclick = () => {
+      undo();
+    };
+    redoBtn.onclick = () => {
+      redo();
+    };
+    resetBtn.onclick = () => {
+      push();
+      draft.preset = 'two-thumb';
+      draft.layout = {};
+      draft.hidden = [];
+      applyDraft();
+    };
+    const hiddenList = el('div', { class: 'tc-editor-hidden' });
+    const hint = el('p', { class: 'set-hint' }, 'ドラッグでボタンを移動 · 目のアイコンで表示/非表示 · プリセットを切替できます');
+
+    overlay.append(
+      el(
+        'div',
+        { class: 'tc-editor-panel' },
+        el('div', { class: 'tc-editor-title' }, 'TOUCH LAYOUT'),
+        presetBar,
+        hiddenList,
+        hint,
+        el('div', { class: 'tc-editor-actions' }, undoBtn, redoBtn, resetBtn, cancelBtn, saveBtn),
+      ),
+      clone,
+    );
+    document.body.append(overlay);
+
+    const ins = safeInsets();
+    const mirror = this.settings.handedness === 'left';
+
+    const normToPx = (norm: NormPos): { x: number; y: number } => ({
+      x: ins.l + norm.x * (window.innerWidth - ins.l - ins.r),
+      y: ins.t + norm.y * (window.innerHeight - ins.t - ins.b),
+    });
+
+    const applyDraft = (): void => {
+      for (const def of BTNS) {
+        const btn = clone.querySelector<HTMLElement>(`.tc-${def.action}`);
+        if (!btn) continue;
+        const norm = touchButtonNormPos(def.action, draft.preset, draft.layout, mirror);
+        if (!norm) continue;
+        const px = normToPx(norm);
+        btn.style.left = `${px.x}px`;
+        btn.style.top = `${px.y}px`;
+        btn.style.display = draft.hidden.includes(def.action) ? 'none' : '';
+      }
+      // stick base preview
+      const stickBase = clone.querySelector<HTMLElement>('.tc-stick-base:not(.tc-aim-base)');
+      if (stickBase) {
+        const anchor = STICK_ANCHOR[mirror ? 'left' : 'right'];
+        const px = normToPx(anchor);
+        stickBase.style.left = `${px.x}px`;
+        stickBase.style.top = `${px.y}px`;
+        stickBase.style.display = '';
+      }
+      const aimZone = clone.querySelector<HTMLElement>('.tc-aim-zone');
+      if (aimZone) aimZone.style.display = draft.preset === 'claw' ? '' : 'none';
+      // rebuild preset buttons active state + hidden toggles
+      for (const b of presetBar.children) b.classList.toggle('on', (b as HTMLElement).dataset.preset === draft.preset);
+      hiddenList.textContent = '';
+      for (const def of BTNS) {
+        const row = el('button', {
+          class: `tc-eye ui-interactive${draft.hidden.includes(def.action) ? ' off' : ''}`,
+          type: 'button',
+          title: def.action,
+        }, draft.hidden.includes(def.action) ? '✕' : '●', def.label);
+        row.onclick = () => {
+          push();
+          const i = draft.hidden.indexOf(def.action);
+          if (i >= 0) draft.hidden.splice(i, 1);
+          else draft.hidden.push(def.action);
+          applyDraft();
+        };
+        hiddenList.append(row);
+      }
+    };
+
+    const refreshEditorButtons = (): void => {
+      undoBtn.disabled = history.length === 0;
+      redoBtn.disabled = future.length === 0;
+    };
+
+    for (const p of PRESET_IDS) {
+      const b = el('button', { class: 'tc-preset-btn ui-interactive', type: 'button', 'data-preset': p }, p === 'two-thumb' ? 'TWO THUMB' : p === 'three-finger' ? 'THREE FINGER' : 'CLAW');
+      b.onclick = () => {
+        push();
+        draft.preset = p;
+        applyDraft();
+      };
+      presetBar.append(b);
+    }
+
+    // Drag-to-move on the clone.
+    let drag: { action: string; dx: number; dy: number; pushed: boolean } | null = null;
+    const onCloneDown = (e: PointerEvent): void => {
+      const btn = (e.target as HTMLElement).closest('.tc-btn') as HTMLElement | null;
+      if (!btn) return;
+      const action = [...clone.querySelectorAll('.tc-btn')].findIndex((b) => b === btn);
+      const def = BTNS[action];
+      if (!def) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = btn.getBoundingClientRect();
+      drag = { action: def.action, dx: e.clientX - (rect.left + rect.width / 2), dy: e.clientY - (rect.top + rect.height / 2), pushed: false };
+      btn.classList.add('dragging');
+      try {
+        btn.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+    };
+    const onCloneMove = (e: PointerEvent): void => {
+      if (!drag) return;
+      if (!drag.pushed) {
+        push();
+        drag.pushed = true;
+      }
+      const cx = e.clientX - drag.dx;
+      const cy = e.clientY - drag.dy;
+      // Clamp so the dragged button stays fully inside the safe area.
+      const btnEl = clone.querySelector<HTMLElement>(`.tc-${drag.action}`);
+      const br = btnEl?.getBoundingClientRect();
+      const sw = window.innerWidth - ins.l - ins.r;
+      const sh = window.innerHeight - ins.t - ins.b;
+      const hw = (br?.width ?? 48) / 2;
+      const hh = (br?.height ?? 48) / 2;
+      const ccx = clamp(cx, ins.l + hw, ins.l + sw - hw);
+      const ccy = clamp(cy, ins.t + hh, ins.t + sh - hh);
+      const norm = {
+        x: clamp((ccx - ins.l) / sw, 0.02, 0.98),
+        y: clamp((ccy - ins.t) / sh, 0.04, 0.96),
+      };
+      draft.layout[drag.action] = norm;
+      const btn = clone.querySelector<HTMLElement>(`.tc-${drag.action}`);
+      if (btn) {
+        btn.style.left = `${normToPx(norm).x}px`;
+        btn.style.top = `${normToPx(norm).y}px`;
+      }
+    };
+    const onCloneUp = (): void => {
+      if (!drag) return;
+      drag = null;
+      clone.querySelectorAll('.tc-btn.dragging').forEach((b) => b.classList.remove('dragging'));
+    };
+    clone.addEventListener('pointerdown', onCloneDown);
+    window.addEventListener('pointermove', onCloneMove);
+    window.addEventListener('pointerup', onCloneUp);
+    window.addEventListener('pointercancel', onCloneUp);
+
+    saveBtn.onclick = () => {
+      const s = this.settings as unknown as Record<string, unknown>;
+      s.touchPreset = draft.preset;
+      s.touchLayout = Object.keys(draft.layout).length ? { ...draft.layout } : undefined;
+      if (s.touchLayout === undefined) delete s.touchLayout;
+      s.touchHidden = draft.hidden.length ? [...draft.hidden] : undefined;
+      if (s.touchHidden === undefined) delete s.touchHidden;
+      cleanup();
+      opts.onSave();
+    };
+    const cleanup = (): void => {
+      this.editorMode = false;
+      overlay.remove();
+      window.removeEventListener('pointermove', onCloneMove);
+      window.removeEventListener('pointerup', onCloneUp);
+      window.removeEventListener('pointercancel', onCloneUp);
+      clone.removeEventListener('pointerdown', onCloneDown);
+      opts.onClose?.();
+    };
+    cancelBtn.onclick = () => cleanup();
+
+    applyDraft();
+    refreshEditorButtons();
+    return cleanup;
   }
 
   destroy(): void {
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('orientationchange', this.onResize);
+    for (const l of this.windowListeners) window.removeEventListener(l.type, l.fn);
+    this.windowListeners = [];
     this.root.remove();
   }
 }
 
-// ---------------------------------------------------------------------------
-// Touch layout editor — drag buttons around to reposition them persistently
-// ---------------------------------------------------------------------------
-
-export interface TouchLayoutEditorOptions {
-  settings: Settings;
-  /** Called after SAVE has written `settings.touchLayout` (persist + apply). */
-  onSave: () => void;
-  onClose?: () => void;
-}
-
 /**
- * Fullscreen drag-and-drop editor for the mobile touch buttons.
- * Positions are stored as fractions of the viewport so the layout stays usable
- * across different phone resolutions and orientations.
+ * Settings-panel entry point: opens the editor on the live TouchControls
+ * instance when one exists, otherwise on a detached preview is not possible —
+ * the caller passes the game so we can find the instance.
  */
-export function openTouchLayoutEditor(opts: TouchLayoutEditorOptions): () => void {
-  const { settings } = opts;
-  const draft: Record<string, TouchButtonPosition> = {};
-  const initial = settings.touchLayout;
-  if (initial) {
-    for (const spec of BUTTONS) {
-      const p = initial[spec.action];
-      if (validPos(p)) draft[spec.action] = { x: p.x, y: p.y };
-    }
+export function openTouchLayoutEditor(opts: {
+  settings: Settings;
+  onSave: () => void;
+  touch?: TouchControls | null;
+}): void {
+  if (opts.touch) {
+    opts.touch.openEditor({ onSave: opts.onSave });
+    return;
   }
-
-  const root = document.createElement('div');
-  root.className = 'touch-controls tc-layout-editor visible';
-  root.style.setProperty('--tc-scale', String(settings.touchButtonScale));
-  root.style.setProperty('--tc-opacity', String(settings.touchButtonOpacity));
-  root.classList.toggle('left-handed', settings.handedness === 'left');
-
-  const bar = document.createElement('div');
-  bar.className = 'tc-layout-bar';
-  const title = document.createElement('div');
-  title.className = 'tc-layout-title';
-  title.innerHTML = '<b>TOUCH LAYOUT</b><small>ボタンをドラッグして好きな位置へ · 位置は自動保存されます</small>';
-  const saveBtn = document.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.className = 'btn btn-primary btn-sm ui-interactive';
-  saveBtn.textContent = 'SAVE';
-  const resetBtn = document.createElement('button');
-  resetBtn.type = 'button';
-  resetBtn.className = 'btn btn-ghost btn-sm ui-interactive';
-  resetBtn.textContent = 'RESET DEFAULT';
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.className = 'btn btn-secondary btn-sm ui-interactive';
-  cancelBtn.textContent = 'CANCEL';
-  bar.append(title, resetBtn, cancelBtn, saveBtn);
-  root.appendChild(bar);
-
-  // ghost thumbstick so players keep the movement area clear
-  const stick = document.createElement('div');
-  stick.className = `tc-stick-zone tc-layout-stick${settings.handedness === 'left' ? ' right-side' : ''}`;
-  const stickBase = document.createElement('div');
-  stickBase.className = 'tc-stick-base';
-  stick.appendChild(stickBase);
-  root.appendChild(stick);
-
-  const layer = document.createElement('div');
-  layer.className = 'tc-button-layer';
-  root.appendChild(layer);
-
-  const clones = new Map<ActionName, HTMLDivElement>();
-  for (const spec of BUTTONS) {
-    const el = document.createElement('div');
-    el.className = `tc-btn ${spec.cls}${spec.action === 'fire' && settings.touchFireStick ? ' tc-fire-stick' : ''}`;
-    el.innerHTML = `<span class="tc-label">${spec.label}</span>${spec.sub ? `<span class="tc-sub">${spec.sub}</span>` : ''}`;
-    el.dataset.action = spec.action;
-    layer.appendChild(el);
-    clones.set(spec.action, el);
-  }
-
-  document.body.appendChild(root);
-
-  // Measure the CSS default layout (including left-handed mirroring) and then
-  // switch every clone to physical custom coordinates so dragging is exact.
-  const rootRect = root.getBoundingClientRect();
-  const defaults: Record<string, TouchButtonPosition> = {};
-  for (const spec of BUTTONS) {
-    const el = clones.get(spec.action)!;
-    const r = el.getBoundingClientRect();
-    defaults[spec.action] = {
-      x: (r.left + r.width / 2 - rootRect.left) / Math.max(1, rootRect.width),
-      y: (r.top + r.height / 2 - rootRect.top) / Math.max(1, rootRect.height),
-    };
-  }
-  root.classList.remove('left-handed');
-  for (const spec of BUTTONS) {
-    const el = clones.get(spec.action)!;
-    applyCustomPos(el, draft[spec.action] ?? defaults[spec.action]);
-  }
-
-  const setDraft = (action: ActionName, pos: TouchButtonPosition): void => {
-    draft[action] = pos;
-    const el = clones.get(action);
-    if (el) applyCustomPos(el, pos);
-  };
-
-  for (const spec of BUTTONS) {
-    const el = clones.get(spec.action)!;
-    let drag: { pointerId: number; dx: number; dy: number } | null = null;
-    el.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      try {
-        el.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
-      const er = el.getBoundingClientRect();
-      drag = {
-        pointerId: e.pointerId,
-        dx: e.clientX - (er.left + er.width / 2),
-        dy: e.clientY - (er.top + er.height / 2),
-      };
-      el.classList.add('dragging');
-    });
-    el.addEventListener('pointermove', (e) => {
-      if (!drag || e.pointerId !== drag.pointerId) return;
-      e.preventDefault();
-      const rr = root.getBoundingClientRect();
-      const er = el.getBoundingClientRect();
-      const w = Math.max(1, rr.width);
-      const h = Math.max(1, rr.height);
-      const marginX = Math.min(er.width / 2, w * 0.2);
-      const marginY = Math.min(er.height / 2, h * 0.2);
-      const cx = Math.min(w - marginX, Math.max(marginX, e.clientX - rr.left - drag.dx));
-      const cy = Math.min(h - marginY, Math.max(marginY, e.clientY - rr.top - drag.dy));
-      setDraft(spec.action, { x: Math.round((cx / w) * 10000) / 10000, y: Math.round((cy / h) * 10000) / 10000 });
-    });
-    const end = (e: PointerEvent): void => {
-      if (drag && e.pointerId === drag.pointerId) {
-        drag = null;
-        el.classList.remove('dragging');
-      }
-    };
-    el.addEventListener('pointerup', end);
-    el.addEventListener('pointercancel', end);
-  }
-
-  const onKey = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      close();
-    }
-  };
-  const close = (): void => {
-    window.removeEventListener('keydown', onKey, true);
-    root.remove();
-    opts.onClose?.();
-  };
-  window.addEventListener('keydown', onKey, true);
-
-  cancelBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    close();
+  // No live instance yet (e.g. settings opened from the title screen): spin up
+  // a headless preview instance — its root stays invisible and is only used
+  // as the clone source for the editor — then dispose it on close.
+  const tmp = new TouchControls(document.body, null, opts.settings);
+  tmp.openEditor({
+    onSave: () => {
+      tmp.destroy();
+      opts.onSave();
+    },
+    onClose: () => tmp.destroy(),
   });
-  resetBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    for (const key of Object.keys(draft)) delete draft[key];
-    for (const spec of BUTTONS) {
-      const el = clones.get(spec.action);
-      if (el) applyCustomPos(el, defaults[spec.action]);
-    }
-  });
-  saveBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    const clean: Record<string, TouchButtonPosition> = {};
-    for (const spec of BUTTONS) {
-      const p = draft[spec.action];
-      if (validPos(p)) clean[spec.action] = { x: p.x, y: p.y };
-    }
-    if (Object.keys(clean).length) settings.touchLayout = clean;
-    else delete settings.touchLayout;
-    opts.onSave();
-    close();
-  });
-
-  return close;
 }

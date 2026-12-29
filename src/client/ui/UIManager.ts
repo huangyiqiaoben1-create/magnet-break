@@ -101,6 +101,10 @@ export interface UIActions {
   isWildshift?: boolean;
   /** Contextual "currently playing" info for the help screen (null in menus). */
   currentModeInfo?(): { name: string; jp: string; desc: string; tag?: string } | null;
+  /** Live touch-controls instance (layout editor); null when touch UI is not active. */
+  touchControls?(): import('../input/TouchControls').TouchControls | null;
+  /** Re-zero the gyro aim baseline (settings panel). */
+  calibrateGyro?(): void;
   /** Legacy armory meta layer — feature removed; always undefined. */
   armory?: ArmoryStore;
   /** Long-term progression (contracts / mastery / codex). */

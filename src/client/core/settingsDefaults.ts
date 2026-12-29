@@ -80,6 +80,9 @@ export const defaultSettings = (): Settings => ({
   touchButtonScale: 1,
   touchButtonOpacity: 0.72,
   touchFireStick: false,
+  touchPreset: 'two-thumb',
+  stickType: 'fixed',
+  touchHaptics: true,
   bindings: { ...DEFAULT_BINDINGS },
   masterVolume: 0.8,
   musicVolume: 0.35,
@@ -157,7 +160,17 @@ export const sanitizeSettings = (raw: unknown): Settings => {
   }
   merged.quality = (['low', 'medium', 'high', 'ultra', 'boost'] as const).includes(merged.quality) ? merged.quality : base.quality;
   merged.touchMode = (['auto', 'on', 'off'] as const).includes(merged.touchMode) ? merged.touchMode : base.touchMode;
+  merged.touchPreset = merged.touchPreset === 'three-finger' || merged.touchPreset === 'claw' ? merged.touchPreset : 'two-thumb';
+  merged.stickType = merged.stickType === 'floating' ? 'floating' : 'fixed';
   merged.handedness = merged.handedness === 'left' ? 'left' : 'right';
+  merged.touchHaptics = boolOr(parsed.touchHaptics, base.touchHaptics as boolean);
+  if (Array.isArray(parsed.touchHidden)) {
+    const clean = parsed.touchHidden.filter((v): v is string => typeof v === 'string' && /^[a-z0-9]+$/i.test(v));
+    if (clean.length) merged.touchHidden = [...new Set(clean)];
+    else delete merged.touchHidden;
+  } else {
+    delete merged.touchHidden;
+  }
   merged.defaultView = merged.defaultView === 'first' ? 'first' : 'third';
   merged.language = (merged.language === 'en' ? 'en' : 'ja') as Language;
   merged.wildDetail = merged.wildDetail === 'near' ? 'near' : 'full';

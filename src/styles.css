@@ -35,6 +35,12 @@
   --surface-card-hover: linear-gradient(180deg, rgba(20, 42, 66, 0.95), rgba(10, 24, 40, 0.97));
   --surface-inset: rgba(4, 13, 24, 0.72);
 
+  /* Safe-area insets (notch / home indicator) exposed to JS as px values. */
+  --sat-l: env(safe-area-inset-left, 0px);
+  --sat-t: env(safe-area-inset-top, 0px);
+  --sat-r: env(safe-area-inset-right, 0px);
+  --sat-b: env(safe-area-inset-bottom, 0px);
+
   /* Shape, spacing and motion */
   --radius-xs: 6px;
   --radius-sm: 10px;
@@ -1629,9 +1635,9 @@ body.is-mobile .hud-rail-name {
   position: absolute;
   left: 46%;
   top: 67%;
-  width: 148px;
-  height: 148px;
-  margin: -74px 0 0 -74px;
+  width: var(--stick-d, 148px);
+  height: var(--stick-d, 148px);
+  margin: calc(var(--stick-d, 148px) / -2) 0 0 calc(var(--stick-d, 148px) / -2);
   border-radius: 50%;
   border: 1.5px solid rgba(140, 230, 255, 0.4);
   background: radial-gradient(circle, rgba(47, 230, 255, 0.16), rgba(6, 18, 32, 0.36) 72%);
@@ -1661,9 +1667,9 @@ body.is-mobile .hud-rail-name {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 66px;
-  height: 66px;
-  margin: -33px 0 0 -33px;
+  width: calc(var(--stick-d, 148px) * 0.45);
+  height: calc(var(--stick-d, 148px) * 0.45);
+  margin: calc(var(--stick-d, 148px) * -0.225) 0 0 calc(var(--stick-d, 148px) * -0.225);
   border-radius: 50%;
   background: radial-gradient(circle at 35% 30%, #b8f8ff, #2fe6ff 55%, #0e8fb0);
   box-shadow: 0 0 20px rgba(47, 230, 255, 0.6), inset 0 -4px 8px rgba(0, 40, 60, 0.35);
@@ -1899,6 +1905,182 @@ body.is-mobile .hud-rail-name {
   height: calc(56px * var(--tc-scale));
   border-color: rgba(84, 224, 255, 0.6);
   color: #9ff2ff;
+}
+
+/* ---- layout engine: JS positions every button by safe-area fractions ---- */
+.tc-btn.tc-placed {
+  transform: translate(-50%, -50%);
+}
+.tc-btn.tc-placed.active {
+  transform: translate(-50%, -50%) scale(0.93);
+}
+.tc-btn.tc-placed.dragging {
+  transform: translate(-50%, -50%) scale(1.08);
+}
+.tc-btn.tc-pill {
+  border-radius: 10px;
+}
+.tc-btn.tc-pill.active {
+  border-radius: 10px;
+}
+
+/* aim stick (CLAW preset): floating right-stick style camera control */
+.tc-aim-zone {
+  position: absolute;
+  z-index: 2;
+  pointer-events: auto;
+  touch-action: none;
+  display: none;
+}
+.tc-stick-base.tc-aim-base {
+  width: var(--aim-d, 120px);
+  height: var(--aim-d, 120px);
+  margin: calc(var(--aim-d, 120px) / -2) 0 0 calc(var(--aim-d, 120px) / -2);
+  border-color: rgba(180, 123, 255, 0.55);
+  background: radial-gradient(circle, rgba(155, 92, 255, 0.2), rgba(10, 8, 24, 0.42) 72%);
+}
+.tc-stick-base.tc-aim-base::after {
+  content: 'AIM';
+  color: rgba(216, 180, 255, 0.65);
+}
+.tc-stick-knob.tc-aim-knob {
+  width: calc(var(--aim-d, 120px) * 0.42);
+  height: calc(var(--aim-d, 120px) * 0.42);
+  margin: calc(var(--aim-d, 120px) * -0.21) 0 0 calc(var(--aim-d, 120px) * -0.21);
+  background: radial-gradient(circle at 35% 30%, #e2c8ff, #9b5cff 55%, #4a1a8f);
+  box-shadow: 0 0 18px rgba(155, 92, 255, 0.55), inset 0 -4px 8px rgba(30, 8, 60, 0.4);
+}
+
+/* ---- touch layout editor ---- */
+.tc-editor {
+  position: fixed;
+  inset: 0;
+  z-index: 420;
+  display: flex;
+  background: rgba(3, 9, 18, 0.55);
+}
+.tc-editor-panel {
+  position: relative;
+  z-index: 2;
+  width: 300px;
+  max-width: 86vw;
+  margin-left: auto;
+  padding: 18px 16px;
+  overflow-y: auto;
+  background: var(--panel-solid);
+  border-left: 1px solid var(--line-strong);
+  color: var(--ink);
+  font-family: var(--font-body);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tc-editor-title {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 15px;
+  letter-spacing: 0.14em;
+  color: var(--cyan-soft);
+}
+.tc-editor-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tc-preset-btn {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-inset);
+  color: var(--muted);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  text-align: left;
+}
+.tc-preset-btn.on {
+  border-color: var(--cyan);
+  color: var(--cyan-soft);
+  background: rgba(47, 230, 255, 0.12);
+}
+.tc-editor-hidden {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tc-eye {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-inset);
+  color: var(--muted);
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+.tc-eye.off {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.tc-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+.tc-editor-actions .btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.tc-editor-clone {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.tc-editor-clone .tc-look-layer,
+.tc-editor-clone .tc-stick-zone,
+.tc-editor-clone .tc-aim-zone,
+.tc-editor-clone .tc-button-layer {
+  pointer-events: none;
+}
+.tc-editor-clone .tc-btn {
+  pointer-events: auto;
+  cursor: grab;
+}
+.tc-editor-clone .tc-btn.dragging {
+  cursor: grabbing;
+  z-index: 30;
+}
+
+/* mobile HUD: keep clear of notch / home-indicator safe areas */
+body.touch-mode .hud-top {
+  top: calc(8px + var(--sat-t));
+}
+body.touch-mode .hud-minimap {
+  right: calc(12px + var(--sat-r));
+  top: calc(12px + var(--sat-t));
+}
+body.touch-mode .hud-brbar {
+  bottom: calc(8px + var(--sat-b));
+  right: calc(8px + var(--sat-r));
+}
+body.touch-mode .hud-vitals {
+  left: calc(12px + var(--sat-l));
+  bottom: calc(14px + var(--sat-b));
+}
+body.touch-mode .hud-weapon {
+  bottom: calc(10px + var(--sat-b));
+}
+body.touch-mode .hud-ability {
+  bottom: calc(66px + var(--sat-b));
 }
 
 /* custom draggable button positions (normalised screen coords stored in settings.touchLayout) */

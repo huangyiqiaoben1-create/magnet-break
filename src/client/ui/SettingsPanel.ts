@@ -239,11 +239,51 @@ export function renderSettings(ctx: PanelCtx, returnTo: ReturnTo): HTMLElement {
         ]),
         slider('TOUCH BUTTON SCALE', 'タッチボタンサイズ', () => s.touchButtonScale, (v) => set('touchButtonScale', v), 0.7, 1.4, 0.05, (v) => `${v.toFixed(2)}×`),
         slider('TOUCH BUTTON OPACITY', 'タッチボタン透明度', () => s.touchButtonOpacity, (v) => set('touchButtonOpacity', v), 0.25, 1, 0.05, percent),
+        select('TOUCH LAYOUT PRESET', 'タッチレイアウトプリセット', () => s.touchPreset ?? 'two-thumb', (v) => set('touchPreset', v), [
+          { value: 'two-thumb', label: 'TWO THUMB' },
+          { value: 'three-finger', label: 'THREE FINGER' },
+          { value: 'claw', label: 'CLAW (AIM STICK)' },
+        ]),
+        select('MOVE STICK', 'ムーブスティック', () => s.stickType ?? 'fixed', (v) => set('stickType', v), [
+          { value: 'fixed', label: 'FIXED' },
+          { value: 'floating', label: 'FLOATING' },
+        ]),
         toggle('FIRE STICK (TOUCH)', '発射スティック：押しながらドラッグで視点も動く', () => s.touchFireStick, (v) => set('touchFireStick', v)),
-        toggle('GYRO AIM (MOBILE)', 'ジャイロ照準', () => s.gyroEnabled, (v) => set('gyroEnabled', v)),
+        toggle('TOUCH HAPTICS', 'タッチ振動フィードバック', () => s.touchHaptics !== false, (v) => set('touchHaptics', v)),
+        toggle('GYRO AIM (MOBILE)', 'ジャイロ照準', () => s.gyroEnabled, (v) => {
+          // iOS requires a user-gesture permission prompt before deviceorientation works.
+          const doe = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
+          if (v && typeof doe.requestPermission === 'function') {
+            void doe.requestPermission().then((r) => {
+              if (r === 'granted') {
+                set('gyroEnabled', true);
+                changed();
+              } else {
+                ctx.toast('ジャイロの使用が許可されませんでした', 'warn');
+              }
+            });
+            return;
+          }
+          set('gyroEnabled', v);
+          changed();
+        }),
         slider('GYRO SENSITIVITY', 'ジャイロ感度', () => s.gyroSensitivity, (v) => set('gyroSensitivity', v), 0.2, 3, 0.05, (v) => v.toFixed(2)),
+        el('div', { class: 'set-row' },
+          el('div', { class: 'set-label' }, el('span', {}, 'GYRO CALIBRATION'), el('small', {}, '現在の向きを基準にリセット')),
+          el('div', { class: 'set-control' },
+            el('button', {
+              class: 'btn btn-secondary btn-sm ui-interactive',
+              type: 'button',
+              onclick: () => {
+                ctx.actions.audio.uiClick();
+                ctx.actions.calibrateGyro?.();
+                ctx.toast('ジャイロを再キャリブレーションしました', 'good');
+              },
+            }, 'RECALIBRATE'),
+          ),
+        ),
         el('div', { class: 'set-group-title' }, 'TOUCH BUTTON LAYOUT  ·  ボタン配置'),
-        el('p', { class: 'set-hint' }, 'エディタを開いてボタンをドラッグすると、好きな位置に移動できます。配置は端末に自動保存され、左右利き設定や画面サイズを変えても保持されます。'),
+        el('p', { class: 'set-hint' }, 'エディタでボタンをドラッグ移動・表示/非表示・プリセット切替・Undo/Redoができます。配置は端末に自動保存され、画面サイズや利き手を変えても安全領域内に自動再配置されます。'),
         el('div', { class: 'set-row' },
           el('div', { class: 'set-label' }, el('span', {}, 'CUSTOMIZE TOUCH LAYOUT'), el('small', {}, 'タッチボタンをドラッグで移動')),
           el('div', { class: 'set-control', style: 'display:flex;gap:8px;flex-wrap:wrap' },
@@ -254,6 +294,7 @@ export function renderSettings(ctx: PanelCtx, returnTo: ReturnTo): HTMLElement {
                 ctx.actions.audio.uiClick();
                 openTouchLayoutEditor({
                   settings: s,
+                  touch: ctx.actions.touchControls?.() ?? null,
                   onSave: () => {
                     changed();
                     ctx.toast('タッチボタン配置を保存しました', 'good');

@@ -78,6 +78,7 @@ export class InputManager {
   private gyroBase: { alpha: number; beta: number } | null = null;
   private gyroYaw = 0;
   private gyroPitch = 0;
+  private frameHooks: (() => void)[] = [];
 
   constructor(canvas: HTMLCanvasElement, settings: Settings) {
     this.canvas = canvas;
@@ -294,9 +295,15 @@ export class InputManager {
     void dt;
   }
 
+  /** Register a per-frame hook run at the top of update() (e.g. touch aim stick). */
+  addFrameHook(fn: () => void): void {
+    this.frameHooks.push(fn);
+  }
+
   /** Called once per rendered frame. Returns look delta in pixels-equivalent. */
   update(dt: number): { lookX: number; lookY: number } {
     this.pollGamepad(dt);
+    for (const f of this.frameHooks) f();
     const sens = this.settings.mouseSensitivity;
     let lookX = this.mouseDX * sens;
     let lookY = this.mouseDY * sens;
@@ -365,6 +372,13 @@ export class InputManager {
   }
 
   private gyroHandler: ((e: DeviceOrientationEvent) => void) | null = null;
+
+  /** Re-zero the gyro baseline — call after the player settles into aim position. */
+  recalibrateGyro(): void {
+    this.gyroBase = null;
+    this.gyroYaw = 0;
+    this.gyroPitch = 0;
+  }
 
   disableGyro(): void {
     if (this.gyroHandler) window.removeEventListener('deviceorientation', this.gyroHandler);

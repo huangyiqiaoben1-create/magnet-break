@@ -369,7 +369,15 @@ export interface Settings {
   touchButtonOpacity: number;
   /** Mobile: turn the FIRE button into a stick-style pad — hold to fire, drag to aim. */
   touchFireStick: boolean;
-  /** User-repositioned touch buttons, keyed by action name. x/y are fractions (0..1) of the free area. */
+  /** Touch layout preset: two-thumb (default), three-finger or claw (adds aim stick). */
+  touchPreset?: 'two-thumb' | 'three-finger' | 'claw';
+  /** Move stick behaviour: fixed anchor or floating (appears under the thumb). */
+  stickType?: 'fixed' | 'floating';
+  /** Action names hidden from the touch UI (set via the layout editor). */
+  touchHidden?: string[];
+  /** Vibration feedback on touch button presses (mobile haptics). */
+  touchHaptics?: boolean;
+  /** User-repositioned touch buttons, keyed by action name. x/y are fractions (0..1) of the safe area. */
   touchLayout?: Record<string, { x: number; y: number }>;
   bindings: Record<string, string>;
   // Audio
