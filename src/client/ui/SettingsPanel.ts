@@ -195,11 +195,12 @@ export function renderSettings(ctx: PanelCtx, returnTo: ReturnTo): HTMLElement {
           }
           paint();
         }, [
+          // ordered by rendering cost, lightest first — ULTRA PERF is the floor
+          { value: 'boost', label: 'ULTRA PERF (MIN)' },
           { value: 'low', label: 'LOW' },
           { value: 'medium', label: 'MEDIUM' },
           { value: 'high', label: 'HIGH' },
-          { value: 'ultra', label: 'ULTRA' },
-          { value: 'boost', label: 'ULTRA PERF' },
+          { value: 'ultra', label: 'ULTRA (MAX)' },
         ]),
         slider('RESOLUTION SCALE', '解像度スケール', () => s.resolutionScale, (v) => set('resolutionScale', v), 0.5, 1.5, 0.05, (v) => `${Math.round(v * 100)}%`),
         slider('FIELD OF VIEW', '視野角', () => s.fov, (v) => set('fov', v), 60, 110, 1, (v) => `${Math.round(v)}°`),
