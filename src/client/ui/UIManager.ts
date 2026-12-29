@@ -588,7 +588,7 @@ export class UIManager {
       { class: 'title-foot' },
       el('div', { class: 'title-feats' }, 'HOST-AUTHORITATIVE ONLINE', ' · ', 'BOTS × RAPIER PHYSICS', ' · ', 'RADAR + TOUCH + GAMEPAD'),
       el('div', { class: 'title-tip', id: 'title-tip' }, `TIP — ${TIPS[Math.floor(Math.random() * TIPS.length)]}`),
-      el('div', { class: 'title-ver' }, 'MAGNET BREAK v1.1.0 — ローカル対戦 & WebSocket オンライン対応（npm run online）'),
+      el('div', { class: 'title-ver' }, `MAGNET BREAK v1.1.0 — ローカル対戦 & WebSocket オンライン対応${typeof __APP_BUILD__ === 'string' ? ` · build ${__APP_BUILD__.slice(0, 16).replace('T', ' ')}` : ''}`),
     );
 
     screen.append(top, logo, this.buildDashboard(), menu, feet);

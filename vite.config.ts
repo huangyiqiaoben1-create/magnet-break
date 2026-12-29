@@ -3,6 +3,10 @@ import path from 'node:path';
 
 export default defineConfig({
   base: './',
+  define: {
+    // surfaced on the title screen so users can verify which build they're on
+    __APP_BUILD__: JSON.stringify(new Date().toISOString()),
+  },
   resolve: {
     alias: [
       {
