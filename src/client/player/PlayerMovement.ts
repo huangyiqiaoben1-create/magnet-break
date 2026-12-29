@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
 import type { Player } from './Player';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { RailSpec, RailPathRuntime } from '../../shared/types';
@@ -50,6 +51,32 @@ const _tmp2 = new THREE.Vector3();
 const _n = new THREE.Vector3();
 const _origin = new THREE.Vector3();
 const _anchor = new THREE.Vector3();
+const _probe = new THREE.Vector3();
+const _upDir = new THREE.Vector3(0, 1, 0);
+
+/** Only fixed-body colliders count as "level geometry" for rail safety. */
+const isLevelCollider = (col: RAPIER.Collider): boolean => {
+  const b = col.parent();
+  return !!b && b.bodyType() === RAPIER.RigidBodyType.Fixed;
+};
+
+/**
+ * Rail-path safety: authored splines can clip floors and walls, and the ride
+ * is kinematic — the capsule gets forced inside geometry and then falls
+ * through the world when the rail ends. Probe a sphere at chest height; when
+ * it overlaps level geometry, cast a solid ray upward to find the enclosing
+ * volume's ceiling and stand the rider on top of it instead.
+ */
+const railSafeY = (physics: PhysicsWorld, x: number, z: number, feetY: number): number => {
+  _probe.set(x, feetY + 0.9, z);
+  let inside = false;
+  physics.sphereOverlap(_probe, 0.55, (col) => {
+    if (isLevelCollider(col)) inside = true;
+  });
+  if (!inside) return feetY;
+  const up = physics.raycast(_probe, _upDir, 8, null, true, isLevelCollider);
+  return up ? up.point.y + 0.15 : feetY + 0.8;
+};
 
 /** Best MAG-SWING anchor near the player: closest anchor above the head within range. */
 const pickSwingAnchor = (p: Player, deps: MovementDeps): THREE.Vector3 | null => {
@@ -219,7 +246,7 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
       p.railCooldown = 0.6;
       p.velocity.set(tan[0] * speed * p.railPathDir, Math.max(2.5, tan[1] * speed), tan[2] * speed * p.railPathDir);
       if (intent.jumpPressed || intent.dashPressed) p.velocity.y += 4.5;
-      if (pos) p.position.set(pos[0], pos[1] - 1.0, pos[2]);
+      if (pos) p.position.set(pos[0], railSafeY(deps.physics, pos[0], pos[2], pos[1] - 1.0), pos[2]);
       p.grounded = false;
       p.syncToPhysics();
       deps.effects.burst(p.position.clone().add(new THREE.Vector3(0, 1, 0)), 0x2fe6ff, {
@@ -228,7 +255,7 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
       deps.audio.dash();
       return;
     }
-    if (pos) p.position.set(pos[0], pos[1] - 1.0, pos[2]);
+    if (pos) p.position.set(pos[0], railSafeY(deps.physics, pos[0], pos[2], pos[1] - 1.0), pos[2]);
     p.velocity.set(tan[0] * speed * p.railPathDir, tan[1] * speed * p.railPathDir, tan[2] * speed * p.railPathDir);
     p.grounded = false;
     p.syncToPhysics();
@@ -254,6 +281,7 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
       });
     }
     p.position.addScaledVector(p.velocity, dt);
+    p.position.y = railSafeY(deps.physics, p.position.x, p.position.z, p.position.y);
     p.grounded = false;
     p.syncToPhysics();
     return;
@@ -294,7 +322,7 @@ export const stepMovement = (p: Player, intent: MoveIntent, deps: MovementDeps, 
         p.railPathIdx = pi;
         p.railPathS = near.s;
         p.railPathDir = dir;
-        p.position.set(pos[0], pos[1] - 1.0, pos[2]);
+        p.position.set(pos[0], railSafeY(deps.physics, pos[0], pos[2], pos[1] - 1.0), pos[2]);
         p.velocity.set(tan[0] * rt.speed * dir, tan[1] * rt.speed * dir, tan[2] * rt.speed * dir);
         p.airJumpUsed = false;
         deps.effects.burst(_closest.set(pos[0], pos[1], pos[2]), 0x2fe6ff, { count: 14, speed: 5, size: 0.14, life: 0.4 });
