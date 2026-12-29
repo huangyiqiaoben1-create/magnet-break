@@ -1215,6 +1215,12 @@ export class Game implements UIActions {
     this.renderer.applySettings(s);
     this.touch?.applySettings(s);
     this.hud.setTouch(touch);
+    // keep gyro in sync with the setting even mid-match (iOS permission is
+    // granted from the settings toggle, which fires this via onChange)
+    if (s.gyroEnabled !== this.input.gyroActive) {
+      if (touch && s.gyroEnabled) this.input.enableGyro();
+      else this.input.disableGyro();
+    }
     if (this.mode === 'menu') {
       this.camera.fov = MENU_FOV;
       this.camera.updateProjectionMatrix();

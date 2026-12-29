@@ -24,21 +24,21 @@ export interface NormPos {
 
 /** Base button set. Positions come from the layout engine (presets / custom overrides). */
 export const BTNS: BtnDef[] = [
-  { action: 'fire', label: 'FIRE', sub: '撃つ', shape: 'circle', d: 96, cls: 'tc-fire' },
-  { action: 'jump', label: 'JUMP', sub: '跳', shape: 'circle', d: 78, cls: 'tc-jump' },
-  { action: 'magnet', label: 'MAG', sub: '磁力', shape: 'circle', d: 66, cls: 'tc-mag' },
-  { action: 'ability', label: 'ULT', sub: '特殊', shape: 'circle', d: 62, cls: 'tc-ability' },
-  { action: 'dash', label: 'DASH', sub: '加速', shape: 'circle', d: 58, cls: 'tc-dash' },
-  { action: 'slide', label: 'SLIDE', sub: '滑走', shape: 'circle', d: 54, cls: 'tc-slide' },
-  { action: 'swing', label: 'SWING', sub: '振り', shape: 'circle', d: 54, cls: 'tc-swing' },
-  { action: 'altFire', label: 'ALT', sub: '副', shape: 'pill', w: 48, h: 44, cls: 'tc-alt' },
-  { action: 'interact', label: 'USE', sub: '接続', shape: 'pill', w: 52, h: 44, cls: 'tc-use' },
-  { action: 'magnetMode', label: 'MODE', sub: '極性', shape: 'pill', w: 52, h: 44, cls: 'tc-mode' },
-  { action: 'view', label: 'VIEW', sub: '視点', shape: 'pill', w: 48, h: 44, cls: 'tc-view' },
-  { action: 'reload', label: 'R', sub: '換装', shape: 'pill', w: 46, h: 44, cls: 'tc-reload' },
-  { action: 'weapon1', label: '1', shape: 'pill', w: 42, h: 44, cls: 'tc-w1' },
-  { action: 'weapon2', label: '2', shape: 'pill', w: 42, h: 44, cls: 'tc-w2' },
-  { action: 'pause', label: 'II', sub: '停止', shape: 'pill', w: 48, h: 44, cls: 'tc-pause' },
+  { action: 'fire', label: 'FIRE', sub: '撃つ', shape: 'circle', d: 88, cls: 'tc-fire' },
+  { action: 'jump', label: 'JUMP', sub: '跳', shape: 'circle', d: 70, cls: 'tc-jump' },
+  { action: 'magnet', label: 'MAG', sub: '磁力', shape: 'circle', d: 60, cls: 'tc-mag' },
+  { action: 'ability', label: 'ULT', sub: '特殊', shape: 'circle', d: 56, cls: 'tc-ability' },
+  { action: 'dash', label: 'DASH', sub: '加速', shape: 'circle', d: 52, cls: 'tc-dash' },
+  { action: 'slide', label: 'SLIDE', sub: '滑走', shape: 'circle', d: 50, cls: 'tc-slide' },
+  { action: 'swing', label: 'SWING', sub: '振り', shape: 'circle', d: 50, cls: 'tc-swing' },
+  { action: 'altFire', label: 'ALT', sub: '副', shape: 'pill', w: 46, h: 42, cls: 'tc-alt' },
+  { action: 'interact', label: 'USE', sub: '接続', shape: 'pill', w: 50, h: 42, cls: 'tc-use' },
+  { action: 'magnetMode', label: 'MODE', sub: '極性', shape: 'pill', w: 50, h: 42, cls: 'tc-mode' },
+  { action: 'view', label: 'VIEW', sub: '視点', shape: 'pill', w: 46, h: 42, cls: 'tc-view' },
+  { action: 'reload', label: 'R', sub: '換装', shape: 'pill', w: 44, h: 42, cls: 'tc-reload' },
+  { action: 'weapon1', label: '1', shape: 'pill', w: 40, h: 42, cls: 'tc-w1' },
+  { action: 'weapon2', label: '2', shape: 'pill', w: 40, h: 42, cls: 'tc-w2' },
+  { action: 'pause', label: 'II', sub: '停止', shape: 'pill', w: 46, h: 42, cls: 'tc-pause' },
 ];
 
 /**
@@ -49,14 +49,15 @@ export const BTNS: BtnDef[] = [
  */
 export const PRESETS: Record<TouchPreset, Record<string, NormPos>> = {
   'two-thumb': {
-    // bottom-right thumb cluster
-    fire: { x: 0.775, y: 0.735 },
-    jump: { x: 0.895, y: 0.875 },
-    magnet: { x: 0.905, y: 0.615 },
-    ability: { x: 0.7, y: 0.53 },
-    dash: { x: 0.625, y: 0.845 },
-    slide: { x: 0.545, y: 0.76 },
-    swing: { x: 0.475, y: 0.665 },
+    // bottom-right thumb cluster — tight arc around FIRE so the centre of the
+    // screen stays clear for movement/look
+    fire: { x: 0.78, y: 0.72 },
+    jump: { x: 0.895, y: 0.855 },
+    magnet: { x: 0.905, y: 0.585 },
+    ability: { x: 0.705, y: 0.475 },
+    dash: { x: 0.645, y: 0.795 },
+    slide: { x: 0.565, y: 0.715 },
+    swing: { x: 0.485, y: 0.62 },
     // top edge pills — right side (index finger), left side (pause/alt)
     view: { x: 0.955, y: 0.055 },
     magnetMode: { x: 0.885, y: 0.055 },
@@ -70,13 +71,13 @@ export const PRESETS: Record<TouchPreset, Record<string, NormPos>> = {
   'three-finger': {
     // same thumb cluster, but slide/swing/dash/ability move to a right-edge
     // strip for the right index/middle finger
-    fire: { x: 0.775, y: 0.735 },
-    jump: { x: 0.895, y: 0.875 },
-    magnet: { x: 0.905, y: 0.615 },
-    ability: { x: 0.88, y: 0.33 },
-    dash: { x: 0.97, y: 0.27 },
-    slide: { x: 0.965, y: 0.42 },
-    swing: { x: 0.8, y: 0.3 },
+    fire: { x: 0.78, y: 0.72 },
+    jump: { x: 0.895, y: 0.855 },
+    magnet: { x: 0.905, y: 0.585 },
+    ability: { x: 0.875, y: 0.32 },
+    dash: { x: 0.965, y: 0.26 },
+    slide: { x: 0.955, y: 0.415 },
+    swing: { x: 0.795, y: 0.29 },
     view: { x: 0.955, y: 0.055 },
     magnetMode: { x: 0.885, y: 0.055 },
     interact: { x: 0.815, y: 0.055 },
@@ -88,13 +89,13 @@ export const PRESETS: Record<TouchPreset, Record<string, NormPos>> = {
   },
   claw: {
     // two-thumb base + dedicated floating AIM STICK (right-middle finger)
-    fire: { x: 0.8, y: 0.74 },
-    jump: { x: 0.9, y: 0.875 },
-    magnet: { x: 0.905, y: 0.615 },
-    ability: { x: 0.66, y: 0.28 },
-    dash: { x: 0.955, y: 0.3 },
-    slide: { x: 0.92, y: 0.44 },
-    swing: { x: 0.84, y: 0.19 },
+    fire: { x: 0.805, y: 0.735 },
+    jump: { x: 0.9, y: 0.86 },
+    magnet: { x: 0.905, y: 0.585 },
+    ability: { x: 0.665, y: 0.275 },
+    dash: { x: 0.95, y: 0.295 },
+    slide: { x: 0.915, y: 0.435 },
+    swing: { x: 0.835, y: 0.185 },
     view: { x: 0.955, y: 0.055 },
     magnetMode: { x: 0.885, y: 0.055 },
     interact: { x: 0.815, y: 0.055 },

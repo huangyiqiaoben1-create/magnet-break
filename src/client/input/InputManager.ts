@@ -351,6 +351,12 @@ export class InputManager {
   }
 
   enableGyro(): void {
+    // idempotent: a second listener would see gyroBase already advanced by the
+    // first and zero out every delta — remove any previous handler first.
+    if (this.gyroHandler) {
+      window.removeEventListener('deviceorientation', this.gyroHandler);
+      this.gyroHandler = null;
+    }
     const handler = (e: DeviceOrientationEvent) => {
       if (e.alpha == null || e.beta == null) return;
       if (!this.gyroBase) {
