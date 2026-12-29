@@ -105,6 +105,11 @@ export class CameraController {
     return this.viewBlend;
   }
 
+  /** Cinematic cameras own the frame — retract the FP weapon blend smoothly. */
+  private retractViewBlend(dt: number): void {
+    this.viewBlend = THREE.MathUtils.lerp(this.viewBlend, 0, 1 - Math.exp(-dt * 10));
+  }
+
   get currentFov(): number {
     return this.fovCurrent;
   }
@@ -178,6 +183,7 @@ export class CameraController {
       this.currentPos.copy(out.pos);
       this.initialized = true;
       this.killcam = null; // revival pipeline owns the frame — drop any pending killcam
+      this.retractViewBlend(dt);
       return;
     }
     this.revivalCam.reset();
@@ -218,6 +224,7 @@ export class CameraController {
           this.camera.updateProjectionMatrix();
         }
         this.initialized = true;
+        this.retractViewBlend(dt);
         return;
       }
     }
@@ -257,6 +264,7 @@ export class CameraController {
           this.camera.updateProjectionMatrix();
         }
         this.initialized = true;
+        this.retractViewBlend(dt);
         return;
       }
     }
@@ -290,6 +298,7 @@ export class CameraController {
         this.camera.fov = this.fovCurrent;
         this.camera.updateProjectionMatrix();
       }
+      this.retractViewBlend(dt);
       return;
     }
     this.deathT = 0;

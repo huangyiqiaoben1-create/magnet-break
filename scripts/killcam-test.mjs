@@ -42,6 +42,10 @@ await page.goto(URL, { waitUntil: 'networkidle0', timeout: 30000 });
 await sleep(2500);
 await launchMatchUI(page, 'FREE MAGNET', 'FIELD GROVE', { finalWait: 1200 });
 await page.evaluate(() => { const m = window.__magnetBreak.match; while (m.countdown > 0) m.update(1 / 60); });
+// force first person so the FP weapon is actually raised when we die —
+// otherwise viewBlend sits at 0 and the hide-weapon fix can't be observed
+await page.evaluate(() => window.__magnetBreak.match.cameraCtrl.setView('first'));
+await sleep(1200);
 
 const r1 = await page.evaluate(() => {
   const m = window.__magnetBreak.match;
@@ -102,9 +106,12 @@ await sleep(250);
 const r3 = await page.evaluate(() => ({
   killcam: window.__magnetBreak.match.cameraCtrl.killcam,
   overlay: document.querySelector('.hud-killcam')?.className ?? '',
+  blend: window.__magnetBreak.match.cameraCtrl.blend,
+  vmVisible: window.__magnetBreak.match.viewmodel.root.visible,
 }));
 check('killcam releases after its window', r3.killcam === null, JSON.stringify(r3.killcam));
 check('overlay hides after release', !r3.overlay.includes('show'), r3.overlay);
+check('FP weapon retracted during death cam', r3.blend < 0.5 && r3.vmVisible === false, `blend=${r3.blend.toFixed(2)} vm=${r3.vmVisible}`);
 
 // spectate: the death cam should keep orbiting the killer until respawn
 await sleep(300);
@@ -117,10 +124,13 @@ const r4 = await page.evaluate(() => {
     spec: tgt ? tgt.name : null,
     dist: tgt ? Math.hypot(cam.x - tgt.position.x, cam.z - tgt.position.z) : 1e9,
     label: document.querySelector('[data-el="spectate"]')?.textContent ?? '',
+    blend: m.cameraCtrl.blend,
+    vmVisible: m.viewmodel.root.visible,
   };
 });
 check('spectate cam tracks a living enemy after killcam', r4.dead && r4.spec !== null && r4.dist < 15, JSON.stringify(r4));
 check('spectate HUD label shows the target', r4.label.includes('SPECTATING'), r4.label);
+check('FP weapon stays hidden while spectating', r4.blend < 0.5 && r4.vmVisible === false, `blend=${r4.blend.toFixed(2)} vm=${r4.vmVisible}`);
 
 check('no console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 

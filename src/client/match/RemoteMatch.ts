@@ -1601,6 +1601,7 @@ export class RemoteMatch implements HudHost {
         this.camera.fov = out.fov;
         this.camera.updateProjectionMatrix();
       }
+      this.viewBlend += (0 - this.viewBlend) * Math.min(1, dt * 10);
       return;
     }
     this.revivalCam.reset();
@@ -1631,6 +1632,7 @@ export class RemoteMatch implements HudHost {
           this.camera.fov = this.fovCurrent;
           this.camera.updateProjectionMatrix();
         }
+        this.viewBlend += (0 - this.viewBlend) * Math.min(1, dt * 10);
         return;
       }
     }
@@ -1672,12 +1674,15 @@ export class RemoteMatch implements HudHost {
           this.camera.updateProjectionMatrix();
         }
         this.specName = pv.name;
+        this.viewBlend += (0 - this.viewBlend) * Math.min(1, dt * 10);
         return;
       }
       this.specName = '';
     }
 
-    const targetBlend = this.view === 'first' ? 1 : 0;
+    // Dead with nobody to spectate (or death cams off): stay third-person so
+    // the FP weapon doesn't float over the corpse cam.
+    const targetBlend = this.view === 'first' && !(this.localSelf && this.localSelf.alive === false) ? 1 : 0;
     this.viewBlend += (targetBlend - this.viewBlend) * Math.min(1, dt * 14);
     const scoped = !!this.localSelf && (this.localSelf.slot === 0 ? this.localSelf.weapon : this.localSelf.secondary) === 'rail' && this.localSelf.aiming;
     const zTarget = scoped ? 0.6 : this.localSelf?.aiming ? 0.86 : 1;
