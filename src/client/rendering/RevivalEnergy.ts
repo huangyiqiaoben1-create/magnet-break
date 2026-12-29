@@ -97,7 +97,9 @@ export class RevivalEnergy {
     // lights pool — only the nearest few entities get a real light
     for (let i = 0; i < 3; i++) {
       const l = new THREE.PointLight(0x9fe8ff, 0, 16, 2);
-      l.visible = false;
+      // Always visible — toggling visible changes numPointLights and forces
+      // a full shader recompile (mid-fight freeze). Intensity 0 = free.
+      l.visible = true;
       scene.add(l);
       this.lights.push(l);
     }
@@ -350,12 +352,10 @@ export class RevivalEnergy {
       const l = this.lights[i];
       const item = lit[i];
       if (item && item.d < 90 * 90) {
-        l.visible = true;
         l.position.copy(item.e.group.position);
         l.color.setHex(item.e.color);
         l.intensity = 14 + item.e.intensity * 22;
       } else {
-        l.visible = false;
         l.intensity = 0;
       }
     }

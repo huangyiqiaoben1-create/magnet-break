@@ -214,6 +214,13 @@ export class Renderer {
   setScene(scene: THREE.Scene): void {
     this.scene = scene;
     this.renderPass.scene = scene;
+    // N8AO caches scene/camera at construction — without rebinding it keeps
+    // depth-rendering the old scene every frame (wrong AO blobs + wasted GPU).
+    if (this.n8ao) {
+      const n = this.n8ao as unknown as { scene: THREE.Scene; camera: THREE.Camera };
+      n.scene = scene;
+      n.camera = this.camera;
+    }
     scene.environment = this.envMap;
     scene.environmentIntensity =
       this.settings.quality === 'ultra' ? 1.0 : this.settings.quality === 'high' ? 0.9 : this.settings.quality === 'medium' ? 0.75 : this.settings.quality === 'boost' ? 0.4 : 0.55;
@@ -262,10 +269,12 @@ export class Renderer {
     if (avg > 21 && this.dynamicScale > minScale) {
       next = Math.max(minScale, this.dynamicScale - (avg > 30 ? 0.14 : 0.08));
       this.goodWindows = 0;
-    } else if (avg < 13 && this.dynamicScale < 1) {
+    } else if (avg < 17 && this.dynamicScale < 1) {
+      // <17ms ≈ 60fps headroom — recoverable on any ≥60Hz display. Requires
+      // several consecutive good windows so borderline GPUs don't oscillate.
       this.goodWindows++;
-      if (this.goodWindows >= 3) {
-        next = Math.min(1, this.dynamicScale + 0.06);
+      if (this.goodWindows >= 4) {
+        next = Math.min(1, this.dynamicScale + 0.05);
         this.goodWindows = 0;
       }
     } else {
@@ -273,7 +282,7 @@ export class Renderer {
     }
     if (Math.abs(next - this.dynamicScale) > 0.001) {
       this.dynamicScale = Math.round(next * 100) / 100;
-      this.adaptCooldown = 1.2;
+      this.adaptCooldown = 2.0;
       this.applyDprOnly();
     }
   }

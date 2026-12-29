@@ -203,8 +203,11 @@ export class Effects {
     }
 
     for (let i = 0; i < 4; i++) {
+      // Always visible: toggling light.visible changes numPointLights and
+      // forces a full shader recompile of every lit material — a mid-fight
+      // freeze on every muzzle flash. Intensity 0 keeps them free visually.
       const light = new THREE.PointLight(0xffffff, 0, 18, 2);
-      light.visible = false;
+      light.visible = true;
       scene.add(light);
       this.lights.push({ light, life: 0, maxLife: 0.2, intensity: 0 });
     }
@@ -432,7 +435,6 @@ export class Effects {
     slot.light.color.setHex(color);
     slot.light.position.copy(position);
     slot.light.intensity = intensity;
-    slot.light.visible = true;
   }
 
   impact(position: THREE.Vector3, normal: THREE.Vector3, color: number, big = false): void {
@@ -533,13 +535,13 @@ export class Effects {
 
     for (const l of this.lights) {
       if (l.life <= 0) {
-        if (l.light.visible) l.light.visible = false;
+        l.light.intensity = 0;
         continue;
       }
       l.life -= dt;
       const t = Math.max(0, l.life / l.maxLife);
       l.light.intensity = l.intensity * t * t;
-      if (l.life <= 0) l.light.visible = false;
+      if (l.life <= 0) l.light.intensity = 0;
     }
   }
 
