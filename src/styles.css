@@ -4799,6 +4799,33 @@ body.is-mobile .hud-objective {
   .mode-grid {
     grid-template-columns: repeat(auto-fill, minmax(min(215px, 100%), 1fr));
   }
+  /* compact header so the card grid gets the vertical space */
+  .screen-mode {
+    gap: 10px;
+  }
+  .screen-mode .panel-head {
+    gap: 8px;
+    padding-bottom: 6px;
+  }
+  .screen-mode .panel-title h2 {
+    font-size: 17px;
+  }
+  .screen-mode .panel-title span {
+    font-size: 10px;
+  }
+  .screen-mode .deploy-steps {
+    margin-right: 2px;
+  }
+  .screen-mode .deploy-pane {
+    gap: 10px;
+    padding-top: 2px;
+  }
+  .screen-mode .section-label {
+    margin-bottom: 6px;
+  }
+  .screen-mode .deploy-nav {
+    margin-top: 2px;
+  }
   .mode-layout {
     display: flex;
     flex-direction: column;
