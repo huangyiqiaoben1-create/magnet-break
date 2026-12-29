@@ -88,6 +88,8 @@ export interface MatchDeps {
   settings: Settings;
   profile: ProfileStore;
   camera: THREE.PerspectiveCamera;
+  /** WebGLRenderer for shader warmup during the deploy cinematic. */
+  renderer?: THREE.WebGLRenderer;
   onFinished: (result: MatchResult) => void;
   requestPause: () => void;
   /** ZERO CURRENT dialogue line callback (speaker + text). */
@@ -733,6 +735,10 @@ export class Match {
     this.projectiles.setPlayers(this.players);
     this.gadgets.setPlayers(this.players);
     for (const p of this.players) this.weapons.ensure(p);
+
+    // Precompile every shader program while the deploy cinematic plays —
+    // first-use compiles mid-fight are the classic "game freezes" hitch.
+    this.deps.renderer?.compileAsync?.(this.scene, this.camera).catch(() => {});
 
     this.announce(`${MAPS[config.map].name} — ${def.name}`, '#9bf6ff');
     // CITYCORE is a hub, not a round — skip the pre-round freeze entirely.

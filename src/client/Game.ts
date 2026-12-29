@@ -1957,6 +1957,7 @@ export class Game implements UIActions {
       settings: this.settings.data,
       profile: this.profile,
       camera: this.camera,
+      renderer: this.renderer.renderer,
       onFinished: (res) => this.onMatchFinished(res),
       requestPause: () => this.pause(),
       onStorySay: (who, text) => this.ui.say(who, text),

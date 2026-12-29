@@ -184,7 +184,9 @@ export class Renderer {
     this.renderer.shadowMap.enabled = this.shadowsOn;
     // NOTE: r187 removed PCFSoftShadowMap — PCFShadowMap is the soft path now.
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.shadowEvery = quality === 'ultra' ? 1 : quality === 'high' ? 2 : 3;
+    // Shadow re-render is a full scene pass — every-2-frames on ultra was a
+    // periodic GPU spike. 30/20/15fps shadow refresh still reads as live.
+    this.shadowEvery = quality === 'ultra' ? 2 : quality === 'high' ? 3 : 4;
     this.camera.fov = s.fov;
     this.camera.far = Math.max(boost ? 420 : 620, s.drawDistance);
     this.camera.updateProjectionMatrix();
