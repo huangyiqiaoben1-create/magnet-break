@@ -167,6 +167,94 @@ function grantReward(acc, kind, amount, label) {
   persistStore();
 }
 
+// ---- friends + presence -----------------------------------------------------
+// Friend graph lives on the account record (persists across sessions):
+//   friends:  { [uid]: { name, since } }
+//   friendIn: { [uid]: { name, ts } }   incoming requests
+//   friendOut:{ [uid]: { name, ts } }   outgoing requests
+//   recent:   [{ uid, name, ts }]       recent battle opponents (cap 30)
+// Presence is live-only: uid -> Set<peer> for every authenticated WS peer.
+const presence = new Map();
+const MAX_FRIENDS = 200;
+const MAX_RECENT = 30;
+
+/** Lazily create the friend fields on an account (old saves lack them). */
+function fr(acc) {
+  acc.friends ??= {};
+  acc.friendIn ??= {};
+  acc.friendOut ??= {};
+  acc.recent ??= [];
+  return acc;
+}
+function relStatus(acc, uid) {
+  if (uid === acc.uid) return 'self';
+  if (acc.friends[uid]) return 'friend';
+  if (acc.friendOut[uid]) return 'pending_out';
+  if (acc.friendIn[uid]) return 'pending_in';
+  return 'none';
+}
+/** Online/room snapshot for a uid across all of their connected peers. */
+function presenceInfo(uid) {
+  const set = presence.get(uid);
+  const out = { online: false, name: null, roomCode: null, roomState: null, roomMode: null };
+  if (!set || set.size === 0) return out;
+  out.online = true;
+  for (const p of set) {
+    out.name ??= p.accName || p.name || null;
+    if (p.room && !out.roomCode) {
+      out.roomCode = p.room.code;
+      out.roomState = p.room.state;
+      out.roomMode = p.room.config?.mode ?? null;
+    }
+  }
+  return out;
+}
+function trackPresence(peer) {
+  if (peer._presenceUid == null) return;
+  let set = presence.get(peer._presenceUid);
+  if (!set) presence.set(peer._presenceUid, (set = new Set()));
+  set.add(peer);
+}
+function untrackPresence(peer) {
+  const uid = peer._presenceUid;
+  if (uid == null) return;
+  peer._presenceUid = null;
+  peer.uid = null;
+  const set = presence.get(uid);
+  if (!set) return;
+  set.delete(peer);
+  if (set.size === 0) presence.delete(uid);
+}
+/** Push a server-initiated message to every WS peer bound to an account. */
+function sendToAccount(uid, payload) {
+  const set = presence.get(uid);
+  if (!set) return;
+  for (const p of set) sendToPeer(p, payload);
+}
+/** Record co-players as recent opponents for every account-linked member. */
+function recordRecentOpponents(room) {
+  const now = Date.now();
+  let dirty = false;
+  for (const m of room.members) {
+    if (!m.uid || m.spectator) continue;
+    const acc = store.accounts[m.uid];
+    if (!acc) continue;
+    fr(acc);
+    for (const o of room.members) {
+      if (o === m || !o.uid || o.uid === m.uid || o.spectator) continue;
+      const entry = { uid: o.uid, name: o.accName || o.name, ts: now };
+      const idx = acc.recent.findIndex((r) => r.uid === o.uid);
+      if (idx >= 0) acc.recent[idx] = entry;
+      else {
+        acc.recent.push(entry);
+        if (acc.recent.length > MAX_RECENT) acc.recent.splice(0, acc.recent.length - MAX_RECENT);
+      }
+      dirty = true;
+    }
+  }
+  if (dirty) persistStore();
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -335,6 +423,114 @@ async function handleApi(req, res, pathname) {
     rw.claimedAt = Date.now();
     persistStore();
     return jsonRes(res, 200, { ok: true, reward: rw });
+  }
+
+  // ---- friends ----
+  if (pathname === '/api/friends') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    fr(acc);
+    const friends = Object.entries(acc.friends)
+      .map(([uid, f]) => ({ uid, name: f.name, since: f.since ?? null, ...presenceInfo(uid) }))
+      .sort((a, b) => Number(b.online) - Number(a.online) || String(a.name).localeCompare(String(b.name)));
+    const requests = Object.entries(acc.friendIn)
+      .map(([uid, r]) => ({ uid, name: r.name, ts: r.ts ?? null }))
+      .sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
+    const outgoing = Object.entries(acc.friendOut)
+      .map(([uid, r]) => ({ uid, name: r.name, ts: r.ts ?? null }))
+      .sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
+    const recent = acc.recent
+      .map((r) => ({ uid: r.uid, name: r.name, ts: r.ts ?? null, status: relStatus(acc, r.uid) }))
+      .sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0))
+      .slice(0, MAX_RECENT);
+    return jsonRes(res, 200, { ok: true, friends, requests, outgoing, recent });
+  }
+  if (pathname === '/api/friends/search') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    fr(acc);
+    const q = String(new URL(req.url, 'http://x').searchParams.get('q') ?? '').trim().toLowerCase().slice(0, 40);
+    if (q.length < 2) return jsonRes(res, 200, { ok: true, results: [] });
+    const results = Object.values(store.accounts)
+      .filter((a) => a.uid !== acc.uid && (String(a.name ?? '').toLowerCase().includes(q) || String(a.email ?? '').toLowerCase().includes(q)))
+      .slice(0, 12)
+      .map((a) => ({ uid: a.uid, name: a.name, status: relStatus(acc, a.uid), ...presenceInfo(a.uid) }));
+    return jsonRes(res, 200, { ok: true, results });
+  }
+  if (pathname === '/api/friends/request' && req.method === 'POST') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    const body = JSON.parse(await readBody(req) || '{}');
+    const target = store.accounts[String(body.uid ?? '')];
+    if (!target) return jsonRes(res, 404, { ok: false, msg: 'PILOT NOT FOUND' });
+    if (target.uid === acc.uid) return jsonRes(res, 400, { ok: false, msg: 'CANNOT ADD YOURSELF' });
+    const me = fr(acc);
+    const them = fr(target);
+    if (me.friends[target.uid]) return jsonRes(res, 409, { ok: false, msg: 'ALREADY FRIENDS' });
+    if (me.friendOut[target.uid]) return jsonRes(res, 409, { ok: false, msg: 'REQUEST ALREADY SENT' });
+    if (Object.keys(me.friends).length >= MAX_FRIENDS || Object.keys(them.friends).length >= MAX_FRIENDS) {
+      return jsonRes(res, 409, { ok: false, msg: 'FRIEND LIST FULL' });
+    }
+    // Mutual pending requests auto-accept.
+    if (them.friendOut[acc.uid]) {
+      delete them.friendOut[acc.uid];
+      delete me.friendIn[target.uid];
+      me.friends[target.uid] = { name: target.name, since: Date.now() };
+      them.friends[acc.uid] = { name: acc.name, since: Date.now() };
+      persistStore();
+      sendToAccount(target.uid, { t: 'friendEvent', kind: 'accepted', from: { uid: acc.uid, name: acc.name } });
+      return jsonRes(res, 200, { ok: true, friends: true });
+    }
+    me.friendOut[target.uid] = { name: target.name, ts: Date.now() };
+    them.friendIn[acc.uid] = { name: acc.name, ts: Date.now() };
+    persistStore();
+    sendToAccount(target.uid, { t: 'friendEvent', kind: 'request', from: { uid: acc.uid, name: acc.name } });
+    return jsonRes(res, 200, { ok: true, friends: false });
+  }
+  if (pathname === '/api/friends/respond' && req.method === 'POST') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    const body = JSON.parse(await readBody(req) || '{}');
+    const fromUid = String(body.uid ?? '');
+    const accept = body.accept === true;
+    const me = fr(acc);
+    const reqInfo = me.friendIn[fromUid];
+    if (!reqInfo) return jsonRes(res, 404, { ok: false, msg: 'NO PENDING REQUEST' });
+    const them = store.accounts[fromUid] ? fr(store.accounts[fromUid]) : null;
+    delete me.friendIn[fromUid];
+    if (them) delete them.friendOut[acc.uid];
+    if (accept && them) {
+      if (Object.keys(me.friends).length < MAX_FRIENDS && Object.keys(them.friends).length < MAX_FRIENDS) {
+        me.friends[fromUid] = { name: reqInfo.name, since: Date.now() };
+        them.friends[acc.uid] = { name: acc.name, since: Date.now() };
+        persistStore();
+        sendToAccount(fromUid, { t: 'friendEvent', kind: 'accepted', from: { uid: acc.uid, name: acc.name } });
+        return jsonRes(res, 200, { ok: true, friends: true });
+      }
+      persistStore();
+      return jsonRes(res, 409, { ok: false, msg: 'FRIEND LIST FULL' });
+    }
+    persistStore();
+    return jsonRes(res, 200, { ok: true, friends: false });
+  }
+  if (pathname === '/api/friends/remove' && req.method === 'POST') {
+    const acc = authAccount(req);
+    if (!acc) return jsonRes(res, 401, { ok: false, msg: 'UNAUTHORIZED' });
+    const body = JSON.parse(await readBody(req) || '{}');
+    const uid = String(body.uid ?? '');
+    const me = fr(acc);
+    delete me.friends[uid];
+    delete me.friendIn[uid];
+    delete me.friendOut[uid];
+    const them = store.accounts[uid];
+    if (them) {
+      const t = fr(them);
+      delete t.friends[acc.uid];
+      delete t.friendIn[acc.uid];
+      delete t.friendOut[acc.uid];
+    }
+    persistStore();
+    return jsonRes(res, 200, { ok: true });
   }
 
   // =========================================================================
@@ -957,6 +1153,7 @@ function roomView(room) {
       ping: typeof m.ping === 'number' ? m.ping : null,
       teamPref: m.teamPref,
       team: m.team,
+      watching: m.spectator === true,
       loadout: { ...m.loadout },
     })),
   };
@@ -1036,6 +1233,7 @@ function startRoomMatch(room) {
     sendToPeer(m, { t: 'start', you: m.id, config, seats: room.seats });
   }
   log(`room ${room.code} match started: ${config.mode} @ ${config.map}, bots=${config.fillBots ? 'on' : 'off'}, ${room.seats.length} humans (${room.seats.map((s) => `${s.name}:T${s.team}`).join(', ')})`);
+  recordRecentOpponents(room);
   return true;
 }
 
@@ -1088,9 +1286,22 @@ function detachPeer(peer, opts = { notify: true }) {
       rooms.delete(room.code);
       log(`room ${room.code} closed (host left mid-match)`);
     } else {
-      const host = room.members.find((m) => m.id === room.hostId);
-      if (host && opts.notify !== false) {
-        sendToPeer(host, { t: 'relay', from: 'server', data: { t: 'peerLeft', peerId: peer.id, name: peer.name } });
+      if (!peer.spectator) {
+        const host = room.members.find((m) => m.id === room.hostId);
+        if (host && opts.notify !== false) {
+          sendToPeer(host, { t: 'relay', from: 'server', data: { t: 'peerLeft', peerId: peer.id, name: peer.name } });
+        }
+      }
+      if (peer.spectator) broadcastRoom(room);
+      // If only watchers remain, the match is effectively over — dissolve.
+      if (room.members.length > 0 && room.members.every((m) => m.spectator)) {
+        for (const m of room.members.slice()) {
+          m.room = null;
+          sendToPeer(m, { t: 'closed', reason: 'MATCH_OVER' });
+        }
+        room.members.length = 0;
+        rooms.delete(room.code);
+        log(`room ${room.code} closed (no players left, watchers dismissed)`);
       }
     }
     return;
@@ -1156,6 +1367,10 @@ wss.on('connection', (ws) => {
     ping: null,
     lastChatAt: 0,
     room: null,
+    uid: null,
+    accName: null,
+    _presenceUid: null,
+    spectator: false,
   };
   ws.peer = peer;
 
@@ -1179,6 +1394,7 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
+    untrackPresence(peer);
     detachPeer(peer);
   });
   ws.on('error', () => {
@@ -1191,6 +1407,23 @@ wss.on('connection', (ws) => {
 function handleMessage(peer, msg) {
   const ws = peer.ws;
   switch (msg.t) {
+    case 'auth': {
+      // Bind this WS peer to an account (friends / presence / recent opponents).
+      const token = String(msg.token ?? '');
+      const uid = token ? store.sessions[token] : null;
+      const acc = uid ? store.accounts[uid] : null;
+      if (!acc) {
+        send(ws, { t: 'authFail' });
+        return;
+      }
+      if (peer._presenceUid && peer._presenceUid !== acc.uid) untrackPresence(peer);
+      peer.uid = acc.uid;
+      peer.accName = acc.name;
+      peer._presenceUid = acc.uid;
+      trackPresence(peer);
+      send(ws, { t: 'authOk', uid: acc.uid, name: acc.name });
+      return;
+    }
     case 'ping': {
       if (typeof msg.rtt === 'number' && Number.isFinite(msg.rtt)) {
         const clamped = Math.round(Math.min(999, Math.max(0, msg.rtt)));
@@ -1240,6 +1473,7 @@ function handleMessage(peer, msg) {
       peer.teamPref = 'auto';
       peer.team = null;
       peer.ready = true;
+      peer.spectator = false;
       const code = newCode();
       const cfg = msg.config && typeof msg.config === 'object' ? msg.config : {};
       const mode = Object.prototype.hasOwnProperty.call(MODE_INFO, cfg.mode) ? cfg.mode : 'relay';
@@ -1281,8 +1515,12 @@ function handleMessage(peer, msg) {
         send(ws, { t: 'error', msg: 'ROOM NOT FOUND — ルームコードを確認してください', code: 'NO_ROOM' });
         return;
       }
-      const brDropIn = room.state === 'playing' && room.config.mode === 'battleroyale';
-      if (room.state !== 'lobby' && !brDropIn) {
+      const playing = room.state === 'playing';
+      const brDropIn = playing && room.config.mode === 'battleroyale';
+      // Matches in progress can still be joined: BATTLE ROYALE drops the guest
+      // into the live battle, every other mode parks them as a spectator who
+      // automatically becomes a lobby member when the match ends (rematch).
+      if (!playing && room.state !== 'lobby') {
         send(ws, { t: 'error', msg: 'MATCH IN PROGRESS — 試合開始後は参加できません', code: 'IN_PROGRESS' });
         return;
       }
@@ -1291,9 +1529,20 @@ function handleMessage(peer, msg) {
         return;
       }
       const cap = capacityFor(room.config.mode, room);
-      if (room.members.length >= cap) {
-        send(ws, { t: 'error', msg: `ROOM FULL — ${room.config.mode.toUpperCase()} は ${cap} 人まで`, code: 'FULL' });
-        return;
+      const joiningSpectator = playing && !brDropIn;
+      if (joiningSpectator) {
+        // Watchers take no seat — they only need the room to stay reasonable.
+        if (room.members.length >= 33) {
+          send(ws, { t: 'error', msg: 'ROOM FULL — 観戦者が上限に達しました', code: 'FULL' });
+          return;
+        }
+      } else {
+        // Player seats: spectators don't consume capacity.
+        const seated = room.members.reduce((n, m) => n + (m.spectator ? 0 : 1), 0);
+        if (seated >= cap) {
+          send(ws, { t: 'error', msg: `ROOM FULL — ${room.config.mode.toUpperCase()} は ${cap} 人まで`, code: 'FULL' });
+          return;
+        }
       }
       detachPeer(peer, { notify: false });
       peer.name = sanitizeName(msg.name, 'GUEST');
@@ -1303,8 +1552,17 @@ function handleMessage(peer, msg) {
       peer.ready = false;
       room.members.push(peer);
       peer.room = room;
+      peer.spectator = playing && !brDropIn;
       assignTeams(room);
-      send(ws, { t: 'joined', code, you: peer.id, host: false, room: roomView(room) });
+      send(ws, { t: 'joined', code, you: peer.id, host: false, room: roomView(room), watch: peer.spectator || undefined });
+      if (peer.spectator) {
+        // Mid-match join (non-BR): wait in the room; the rematch transition
+        // flips everyone back to lobby members automatically.
+        broadcastRoom(room);
+        sendSystemChat(room, `${peer.name} is watching — joins the lobby when the match ends`);
+        log(`${peer.name} watching room ${code} mid-match`);
+        return;
+      }
       if (brDropIn) {
         // BATTLE ROYALE drop-in: hand the guest the live match config + full seat
         // list, and tell the host to spawn their avatar mid-match.
@@ -1463,7 +1721,25 @@ function handleMessage(peer, msg) {
       room.seats = null;
       room.startConfig = null;
       if (room.config.mode === 'battleroyale') room.lobbyEndsAt = Date.now() + BATTLE_ROYALE_LOBBY_MS;
-      for (const m of room.members) m.ready = m.id === room.hostId;
+      // Watchers became lobby members — if players + watchers exceed the mode
+      // capacity, the latest watchers sit this match out (they can re-watch).
+      const cap = capacityFor(room.config.mode, room);
+      let excess = room.members.length - cap;
+      if (excess > 0) {
+        const drop = room.members.filter((m) => m.spectator).slice(-excess);
+        for (const m of drop) {
+          detachPeer(m, { notify: false });
+          sendToPeer(m, { t: 'error', msg: 'ROOM FULL — 次の試合のシートがないため観戦を終了しました', code: 'FULL' });
+          sendToPeer(m, { t: 'left' });
+          log(`room ${room.code}: ${m.name} released (no seat for next match)`);
+        }
+        excess = room.members.length - cap;
+      }
+      // Mid-match watchers become regular lobby members for the next match.
+      for (const m of room.members) {
+        m.ready = m.id === room.hostId;
+        m.spectator = false;
+      }
       assignTeams(room);
       broadcastRoom(room);
       sendSystemChat(room, 'Returned to lobby — ready up for rematch!');
@@ -1473,6 +1749,9 @@ function handleMessage(peer, msg) {
     case 'relay': {
       const room = peer.room;
       if (!room) return;
+      // Spectators (mid-match joiners waiting for the lobby) neither send nor
+      // receive gameplay traffic — chat and room messages still work.
+      if (peer.spectator) return;
       const data = msg.data;
       if (data == null) return;
       // __bytes covers the whole frame (envelope + payload) — a few dozen
@@ -1492,7 +1771,7 @@ function handleMessage(peer, msg) {
         if (target === 'guests' && !isHost) return;
         const payload = JSON.stringify({ t: 'relay', from: peer.id, data });
         for (const m of room.members) {
-          if (m === peer) continue;
+          if (m === peer || m.spectator) continue;
           if (target === 'guests' && m.id === room.hostId) continue;
           sendStr(m.ws, payload);
         }
@@ -1500,7 +1779,7 @@ function handleMessage(peer, msg) {
       }
       if (typeof target === 'string') {
         const dest = room.members.find((m) => m.id === target);
-        if (dest && dest !== peer) sendToPeer(dest, { t: 'relay', from: peer.id, data });
+        if (dest && dest !== peer && !dest.spectator) sendToPeer(dest, { t: 'relay', from: peer.id, data });
       }
       return;
     }

@@ -39,6 +39,47 @@ export interface AdminFeedbackItem extends FeedbackItem {
   adoptedAt: number | null;
 }
 
+// ---- friends ---------------------------------------------------------------
+
+export type FriendRelStatus = 'friend' | 'pending_out' | 'pending_in' | 'none' | 'self';
+
+export interface FriendPresence {
+  online: boolean;
+  name: string | null;
+  roomCode: string | null;
+  roomState: 'lobby' | 'playing' | null;
+  roomMode: string | null;
+}
+
+export interface FriendEntry extends FriendPresence {
+  uid: string;
+  name: string;
+  since: number | null;
+}
+
+export interface FriendRequest {
+  uid: string;
+  name: string;
+  ts: number | null;
+}
+
+export interface RecentOpponent extends FriendRequest {
+  status: FriendRelStatus;
+}
+
+export interface FriendsData {
+  friends: FriendEntry[];
+  requests: FriendRequest[];
+  outgoing: FriendRequest[];
+  recent: RecentOpponent[];
+}
+
+export interface FriendSearchResult extends FriendPresence {
+  uid: string;
+  name: string;
+  status: FriendRelStatus;
+}
+
 const TOKEN_KEY = 'mb_account_token';
 
 export class AccountApi {
@@ -268,6 +309,43 @@ export class AccountApi {
       body: JSON.stringify({ id }),
     });
     return r.reward;
+  }
+
+  // ---- friends ---------------------------------------------------------------
+
+  async friends(): Promise<FriendsData> {
+    const r = await this.req<FriendsData>('/api/friends');
+    return r;
+  }
+
+  async friendSearch(q: string): Promise<FriendSearchResult[]> {
+    const r = await this.req<{ results: FriendSearchResult[] }>(`/api/friends/search?q=${encodeURIComponent(q)}`);
+    return r.results;
+  }
+
+  /** Send a friend request. Resolves `true` when the target had already sent
+   *  us one — the server auto-accepts mutual requests. */
+  async friendRequest(uid: string): Promise<boolean> {
+    const r = await this.req<{ friends: boolean }>('/api/friends/request', {
+      method: 'POST',
+      body: JSON.stringify({ uid }),
+    });
+    return r.friends === true;
+  }
+
+  async friendRespond(uid: string, accept: boolean): Promise<boolean> {
+    const r = await this.req<{ friends: boolean }>('/api/friends/respond', {
+      method: 'POST',
+      body: JSON.stringify({ uid, accept }),
+    });
+    return r.friends === true;
+  }
+
+  async friendRemove(uid: string): Promise<void> {
+    await this.req('/api/friends/remove', {
+      method: 'POST',
+      body: JSON.stringify({ uid }),
+    });
   }
 
   // ---- developer console (ADMIN_TOKEN) --------------------------------------

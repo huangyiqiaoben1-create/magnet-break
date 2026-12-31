@@ -542,6 +542,14 @@ export class Game implements UIActions {
       onRelay: (data, from) => {
         this.ui.handleOnlineRelay(data, from);
       },
+      onFriendEvent: (kind, from) => {
+        if (kind === 'request') {
+          toast(this.uiRoot, `${from.name} からフレンド申請が届きました — メニューの FRIENDS で確認`, 'info');
+        } else if (kind === 'accepted') {
+          toast(this.uiRoot, `${from.name} とフレンドになりました`, 'good');
+        }
+        this.ui.refreshFriends();
+      },
       onError: (msg) => {
         this.ui.onlineState.error = msg;
         toast(this.uiRoot, msg, 'warn');

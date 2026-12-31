@@ -109,6 +109,8 @@ export interface OnlineMemberView {
   teamPref: 'auto' | 0 | 1;
   /** Effective team assigned by the server (null when the room is over capacity). */
   team: Team | null;
+  /** Mid-match joiner waiting for the post-match lobby (not playing this match). */
+  watching?: boolean;
   loadout: NetLoadout;
 }
 

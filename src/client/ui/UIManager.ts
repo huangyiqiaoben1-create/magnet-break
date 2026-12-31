@@ -44,7 +44,7 @@ import { WildsDiorama } from './WildsDiorama';
 import { StagePreviews } from './StagePreview';
 import { achievementStore } from '../story/AchievementStore';
 import { ACHIEVEMENTS, achievementName, achievementDesc, achievementProgress, achievementUnlocked, type AchievementCtx } from '../../shared/achievements';
-import { accountApi, AccountApi, type FeedbackItem } from '../net/Account';
+import { accountApi, AccountApi, type FeedbackItem, type FriendsData, type FriendEntry, type FriendRequest, type FriendSearchResult, type FriendRelStatus, type RecentOpponent } from '../net/Account';
 
 export interface UIActions {
   audio: AudioManager;
@@ -111,7 +111,7 @@ export interface UIActions {
   progression?: ProgressionStore;
 }
 
-export type MenuScreen = 'none' | 'title' | 'play' | 'mode' | 'loadout' | 'collection' | 'settings' | 'help' | 'online' | 'pause' | 'results' | 'story' | 'stagesel' | 'crew' | 'dossier' | 'achievements' | 'wildshift' | 'account' | 'feedback' | 'shop';
+export type MenuScreen = 'none' | 'title' | 'play' | 'mode' | 'loadout' | 'collection' | 'settings' | 'help' | 'online' | 'pause' | 'results' | 'story' | 'stagesel' | 'crew' | 'dossier' | 'achievements' | 'wildshift' | 'account' | 'feedback' | 'shop' | 'friends';
 export type ReturnTo = 'title' | 'pause';
 
 export interface PanelCtx {
@@ -148,6 +148,7 @@ export class UIManager {
   };
   private onlineReturnFromLoadout = false;
   private onlineLobby: OnlineLobbyView | null = null;
+  private friendsTimer: number | null = null;
   private saveWarnedAt = 0;
 
   private tipTimer = 0;
@@ -329,6 +330,7 @@ export class UIManager {
         break;
       case 'play':
       case 'collection':
+      case 'friends':
         this.show('title');
         break;
       case 'mode':
@@ -354,6 +356,7 @@ export class UIManager {
   }
 
   hide(): void {
+    this.clearFriendsTimer();
     if (this.screen === 'online') {
       this.saveLobby();
       this.onlineLobby?.dispose();
@@ -389,7 +392,7 @@ export class UIManager {
     if (screen !== 'title' && screen !== 'mode' && screen !== 'loadout' && screen !== 'collection') {
       // keep returnTo from the previous screen only for settings/help/online
     }
-    if (screen === 'settings' || screen === 'help' || screen === 'online') {
+    if (screen === 'settings' || screen === 'help' || screen === 'online' || screen === 'friends') {
       if (this.screen === 'title' || this.screen === 'play' || this.screen === 'mode' || this.screen === 'loadout' || this.screen === 'collection') {
         this.returnTo = 'title';
       } else if (this.screen === 'pause') {
@@ -411,6 +414,7 @@ export class UIManager {
       this.storyHero?.stop();
       this.storyHero = null;
     }
+    this.clearFriendsTimer();
     clear(this.layer);
     this.titleScreen = null;
     switch (screen) {
@@ -474,6 +478,9 @@ export class UIManager {
       case 'feedback':
         this.layer.appendChild(this.buildFeedback());
         break;
+      case 'friends':
+        this.layer.appendChild(this.buildFriends());
+        break;
       case 'shop':
         this.layer.appendChild(renderMagnetShop(this.ctx()));
         break;
@@ -490,6 +497,12 @@ export class UIManager {
   /** Forward an unhandled lobby relay payload (mode/stage vote) to the lobby view. */
   handleOnlineRelay(data: Record<string, unknown>, from: string): void {
     this.onlineLobby?.handleVoteRelay(data, from);
+  }
+
+  /** Rebuild the friends screen if visible (friend events / presence refresh). */
+  refreshFriends(): void {
+    if (this.screen !== 'friends') return;
+    this.show('friends');
   }
 
   /** Pre-fill a room code from an invite URL (?room=XXXX). */
@@ -578,6 +591,7 @@ export class UIManager {
       this.btn(this.uiT('nav.loadout'), 'btn-secondary', () => this.show('loadout'), 'ASSAULT / TACTICAL / ABILITY'),
       this.btn(this.uiT('nav.operator'), 'btn-ghost', () => this.show('collection'), 'カスタマイズ・実績・統計'),
       this.btn('ACCOUNT', 'btn-ghost', () => this.show('account'), 'メール連携・クラウドセーブ・特典'),
+      this.btn('FRIENDS', 'btn-ghost', () => this.show('friends'), 'フレンド — オンライン状況・ルーム参加'),
       this.btn('FEEDBACK', 'btn-ghost', () => this.show('feedback'), 'ご意見・ご要望——採用で報酬'),
       this.btn(this.uiT('nav.settings'), 'btn-ghost', () => this.show('settings'), '設定'),
       this.btn(this.uiT('nav.help'), 'btn-ghost', () => this.show('help'), '遊び方'),
@@ -2279,6 +2293,7 @@ export class UIManager {
             const password = (wrap.querySelector('#acc-pass') as HTMLInputElement).value;
             void accountApi.login(email, password)
               .then(async () => {
+                a.net.authAccount();
                 // Auto-merge: newer of local/cloud save wins. Cloud restore
                 // needs a reload to take effect.
                 const sync = await accountApi.autoSyncSave().catch(() => 'none' as const);
@@ -2298,6 +2313,7 @@ export class UIManager {
             const name = (wrap.querySelector('#acc-name') as HTMLInputElement).value.trim();
             void accountApi.register(email, password, name || a.profile.data.name || 'PILOT')
               .then(async () => {
+                a.net.authAccount();
                 await accountApi.autoSyncSave().catch(() => 'none' as const);
                 toast(this.root, ja ? '登録完了！特典を受け取りました' : 'Registered — perk granted!', 'good');
                 this.show('account');
@@ -2381,6 +2397,210 @@ export class UIManager {
         }),
       ));
     }
+
+    screen.append(header, wrap);
+    return screen;
+  }
+
+  // =========================================================================
+  // FRIENDS — requests, recent opponents, presence, join-friend rooms
+  // =========================================================================
+
+  private clearFriendsTimer(): void {
+    if (this.friendsTimer != null) {
+      window.clearInterval(this.friendsTimer);
+      this.friendsTimer = null;
+    }
+  }
+
+  private buildFriends(): HTMLElement {
+    const a = this.actions;
+    const ja = a.settings.data.language === 'ja';
+    const acc = accountApi.account;
+    const screen = el('div', { class: 'screen screen-friends' });
+    const header = el(
+      'div',
+      { class: 'panel-head' },
+      this.btn(this.uiT('nav.back'), 'btn-ghost btn-sm', () => this.show('title')),
+      el('div', { class: 'panel-title' },
+        el('h2', {}, ja ? 'フレンド' : 'FRIENDS'),
+        el('span', {}, ja ? 'オンライン状況・ルーム参加・申請管理' : 'PRESENCE · JOIN ROOMS · REQUESTS'),
+      ),
+      el('div', { class: 'panel-head-right' },
+        el('span', { class: `chip ${acc ? 'chip-cyan' : ''}` }, acc ? (ja ? '連携済み' : 'LINKED') : (ja ? '未連携' : 'GUEST')),
+      ),
+    );
+    const wrap = el('div', { class: 'friends-wrap' });
+
+    if (!acc) {
+      wrap.appendChild(el('div', { class: 'account-card' },
+        el('div', { class: 'dash-card-label' }, ja ? 'アカウント連携が必要です' : 'ACCOUNT LINK REQUIRED'),
+        el('p', { class: 'account-note' },
+          ja
+            ? 'フレンド機能を使うにはメールアドレス連携が必要です。'
+            : 'Link your email account to use the friends system.'),
+        this.btn(ja ? 'アカウント連携へ' : 'LINK ACCOUNT', 'btn-primary btn-wide', () => this.show('account')),
+      ));
+      screen.append(header, wrap);
+      return screen;
+    }
+
+    const body = el('div', { class: 'friends-body' });
+    wrap.appendChild(body);
+
+    const statusChip = (online: boolean, roomCode: string | null, roomState: string | null): HTMLElement => {
+      if (!online) return el('span', { class: 'chip' }, ja ? 'オフライン' : 'OFFLINE');
+      if (roomCode && roomState === 'playing') return el('span', { class: 'chip chip-warn' }, `${ja ? '試合中' : 'IN MATCH'} · ${roomCode}`);
+      if (roomCode) return el('span', { class: 'chip chip-cyan' }, `${ja ? 'ルーム' : 'IN ROOM'} ${roomCode}`);
+      return el('span', { class: 'chip chip-good' }, ja ? 'オンライン' : 'ONLINE');
+    };
+
+    const relChip = (status: FriendRelStatus): HTMLElement | null => {
+      switch (status) {
+        case 'friend': return el('span', { class: 'chip chip-good' }, 'FRIEND');
+        case 'pending_out': return el('span', { class: 'chip' }, ja ? '申請中' : 'SENT');
+        case 'pending_in': return el('span', { class: 'chip chip-cyan' }, ja ? '申請あり' : 'REQUEST');
+        default: return null;
+      }
+    };
+
+    const addBtn = (uid: string, status: FriendRelStatus, onDone: () => void): HTMLElement | null => {
+      if (status === 'friend') return relChip(status);
+      if (status === 'self') return el('span', { class: 'chip' }, ja ? '自分' : 'YOU');
+      if (status === 'pending_out') return relChip(status);
+      if (status === 'pending_in') {
+        return el('span', { class: 'friend-actions' },
+          this.btn(ja ? '承認' : 'ACCEPT', 'btn-secondary btn-xs', () => {
+            void accountApi.friendRespond(uid, true).then(onDone).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+          }),
+          this.btn(ja ? '拒否' : 'DECLINE', 'btn-ghost btn-xs', () => {
+            void accountApi.friendRespond(uid, false).then(onDone).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+          }),
+        );
+      }
+      return this.btn(ja ? '追加' : 'ADD', 'btn-secondary btn-xs', () => {
+        void accountApi.friendRequest(uid).then((becameFriends) => {
+          toast(this.root, becameFriends ? (ja ? 'フレンドになりました！' : 'Now friends!') : (ja ? 'フレンド申請を送りました' : 'Friend request sent'), becameFriends ? 'good' : 'info');
+          onDone();
+        }).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+      });
+    };
+
+    const personRow = (name: string, chip: HTMLElement, actions: (HTMLElement | null)[]): HTMLElement =>
+      el('div', { class: 'friend-row' },
+        el('div', { class: 'friend-who' }, el('b', {}, name), chip),
+        el('div', { class: 'friend-actions' }, ...actions.filter((n): n is HTMLElement => !!n)),
+      );
+
+    const joinRoom = (code: string | null | undefined): void => {
+      if (!code) return;
+      const net = a.net;
+      const go = (): void => {
+        net.joinRoom(code, a.onlineName(), a.onlineLoadout());
+        this.show('online');
+      };
+      if (net.connected) go();
+      else void net.connect().then(go).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+    };
+
+    const card = (label: string, children: (HTMLElement | null)[]): HTMLElement =>
+      el('div', { class: 'account-card' },
+        el('div', { class: 'dash-card-label' }, label),
+        ...children.filter((n): n is HTMLElement => !!n),
+      );
+
+    const render = (data: FriendsData): void => {
+      const nodes: (HTMLElement | null)[] = [];
+
+      // ---- incoming requests ----
+      if (data.requests.length > 0) {
+        nodes.push(card(`${ja ? 'フレンド申請' : 'FRIEND REQUESTS'} (${data.requests.length})`,
+          data.requests.map((r: FriendRequest) => personRow(r.name, el('span', { class: 'chip chip-cyan' }, ja ? '申請あり' : 'REQUEST'), [
+            this.btn(ja ? '承認' : 'ACCEPT', 'btn-secondary btn-xs', () => {
+              void accountApi.friendRespond(r.uid, true).then(() => { toast(this.root, ja ? `${r.name} とフレンドになりました` : `Now friends with ${r.name}`, 'good'); load(); }).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+            }),
+            this.btn(ja ? '拒否' : 'DECLINE', 'btn-ghost btn-xs', () => {
+              void accountApi.friendRespond(r.uid, false).then(load).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+            }),
+          ])),
+        ));
+      }
+
+      // ---- friends ----
+      nodes.push(card(`${ja ? 'フレンド' : 'FRIENDS'} (${data.friends.length})`,
+        data.friends.length
+          ? data.friends.map((f: FriendEntry) => personRow(f.name, statusChip(f.online, f.roomCode, f.roomState), [
+              f.roomCode ? this.btn(
+                f.roomState === 'playing' ? (ja ? '試合後に参加' : 'JOIN AFTER MATCH') : (ja ? 'ルームに参加' : 'JOIN ROOM'),
+                'btn-primary btn-xs',
+                () => joinRoom(f.roomCode),
+              ) : null,
+              this.btn(ja ? '解除' : 'REMOVE', 'btn-ghost btn-xs', () => {
+                if (!window.confirm(ja ? `${f.name} をフレンドから外しますか？` : `Remove ${f.name} from friends?`)) return;
+                void accountApi.friendRemove(f.uid).then(load).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+              }),
+            ]))
+          : [el('p', { class: 'account-note' }, ja ? 'まだフレンドがいません。下の「最近の対戦相手」や検索から追加しましょう。' : 'No friends yet — add recent opponents or search below.')],
+      ));
+
+      // ---- recent opponents ----
+      nodes.push(card(ja ? '最近の対戦相手' : 'RECENT OPPONENTS',
+        data.recent.length
+          ? data.recent.map((r: RecentOpponent) => personRow(r.name, relChip(r.status) ?? el('span', { class: 'chip' }, ja ? '対戦済み' : 'MET'), [
+              addBtn(r.uid, r.status, load),
+            ]))
+          : [el('p', { class: 'account-note' }, ja ? 'オンライン対戦をすると、ここに対戦相手が表示されます。' : 'Online opponents will appear here after battles.')],
+      ));
+
+      // ---- search ----
+      const searchInput = el('input', { class: 'ui-input', type: 'text', placeholder: ja ? 'パイロット名で検索…' : 'Search pilot name…', id: 'fr-search' }) as HTMLInputElement;
+      const searchOut = el('div', { class: 'friends-search-out' });
+      const doSearch = (): void => {
+        const q = searchInput.value.trim();
+        if (q.length < 2) { searchOut.replaceChildren(el('p', { class: 'account-note' }, ja ? '2文字以上で検索' : 'Type 2+ characters')); return; }
+        void accountApi.friendSearch(q).then((results: FriendSearchResult[]) => {
+          searchOut.replaceChildren(
+            results.length
+              ? el('div', {}, ...results.map((r) => personRow(r.name, statusChip(r.online, r.roomCode, r.roomState), [addBtn(r.uid, r.status, load)])))
+              : el('p', { class: 'account-note' }, ja ? '見つかりませんでした' : 'No pilots found'),
+          );
+        }).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+      };
+      nodes.push(card(ja ? 'パイロット検索' : 'PILOT SEARCH', [
+        el('div', { class: 'friend-search-row' },
+          searchInput,
+          this.btn(ja ? '検索' : 'SEARCH', 'btn-secondary btn-sm', doSearch),
+        ),
+        searchOut,
+      ]));
+
+      // ---- outgoing pending ----
+      if (data.outgoing.length > 0) {
+        nodes.push(card(ja ? '送信済みの申請' : 'PENDING SENT',
+          data.outgoing.map((r: FriendRequest) => personRow(r.name, el('span', { class: 'chip' }, ja ? '申請中' : 'SENT'), [
+            this.btn(ja ? '取消' : 'CANCEL', 'btn-ghost btn-xs', () => {
+              void accountApi.friendRemove(r.uid).then(load).catch((e) => toast(this.root, String(e?.message || e), 'warn'));
+            }),
+          ])),
+        ));
+      }
+
+      body.replaceChildren(...nodes.filter((n): n is HTMLElement => !!n));
+    };
+
+    const load = (): void => {
+      body.replaceChildren(el('p', { class: 'account-note' }, ja ? '読み込み中…' : 'Loading…'));
+      void accountApi.friends()
+        .then(render)
+        .catch((e) => {
+          body.replaceChildren(el('p', { class: 'account-note' }, `${ja ? '取得失敗' : 'Failed to load'}: ${String(e?.message || e)}`));
+        });
+    };
+    load();
+    // Presence changes while the screen is open — refresh periodically.
+    this.friendsTimer = window.setInterval(() => {
+      if (this.screen === 'friends' && document.visibilityState !== 'hidden') load();
+    }, 20000);
 
     screen.append(header, wrap);
     return screen;

@@ -17,6 +17,7 @@ import type {
 } from '../../shared/net';
 import { defaultOnlineServerUrl, quantizeSnapshot, sanitizeRoomCode } from '../../shared/net';
 import { saveSystem } from '../core/SaveSystem';
+import { accountApi } from './Account';
 
 export type NetConnState = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -41,6 +42,8 @@ export interface NetCallbacks {
   /** Lobby-only relay payloads the client doesn't specifically handle
    *  (mode/stage vote: `mvote` / `mvotePick`). */
   onRelay?(data: Record<string, unknown>, from: string): void;
+  /** Server-pushed account event (friend request / accepted). */
+  onFriendEvent?(kind: string, from: { uid: string; name: string }): void;
 }
 
 export class NetClient {
@@ -56,6 +59,10 @@ export class NetClient {
   state: NetConnState = 'disconnected';
   peerId: string | null = null;
   room: OnlineRoomView | null = null;
+  /** True after joining a room mid-match: waiting for the post-match lobby. */
+  spectating = false;
+  /** Account uid bound via the `auth` message (null when logged out). */
+  authUid: string | null = null;
   publicRooms: OnlinePublicRoom[] = [];
   chatLog: OnlineChatMsg[] = [];
   pingMs = 0;
@@ -160,6 +167,8 @@ export class NetClient {
           this.reconnectAttempts = 0;
           this.setState('connected');
           this.cb.onHello?.(msg.id);
+          // Bind the session to the logged-in account (friends / presence).
+          if (accountApi.token) this.sendRaw({ t: 'auth', token: accountApi.token });
           this.sendRaw({ t: 'ping', ts: performance.now() });
           this.listRooms();
           if (!settled) {
@@ -217,6 +226,8 @@ export class NetClient {
     const ws = this.ws;
     this.ws = null;
     this.room = null;
+    this.spectating = false;
+    this.authUid = null;
     this.peerId = null;
     this.pingMs = 0;
     if (ws) {
@@ -272,6 +283,7 @@ export class NetClient {
         const room = msg.room as OnlineRoomView | undefined;
         if (typeof msg.you === 'string') this.peerId = msg.you;
         this.chatLog = [];
+        this.spectating = msg.watch === true;
         if (room) {
           this.room = room;
           this.cb.onRoom?.(room);
@@ -281,8 +293,28 @@ export class NetClient {
       case 'room': {
         const room = msg.room as OnlineRoomView | undefined;
         if (room) {
+          // Back in the lobby (rematch / next match cycle) — stop spectating.
+          if (room.state === 'lobby') this.spectating = false;
           this.room = room;
           this.cb.onRoom?.(room);
+        }
+        return;
+      }
+      case 'authOk': {
+        this.authUid = typeof msg.uid === 'string' ? msg.uid : null;
+        return;
+      }
+      case 'authFail': {
+        this.authUid = null;
+        return;
+      }
+      case 'friendEvent': {
+        const from = msg.from as { uid?: string; name?: string } | undefined;
+        if (from && typeof from.uid === 'string') {
+          this.cb.onFriendEvent?.(typeof msg.kind === 'string' ? msg.kind : 'request', {
+            uid: from.uid,
+            name: typeof from.name === 'string' ? from.name : 'PILOT',
+          });
         }
         return;
       }
@@ -294,12 +326,14 @@ export class NetClient {
       }
       case 'left': {
         this.room = null;
+        this.spectating = false;
         this.chatLog = [];
         this.cb.onLeft?.();
         return;
       }
       case 'closed': {
         this.room = null;
+        this.spectating = false;
         this.chatLog = [];
         const reason = typeof msg.reason === 'string' ? msg.reason : 'CLOSED';
         this.cb.onClosed?.(reason);
@@ -317,6 +351,7 @@ export class NetClient {
       case 'start': {
         const start = msg as unknown as OnlineStartMsg & { you: string };
         if (typeof start.you === 'string') this.peerId = start.you;
+        this.spectating = false;
         if (this.room) this.room.state = 'playing';
         this.cb.onStart?.(start);
         return;
@@ -361,6 +396,12 @@ export class NetClient {
     } catch {
       /* socket closing */
     }
+  }
+
+  /** (Re)bind this connection to the logged-in account — call after login
+   *  while already connected, or the next reconnect sends it automatically. */
+  authAccount(): void {
+    if (accountApi.token) this.sendRaw({ t: 'auth', token: accountApi.token });
   }
 
   // ---- lobby & room commands ----------------------------------------------

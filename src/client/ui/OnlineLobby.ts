@@ -1417,6 +1417,8 @@ export class OnlineLobbyView {
     const me = room.members.find((m) => m.id === net.peerId) ?? null;
     const isBR = room.config.mode === 'battleroyale';
     const isCity = room.config.mode === 'city';
+    // Mid-match joiner waiting for the post-match lobby (server marks us via `watch`).
+    const watching = net.spectating === true;
 
     // BATTLE ROYALE preset: host auto-switches a fresh room into BR mode once
     if (isHost && this.state.presetMode === 'battleroyale' && !isBR && room.state === 'lobby') {
@@ -1495,8 +1497,8 @@ export class OnlineLobbyView {
       row.loadout.textContent = `${WEAPONS[m.loadout.weapon]?.name ?? m.loadout.weapon} · ${ABILITIES[m.loadout.ability]?.name ?? m.loadout.ability}`;
       row.ping.textContent = m.ping != null ? `${m.ping}ms` : '—';
       const ready = m.isHost || m.ready;
-      row.state.className = `ol-badge ${ready ? 'ready' : 'wait'}`;
-      row.state.textContent = m.isHost ? 'HOST' : m.ready ? 'READY' : 'WAIT';
+      row.state.className = `ol-badge ${m.watching ? 'wait' : ready ? 'ready' : 'wait'}`;
+      row.state.textContent = m.watching ? 'WATCH' : m.isHost ? 'HOST' : m.ready ? 'READY' : 'WAIT';
       // appendChild moves existing nodes → keeps DOM identity while ordering
       refs.memberList.appendChild(row.root);
       seen.add(m.id);
@@ -1630,7 +1632,12 @@ export class OnlineLobbyView {
 
     // start / ready
     const waiting = !isBR && fill === false && room.members.length < 2;
-    if (isHost) {
+    if (watching) {
+      refs.actionBtn.className = 'btn ui-interactive btn-xl btn-wide btn-ghost';
+      refs.actionBtn.textContent = 'MATCH IN PROGRESS';
+      refs.actionBtn.disabled = true;
+      refs.actionHint.textContent = '試合終了後にロビーへ自動参加します — READY UP で次の試合に参加できます。';
+    } else if (isHost) {
       refs.actionBtn.className = 'btn ui-interactive btn-primary btn-xl btn-wide';
       refs.actionBtn.textContent = waiting ? 'WAITING FOR OPPONENT…' : 'START ONLINE MATCH';
       refs.actionBtn.disabled = !!room.error || waiting;
