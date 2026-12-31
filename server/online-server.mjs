@@ -1278,14 +1278,27 @@ function detachPeer(peer, opts = { notify: true }) {
   }
   if (room.state === 'playing') {
     if (peer.id === room.hostId) {
-      for (const m of room.members.slice()) {
-        m.room = null;
-        sendToPeer(m, { t: 'closed', reason: 'HOST_LEFT' });
+      // The host's browser ran the simulation, so the match dies with them —
+      // but the ROOM survives: migrate host and return everyone (players and
+      // watchers) to the lobby for a rematch instead of dissolving.
+      // Prefer a real player as the new host — watchers were only spectating.
+      const nextHost = room.members.find((m) => !m.spectator) ?? room.members[0];
+      room.hostId = nextHost.id;
+      room.state = 'lobby';
+      room.seats = null;
+      room.startConfig = null;
+      if (room.config.mode === 'battleroyale') room.lobbyEndsAt = Date.now() + BATTLE_ROYALE_LOBBY_MS;
+      for (const m of room.members) {
+        m.ready = m.id === room.hostId;
+        m.spectator = false;
       }
-      room.members.length = 0;
-      rooms.delete(room.code);
-      log(`room ${room.code} closed (host left mid-match)`);
-    } else {
+      assignTeams(room);
+      broadcastRoom(room);
+      sendSystemChat(room, `${nextHost.name} is now HOST — ready up for a rematch!`);
+      log(`room ${room.code}: host left mid-match, migrated to ${room.hostId} (back to lobby)`);
+      return;
+    }
+    {
       if (!peer.spectator) {
         const host = room.members.find((m) => m.id === room.hostId);
         if (host && opts.notify !== false) {
@@ -1557,8 +1570,14 @@ function handleMessage(peer, msg) {
       send(ws, { t: 'joined', code, you: peer.id, host: false, room: roomView(room), watch: peer.spectator || undefined });
       if (peer.spectator) {
         // Mid-match join (non-BR): wait in the room; the rematch transition
-        // flips everyone back to lobby members automatically.
+        // flips everyone back to lobby members automatically. The live match
+        // config + seats let the client render a spectate view right away.
         broadcastRoom(room);
+        send(ws, {
+          t: 'spectate',
+          config: room.startConfig,
+          seats: room.seats,
+        });
         sendSystemChat(room, `${peer.name} is watching — joins the lobby when the match ends`);
         log(`${peer.name} watching room ${code} mid-match`);
         return;
@@ -1771,7 +1790,9 @@ function handleMessage(peer, msg) {
         if (target === 'guests' && !isHost) return;
         const payload = JSON.stringify({ t: 'relay', from: peer.id, data });
         for (const m of room.members) {
-          if (m === peer || m.spectator) continue;
+          // Spectators RECEIVE relays (snapshots feed the spectate camera) —
+          // they just can't send gameplay traffic (blocked above).
+          if (m === peer) continue;
           if (target === 'guests' && m.id === room.hostId) continue;
           sendStr(m.ws, payload);
         }
@@ -1779,7 +1800,7 @@ function handleMessage(peer, msg) {
       }
       if (typeof target === 'string') {
         const dest = room.members.find((m) => m.id === target);
-        if (dest && dest !== peer && !dest.spectator) sendToPeer(dest, { t: 'relay', from: peer.id, data });
+        if (dest && dest !== peer) sendToPeer(dest, { t: 'relay', from: peer.id, data });
       }
       return;
     }

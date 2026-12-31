@@ -505,6 +505,9 @@ export class Game implements UIActions {
       onStart: (start) => {
         this.startOnlineMatch(start);
       },
+      onSpectate: (start) => {
+        this.startSpectateMatch(start);
+      },
       onSnapshot: (snap) => {
         this.remoteMatch?.applySnapshot(snap);
       },
@@ -1094,6 +1097,68 @@ export class Game implements UIActions {
       this.touch?.setVisible(false);
       this.input.requestLock();
     }
+  }
+
+  /** Mid-match room join: watch the live battle through a RemoteMatch in
+   *  spectate mode (orbit camera, no inputs, no stat rewards). */
+  private startSpectateMatch(start: OnlineStartMsg & { you: string }): void {
+    if (this.mode === 'match' || this.mode === 'results') return; // already watching/playing
+    if (!this.audioStarted) this.unlockAudio();
+    else this.audio.resume();
+    this.destroyMatch();
+    this.onlineRole = 'guest';
+    this.ui.hide();
+    const rm = new RemoteMatch({
+      physics: this.physics,
+      audio: this.audio,
+      input: this.input,
+      settings: this.settings.data,
+      profile: this.profile,
+      camera: this.camera,
+      myKey: '',
+      start,
+      sendInput: () => { /* spectators send nothing — the server drops it anyway */ },
+      onFinished: () => this.leaveSpectate(),
+      requestPause: () => this.pause(),
+      getPing: () => this.net.pingMs,
+      spectate: true,
+    });
+    this.remoteMatch = rm;
+    this.mode = 'match';
+    this.renderer.setScene(rm.scene);
+    this.renderer.applySettings(this.settings.data);
+    rm.effects.setViewport(window.innerHeight, this.settings.data.fov);
+    this.hud.setVisible(true);
+    this.input.setEnabled(true);
+    this.input.settings = this.settings.data;
+    if (this.touchActive) {
+      if (!this.touch) this.touch = new TouchControls(this.uiRoot, this.input, this.settings.data);
+      this.touch.applySettings(this.settings.data);
+      this.touch.setVisible(true); // look-drag stays live; combat buttons are inert
+      this.touch.setModeButtons([]);
+      if (this.settings.data.gyroEnabled) this.input.enableGyro();
+    } else {
+      this.touch?.setVisible(false);
+    }
+    const mapIdx = Math.max(0, MAP_ORDER.indexOf(start.config.map as MapId));
+    this.audio.startMusic(mapIdx + 1);
+    document.body.classList.add('in-match');
+    this.fpsAccum = 0;
+    rm.paused = false;
+  }
+
+  /** Spectate ended (match finished or room returned to lobby): back to the
+   *  online lobby — the room itself persists for the next match. */
+  private leaveSpectate(): void {
+    this.destroyMatch();
+    this.onlineRole = null;
+    this.mode = 'menu';
+    document.body.classList.remove('in-match');
+    this.renderer.setScene(this.menuScene);
+    this.camera.fov = MENU_FOV;
+    this.camera.updateProjectionMatrix();
+    this.ui.hide();
+    this.ui.show('online');
   }
 
   unlockAudio(): void {

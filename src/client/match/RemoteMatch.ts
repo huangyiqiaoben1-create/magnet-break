@@ -191,6 +191,9 @@ export interface RemoteMatchDeps {
   onFinished: (res: MatchResult) => void;
   requestPause: () => void;
   getPing: () => number;
+  /** Match spectator (mid-match room join): no local player — orbit-cam a
+   *  chosen combatant, send no inputs. */
+  spectate?: boolean;
 }
 
 const _v = new THREE.Vector3();
@@ -211,6 +214,8 @@ export class RemoteMatch implements HudHost {
   modeId: ModeId;
   mapId: MapId;
   myKey: string;
+  /** True for mid-match room spectators: free orbit camera, zero input. */
+  readonly spectate: boolean;
   myTeam: Team = 0;
   /** BATTLE ROYALE two-team variant (false = FFA). */
   private brTeams = false;
@@ -449,13 +454,14 @@ export class RemoteMatch implements HudHost {
     this.myKey = deps.myKey;
     this.modeId = deps.start.config.mode;
     this.mapId = deps.start.config.map;
+    this.spectate = deps.spectate === true;
     this.brTeams = this.modeId === 'battleroyale' && deps.start.config.brTeams === true;
     const seat = deps.start.seats.find((s) => s.peerId === deps.myKey);
     if (seat) {
       this.myTeam = seat.team;
       this.myAbilityId = seat.ability;
     }
-    this.view = deps.settings.defaultView;
+    this.view = this.spectate ? 'third' : deps.settings.defaultView;
     this.viewBlend = this.view === 'first' ? 1 : 0;
     this.fovCurrent = deps.settings.fov;
 
@@ -510,7 +516,9 @@ export class RemoteMatch implements HudHost {
       this.yaw = fallbackSpawn.yaw;
       this.camPos.set(fallbackSpawn.pos[0], fallbackSpawn.pos[1] + 2.2, fallbackSpawn.pos[2] + 3.5);
     }
-    this.announcement = { text: `${MAPS[this.mapId].name} — ${MODES[this.modeId].name}`, css: '#9bf6ff', until: 2.5 };
+    this.announcement = this.spectate
+      ? { text: 'SPECTATING — V で視点切替', css: '#9bf6ff', until: 3.5 }
+      : { text: `${MAPS[this.mapId].name} — ${MODES[this.modeId].name}`, css: '#9bf6ff', until: 2.5 };
   }
 
   get local(): { abilityId: AbilityId; velocity: THREE.Vector3 } {
@@ -1156,17 +1164,21 @@ export class RemoteMatch implements HudHost {
     const deaths = me?.deaths ?? 0;
     const assists = me?.assists ?? 0;
     const objective = Math.round(me?.objective ?? 0);
-    const xpGained = Math.max(0, Math.round(140 + (win ? 180 : 60) + kills * 36 + assists * 14 + objective * 40 + Math.min(120, info.duration / 3)));
-    const creditsGained = Math.round(xpGained * 0.5 + (win ? 60 : 20));
-    profile.data.matches += 1;
-    if (win) profile.data.wins += 1;
-    profile.data.kills += kills;
-    profile.data.deaths += deaths;
-    profile.data.assists += assists;
-    profile.data.objectiveScore += objective;
-    profile.data.credits += creditsGained;
-    const xpRes = profile.addXp(xpGained);
-    profile.save();
+    // Spectators watch but don't bank match XP/credits/stats.
+    const xpGained = this.spectate ? 0 : Math.max(0, Math.round(140 + (win ? 180 : 60) + kills * 36 + assists * 14 + objective * 40 + Math.min(120, info.duration / 3)));
+    const creditsGained = this.spectate ? 0 : Math.round(xpGained * 0.5 + (win ? 60 : 20));
+    if (!this.spectate) {
+      profile.data.matches += 1;
+      if (win) profile.data.wins += 1;
+      profile.data.kills += kills;
+      profile.data.deaths += deaths;
+      profile.data.assists += assists;
+      profile.data.objectiveScore += objective;
+      profile.data.credits += creditsGained;
+      profile.addXp(xpGained);
+      profile.save();
+    }
+    const xpRes = { unlocked: [] as { name: string }[] };
 
     const result: MatchResult = {
       mode: info.mode,
@@ -1211,11 +1223,15 @@ export class RemoteMatch implements HudHost {
           if (this.yaw > Math.PI) this.yaw -= Math.PI * 2;
           if (this.yaw < -Math.PI) this.yaw += Math.PI * 2;
         }
-        if (input.wasPressed('view')) {
+        if (this.spectate) {
+          // Spectators only look around and cycle the followed player.
+          if (input.wasKeyPressed('KeyV')) this.cycleSpectateTarget();
+        } else if (input.wasPressed('view')) {
           this.view = this.view === 'first' ? 'third' : 'first';
           this.deps.audio.uiClick();
           this.announcement = { text: this.view === 'first' ? 'FIRST-PERSON VIEW' : 'THIRD-PERSON VIEW', css: '#9bf6ff', until: this.time + 1.5 };
         }
+        if (!this.spectate) {
         if (input.wasPressed('jump')) this.edgeAccum |= NET_EDGE.jump;
         if (input.wasPressed('dash')) this.edgeAccum |= NET_EDGE.dash;
         if (input.wasPressed('fire')) this.edgeAccum |= NET_EDGE.fire;
@@ -1264,6 +1280,7 @@ export class RemoteMatch implements HudHost {
           }
         }
         this.wheelAccum += input.consumeWheel();
+        }
       }
       this.showScoreboard = input.isDown('scoreboard');
     } else {
@@ -1275,7 +1292,7 @@ export class RemoteMatch implements HudHost {
     // high-latency links where the 33 ms window can swallow quick inputs.
     this.inputAccum += dt;
     const edgePending = this.edgeAccum !== 0 || this.railConfirmQueued;
-    if (this.inputAccum >= 1 / 30 || (edgePending && this.inputAccum >= 1 / 90)) {
+    if (!this.spectate && (this.inputAccum >= 1 / 30 || (edgePending && this.inputAccum >= 1 / 90))) {
       this.inputAccum = 0;
       const mv = menuOpen ? { x: 0, y: 0 } : input.moveVector();
       const frame: NetInputMsg = {
@@ -1594,7 +1611,88 @@ export class RemoteMatch implements HudHost {
     return info;
   }
 
+  /** Spectate mode: the playerView currently followed by the orbit camera. */
+  private specTarget(): RemotePlayerView | null {
+    let pv = this.specKey ? this.playerViews.get(this.specKey) : undefined;
+    if (pv && pv.alive) return pv;
+    for (const v of this.playerViews.values()) {
+      if (v.alive) return v;
+    }
+    // nobody alive (BR endgame / warmup): fall back to anyone, else first view
+    for (const v of this.playerViews.values()) return v;
+    return this.playerViews.values().next().value ?? null;
+  }
+
+  /** Spectate mode: V key — cycle to the next living combatant. */
+  private cycleSpectateTarget(): void {
+    const alive = [...this.playerViews.values()].filter((v) => v.alive);
+    if (alive.length < 2) return;
+    const idx = alive.findIndex((v) => v.key === this.specKey);
+    const next = alive[(idx + 1) % alive.length];
+    this.specKey = next.key;
+    this.specT = 0;
+    this.specName = next.name;
+    this.deps.audio.uiClick();
+    this.announcement = { text: `SPECTATING — ${next.name.toUpperCase()}`, css: '#9bf6ff', until: this.time + 1.6 };
+  }
+
+  /** Spectate mode camera: smooth orbit around the followed player, driven by
+   *  the same yaw/pitch the look input produces. */
+  private updateSpectateCamera(dt: number): void {
+    const pv = this.specTarget();
+    if (!pv) {
+      // No players replicated yet — drift around the map center.
+      const b = this.built.result.bounds;
+      const cx = (b.minX + b.maxX) / 2;
+      const cz = (b.minZ + b.maxZ) / 2;
+      const a = this.time * 0.12;
+      const k = 1 - Math.exp(-dt * 2);
+      this.camPos.x += (cx + Math.sin(a) * 30 - this.camPos.x) * k;
+      this.camPos.y += (14 - this.camPos.y) * k;
+      this.camPos.z += (cz + Math.cos(a) * 30 - this.camPos.z) * k;
+      if (!this.camInitialized) {
+        this.camPos.set(cx, 14, cz + 30);
+        this.camInitialized = true;
+      }
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(cx, 0, cz);
+      this.specName = '';
+      this.viewBlend += (0 - this.viewBlend) * Math.min(1, dt * 10);
+      return;
+    }
+    this.specKey = pv.key;
+    this.specName = pv.name;
+    this.specT += dt;
+    const dist = 7.2;
+    const el = THREE.MathUtils.clamp(this.pitch, -0.15, 1.15);
+    const cp = Math.cos(el);
+    const tx = pv.pos.x + Math.sin(this.yaw) * cp * dist;
+    const tz = pv.pos.z + Math.cos(this.yaw) * cp * dist;
+    const ty = pv.pos.y + 1.1 + Math.sin(el) * dist;
+    const k = 1 - Math.exp(-dt * 7);
+    if (!this.camInitialized) {
+      this.camPos.set(tx, ty, tz);
+      this.camInitialized = true;
+    } else {
+      this.camPos.x += (tx - this.camPos.x) * k;
+      this.camPos.y += (ty - this.camPos.y) * k;
+      this.camPos.z += (tz - this.camPos.z) * k;
+    }
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(pv.pos.x, pv.pos.y + 1.2, pv.pos.z);
+    this.fovCurrent += (this.settings.fov - this.fovCurrent) * Math.min(1, dt * 8);
+    if (Math.abs(this.camera.fov - this.fovCurrent) > 0.05) {
+      this.camera.fov = this.fovCurrent;
+      this.camera.updateProjectionMatrix();
+    }
+    this.viewBlend += (0 - this.viewBlend) * Math.min(1, dt * 10);
+  }
+
   private updateCamera(dt: number): void {
+    if (this.spectate) {
+      this.updateSpectateCamera(dt);
+      return;
+    }
     const meView = this.playerViews.get(this.myKey);
     // ---- REVIVAL RAIL: cinematic camera while my energy body is in the pipeline
     if (meView && this.localSelf && (this.localSelf.rv ?? 0) > 0 && this.revivalLayout) {
@@ -1741,12 +1839,14 @@ export class RemoteMatch implements HudHost {
 
   getHudSnapshot(): HudSnapshot {
     const p = this.localSelf;
+    // Spectators mirror the followed combatant's vitals instead of a fake self.
+    const sp = this.spectate ? this.specTarget() : null;
     const s = this.lastSnap;
-    const wId = p ? (p.slot === 0 ? p.weapon : p.secondary) : 'coil';
+    const wId = p ? (p.slot === 0 ? p.weapon : p.secondary) : sp ? sp.weapon : 'coil';
     const secId = p ? (p.slot === 0 ? p.secondary : p.weapon) : 'pulse';
     return {
-      hp: p?.hp ?? 100,
-      maxHp: p?.maxHp ?? 100,
+      hp: p?.hp ?? sp?.hp ?? 100,
+      maxHp: p?.maxHp ?? sp?.maxHp ?? 100,
       energy: p?.energy ?? 100,
       ability: p?.ability ?? 0,
       abilityActive: p?.abilityLeft ?? 0,
@@ -1765,9 +1865,9 @@ export class RemoteMatch implements HudHost {
       overtime: s?.ov ?? false,
       modeLabel: MODES[this.modeId].name,
       objective: s?.obj ?? '',
-      alive: p?.alive ?? true,
+      alive: p?.alive ?? sp?.alive ?? true,
       respawn: p?.respawn ?? 0,
-      invuln: p?.invuln ?? 0,
+      invuln: p?.invuln ?? sp?.invuln ?? 0,
       view: this.view,
       targetName: p?.targetName ?? null,
       targetWeight: p?.targetWeight ?? null,
@@ -1873,7 +1973,11 @@ export class RemoteMatch implements HudHost {
       damageFlash: this.damageFlash,
       damageDirs: this.dmgDirs,
       killcam: this.killcam ? { name: this.killcam.name, weapon: this.killcam.weapon, t: this.killcam.t } : null,
-      spectate: this.localSelf && this.localSelf.alive === false && !this.killcam ? this.specName || null : null,
+      spectate: this.spectate
+        ? this.specName || '…'
+        : this.localSelf && this.localSelf.alive === false && !this.killcam
+          ? this.specName || null
+          : null,
       killFeed: this.killFeed,
       scoreboard: board,
       announcement: this.announcement,

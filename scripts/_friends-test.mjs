@@ -105,12 +105,12 @@ await cc.waitFor('authOk');
 cc.send({ t: 'join', code, name: C.name, loadout: { weapon: 'coil', secondary: 'pulse', ability: 'overload', primaryColor: 0x2fe6ff, secondaryColor: 0xffa42e } });
 const joinedC = await cc.waitFor('joined');
 ok(joinedC.watch === true && joinedC.room.state === 'playing', 'C joined as spectator mid-match');
-// C must NOT receive snapshots relayed by host
-let snapGot = false;
+ok(cc.msgs.some((m) => m.t === 'spectate' && m.config && Array.isArray(m.seats)), 'spectator received match config + seats');
+// C DOES receive snapshot relays (they feed the spectate camera)…
 ca.send({ t: 'relay', to: 'guests', data: { t: 'snap', seq: 1, fake: true } });
 await sleep(300);
-snapGot = cc.msgs.some((m) => m.t === 'relay' && m.data?.t === 'snap');
-ok(!snapGot, 'spectator received no snapshot relay');
+const snapGot = cc.msgs.some((m) => m.t === 'relay' && m.data?.t === 'snap');
+ok(snapGot, 'spectator receives snapshot relay');
 const snapB = cb.msgs.some((m) => m.t === 'relay' && m.data?.t === 'snap');
 ok(snapB, 'player B did receive snapshot relay');
 // C sends relay → dropped

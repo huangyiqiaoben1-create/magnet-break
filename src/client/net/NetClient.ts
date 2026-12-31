@@ -44,6 +44,8 @@ export interface NetCallbacks {
   onRelay?(data: Record<string, unknown>, from: string): void;
   /** Server-pushed account event (friend request / accepted). */
   onFriendEvent?(kind: string, from: { uid: string; name: string }): void;
+  /** Joined a room mid-match: live match config + seats for the spectate view. */
+  onSpectate?(start: OnlineStartMsg & { you: string }): void;
 }
 
 export class NetClient {
@@ -297,6 +299,15 @@ export class NetClient {
           if (room.state === 'lobby') this.spectating = false;
           this.room = room;
           this.cb.onRoom?.(room);
+        }
+        return;
+      }
+      case 'spectate': {
+        // Mid-match joiner: server hands over the live match description.
+        const config = msg.config as OnlineStartMsg['config'] | undefined;
+        const seats = Array.isArray(msg.seats) ? (msg.seats as OnlineStartMsg['seats']) : null;
+        if (config && seats && this.peerId) {
+          this.cb.onSpectate?.({ config, seats, you: this.peerId } as OnlineStartMsg & { you: string });
         }
         return;
       }
